@@ -627,14 +627,15 @@ const STYLE = `
   .merge-only .dep-blocking { color: #b3261e; font-weight: 600; }
   .merge-only button.small { padding: 2px 12px; font-size: 0.88em; }
   .merge-only .everywhere-row { display: flex; gap: 8px; margin: 4px 0 8px; }
-  .merge-only button.chosen { background: #46f; color: white; }
+  /* The pills chosen: blue, white words. A conflict's side chosen keeps the
+     dialog's own look (a blue border, a pale ground, the glyph in black). */
+  .merge-only button.everywhere.chosen, .merge-only .side-pick.chosen { background: #46f; border-color: #46f; color: white; }
   .merge-only .conflict-groups { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
   .merge-only .conflict-group { display: flex; align-items: center; gap: 8px; font-size: 0.92em; }
   .merge-only .conflict-group .what { flex: 1; }
   .merge-only .conflict-group .what small { margin-left: 8px; opacity: 0.6; }
   .merge-only .side-pick { font: inherit; font-size: 0.88em; border: 1px solid #8885; border-radius: 1em; padding: 1px 10px;
     background: none; color: inherit; cursor: pointer; }
-  .merge-only .side-pick.chosen { border-color: #46f; }
   .merge-only p.why { text-align: right; margin-top: 6px; }
   .merge-only p.why.problem { color: #b3261e; opacity: 1; }
   .merge-only .problem { color: #b3261e; }

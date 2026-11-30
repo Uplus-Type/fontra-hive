@@ -934,6 +934,16 @@ def test_conflicts_by_group_everywhere_and_one_by_one(browser_and_url, cat):
     body = calls(page, "POST", "/merge")[-1]["body"]
     assert body["resolveGroups"] == [{"rule": CJK, "side": "theirs"}]
     assert body["resolutions"] == {"glyphs/uni4E00.json": "theirs"}
+    # A side chosen stays readable: the dialog's own look, not white on pale
+    # blue (Jérémie, 30 Nov.).
+    colors = page.eval_on_selector(
+        ".merge-only .merge-conflict[data-path='glyphs/uni4E00.json'] .side.chosen",
+        "b => [getComputedStyle(b).color, getComputedStyle(b).backgroundColor]",
+    )
+    assert colors[0] != "rgb(255, 255, 255)"
+    chosen_pick = ".merge-only .conflict-group .side-pick.chosen"
+    assert page.eval_on_selector(chosen_pick, "b => getComputedStyle(b).color") == "rgb(255, 255, 255)"
+    assert page.eval_on_selector(chosen_pick, "b => getComputedStyle(b).backgroundColor") == "rgb(68, 102, 255)"
     # Everywhere.
     page.click(".merge-only .everywhere[data-side=ours]")
     wait_ready(page)
