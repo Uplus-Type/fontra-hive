@@ -86,6 +86,7 @@ from fontra.workflow.actions import (
 
 from . import fontdiff
 from .access import Access
+from .branchaccess import branchRefusal
 from .backend_git import GitFontraBackend
 from .gitstore import (
     DEFAULT_BRANCH,
@@ -473,7 +474,9 @@ class HiveWrite:
         project: The project: owner/name, or the uid of its repository (name
           alone on a development server).
         branch: The branch to write to, created from the default branch when
-          it does not exist; workflow/<recipe name> when not given.
+          it does not exist; workflow/<recipe name> when not given. A
+          branch kept to some people is written only by them, its maker,
+          managers and admins.
         message: The commit message; "Recipe <recipe name>" when not given.
 
     Beyond the glyph, it writes only what the person may write: what the
@@ -530,6 +533,9 @@ class HiveWrite:
         try:
             head = store.head(branch)
             created = head is None
+            kept = _branchKept(store, hiveProject, branch) if not created else None
+            if kept:
+                raise ActionError(f"hive-write: {kept}")
             if created:
                 error = store.branch_name_error(branch)
                 if error:
@@ -780,6 +786,17 @@ def _isFontFile(path: str) -> bool:
     )
 
 
+def _branchKept(store, hiveProject: HiveProject, branch: str) -> str | None:
+    """Why the person may not write ``branch``, kept to some people
+    (fontra_hive.branchaccess); None: they may."""
+    return branchRefusal(
+        hiveProject.access,
+        branch,
+        hiveProject.defaultBranch,
+        store.branch_info().get(branch),
+    )
+
+
 def _fontFilesAt(store, sha: str) -> dict[str, bytes | None]:
     """The files beyond the glyph of a commit (None: absent)."""
     files: dict[str, bytes | None] = {}
@@ -834,8 +851,8 @@ async def checkRecipeAccess(config: Mapping, context: HiveRecipeContext) -> list
     """Problems with the projects a recipe cites, for the person running it,
     found before anything is read: every ``hive-read`` project must be
     readable and its ref must exist; every ``hive-write`` project needs
-    ``edit`` (and ``branch`` for a new branch) and must not be written on its
-    default branch; every ``hive-artifact`` must be something this server
+    ``edit`` (and ``branch`` for a new branch), must not be written on its
+    default branch, nor on a branch kept to other people; every ``hive-artifact`` must be something this server
     can build, under a name of its own. ``config`` is what ``Workflow`` gets (substitutions
     applied). Each project is checked on its own. When there is no problem,
     the context is marked checked and the actions may run."""
@@ -863,8 +880,11 @@ async def checkRecipeAccess(config: Mapping, context: HiveRecipeContext) -> list
             store = GitRepoStore.open(hiveProject.repoPath)
             try:
                 exists = store.head(branch) is not None
+                kept = _branchKept(store, hiveProject, branch) if exists else None
             finally:
                 store.close()
+            if kept:
+                raise ActionError(kept)
             if not exists and not hiveProject.can("branch"):
                 raise ActionError(f"{hiveProject.role} cannot create branches")
         except (ActionError, TypeError) as error:

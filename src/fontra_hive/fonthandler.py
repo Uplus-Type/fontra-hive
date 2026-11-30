@@ -26,7 +26,12 @@ changing Fontra:
   (:func:`fontra_hive.writedomains.changeShapeError`): the guards read
   changes as Fontra makes them;
 - **a branch that follows the remote repository** (``upstream/…``) is read
-  only for everyone: only the pull writes it.
+  only for everyone: only the pull writes it;
+- **the default branch, and a branch kept to some people**
+  (:mod:`fontra_hive.branchaccess`): a person who may not write the branch
+  open gets ``isReadOnly() == True``, and their edits are refused with the
+  sentence that says why. Asked again at each edit: a setting changed while
+  the branch is open counts at the next edit.
 
 Who is on a connection comes from ``connection.authorizationToken``, the
 value the project manager's ``authorize()`` returned for that websocket.
@@ -90,6 +95,15 @@ class HiveFontHandler(FontHandler):
     # A branch that mirrors the remote repository (upstream/…): read only
     # for everyone, only the pull writes it.
     followsRemote: bool = False
+    # Access -> why that person may not write this branch (None: they may):
+    # the default branch without "editdefault", a branch kept to some people
+    # (fontra_hive.branchaccess). Called at each edit: must be cheap.
+    branchRefusalFor: Callable[[Access], str | None] | None = None
+
+    def branchRefusal(self, access: Access | None) -> str | None:
+        if access is None or self.branchRefusalFor is None:
+            return None
+        return self.branchRefusalFor(access)
 
     def accessFor(self, connection) -> Access | None:
         if connection is None or self.accessForToken is None:
@@ -116,6 +130,9 @@ class HiveFontHandler(FontHandler):
         if access is None or not access.can("edit"):
             role = access.role if access else "no access"
             raise ReadOnlyError(f"read-only ({role})")
+        kept = self.branchRefusal(access)
+        if kept:
+            raise ReadOnlyError(kept)
         touched = set()
         for change in changes:
             if change is not None:
@@ -135,7 +152,7 @@ class HiveFontHandler(FontHandler):
         if self.accessForToken is None:
             return False
         access = self.accessFor(connection)
-        return access is None or access.read_only
+        return access is None or access.read_only or bool(self.branchRefusal(access))
 
     @staticmethod
     def _checkShape(*changes) -> None:

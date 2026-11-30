@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 import aiohttp
 
-from .access import CAPABILITIES, WRITE_DOMAINS, Access, HiveUser
+from .access import CAPABILITIES, WRITER_SETTINGS, Access, HiveUser
 from .remotesync import RemoteNotUsable
 
 logger = logging.getLogger(__name__)
@@ -48,16 +48,17 @@ class ProjectAccess:
 
 def allowedCapabilities(role: str, listed, decided=None) -> frozenset[str]:
     """The role's capabilities that hive-api also lists (all of them when it
-    lists none: an older hive-api). ``decided``: the domains beyond the glyph
-    hive-api decides on (``writeDomains``); one it does not know (an older
-    hive-api) follows ``edit``."""
+    lists none: an older hive-api). ``decided``: the capabilities a project's
+    settings decide on in hive-api (``writeDomains``: the domains beyond the
+    glyph, ``editdefault``); one it does not know (an older hive-api)
+    follows ``edit``, so the default branch stays open."""
     capabilities = CAPABILITIES[role]
     if not isinstance(listed, list):
         return capabilities
     allowed = capabilities & frozenset(c for c in listed if isinstance(c, str))
     known = frozenset(decided) if isinstance(decided, list) else frozenset()
     if "edit" in allowed:
-        allowed |= capabilities & (frozenset(WRITE_DOMAINS) - known)
+        allowed |= capabilities & (frozenset(WRITER_SETTINGS) - known)
     return allowed
 
 

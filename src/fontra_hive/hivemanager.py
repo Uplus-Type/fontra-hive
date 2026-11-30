@@ -466,6 +466,9 @@ class HiveProjectManager(DevHiveProjectManager):
                 projectAccess.projectId,
                 projectAccess.defaultBranch,
                 author=access.user.signature,
+                # An empty project takes the repository's font as its own
+                # default branch: for who may write it.
+                adopt=access.can("editdefault"),
             )
         )
 
@@ -696,6 +699,7 @@ class HiveProjectManager(DevHiveProjectManager):
             identifier=f"{projectId}@{branch}",
             accessForToken=lambda token: self.api.cachedAccess(token, projectId),
             readOnly=readOnly,
+            defaultBranch=projectAccess.defaultBranch,
         )
 
     # --- pages ---------------------------------------------------------------------

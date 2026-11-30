@@ -54,11 +54,20 @@ from .access import (
     Access,
     DevDirectory,
     markReadOnlyConnection,
+    role_rank,
     splitReadOnlyMark,
     token_for,
     username_from_token,
 )
 from .backend_git import GitFontraBackend
+from .branchaccess import (
+    WRITERS,
+    BranchInfoCache,
+    branchRefusal,
+    isDefaultBranch,
+    mayChangeWriters,
+    writersJSON,
+)
 from .commentroutes import CommentRoutesMixin
 from .environment import markEnvironment
 from .hiveapi import HiveApiUnavailable
@@ -266,6 +275,34 @@ class DevHiveProjectManager(CommentRoutesMixin):
         if repoPath is None:
             raise web.HTTPNotFound()
         return repoPath, await self._require(request, name, capability)
+
+    async def _refuseBranchWrite(
+        self,
+        request: web.Request,
+        name: str,
+        repoPath: pathlib.Path,
+        branch: str,
+        access: Access | None,
+        store: GitRepoStore | None = None,
+    ) -> None:
+        """403, with the sentence that says why, when the requester may not
+        write ``branch``: the default branch without "editdefault", a branch
+        kept to some people (fontra_hive.branchaccess)."""
+        if access is None:
+            return
+        default = await self._defaultBranch(request, name)
+        info = None
+        if not isDefaultBranch(branch, default):
+            own = store is None
+            store = store or GitRepoStore.open(repoPath)
+            try:
+                info = store.branch_info().get(branch)
+            finally:
+                if own:
+                    store.close()
+        text = branchRefusal(access, branch, default, info)
+        if text:
+            raise web.HTTPForbidden(text=text)
 
     async def rootDocumentHandler(self, request: web.Request) -> web.Response:
         if self.directory is not None and await self.authorize(request) is None:
@@ -601,6 +638,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 else None
             ),
             readOnly=readOnly,
+            defaultBranch=DEFAULT_BRANCH,
         )
 
     @staticmethod
@@ -615,8 +653,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
         identifier: str,
         accessForToken,
         readOnly: bool,
+        defaultBranch: str = DEFAULT_BRANCH,
     ) -> FontHandler | None:
-        """The one shared handler of a project's branch, opened if needed."""
+        """The one shared handler of a project's branch, opened if needed.
+        Who may write the branch (the default one, or one kept to some
+        people) is asked at each edit (fontra_hive.branchaccess)."""
         key = self._handlerKey(repoPath, branch)
         fontHandler = self.fontHandlers.get(key)
         if fontHandler is not None:
@@ -640,6 +681,14 @@ class DevHiveProjectManager(CommentRoutesMixin):
             await fontHandler.aclose()
             store.close()
 
+        branchInfo = BranchInfoCache()
+
+        def branchRefusalFor(access):
+            info = None
+            if not isDefaultBranch(branch, defaultBranch):
+                info = branchInfo.get(store).get(branch)
+            return branchRefusal(access, branch, defaultBranch, info)
+
         logger.info("new FontHandler for %r (head %s)", identifier, backend.head)
         fontHandler = HiveFontHandler(
             backend=backend,
@@ -654,6 +703,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             followsRemote=follows_remote(branch),
             allConnectionsClosedCallback=closeFontHandler,
             accessForToken=accessForToken,
+            branchRefusalFor=branchRefusalFor,
             # "File › Export as" lists these; Hive's page script turns the
             # choice into a download from /api/hive/projects/<id>/export.
             exportManager=self.makeExportManager(),
@@ -716,6 +766,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
             web.delete("/api/hive/projects/{name}/branches", self.deleteBranchHandler),
             web.post(
                 "/api/hive/projects/{name}/branches/restore", self.restoreBranchHandler
+            ),
+            web.get(
+                "/api/hive/projects/{name}/branches/writers", self.branchWritersHandler
+            ),
+            web.put(
+                "/api/hive/projects/{name}/branches/writers", self.branchWritersHandler
             ),
             web.get(
                 "/api/hive/projects/{name}/merge-preview", self.mergePreviewHandler
@@ -1040,6 +1096,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             raise web.HTTPForbidden(text="read-only server")
         _refuseFollowsRemote(branch)
         access = await self._require(request, name, "edit")
+        await self._refuseBranchWrite(request, name, repoPath, branch, access)
 
         fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
         backend = fontHandler.backend if fontHandler is not None else None
@@ -1126,6 +1183,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             for key in parts or ():
                 if not access.can(fontrestore.PARTS[key].domain):
                     raise web.HTTPForbidden(text=fontrestore.part_refusal(key))
+        await self._refuseBranchWrite(request, name, repoPath, branch, access)
 
         fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
         backend = fontHandler.backend if fontHandler is not None else None
@@ -1288,6 +1346,132 @@ class DevHiveProjectManager(CommentRoutesMixin):
             ),
         }
 
+    def _branchAccessJSON(
+        self, access: Access | None, branch: str, default: str, meta, names: dict
+    ) -> dict:
+        """Who may write a branch, for the pages: its list (None: everyone
+        who can edit), whether the requester may write it and why not, and
+        whether they may change the list (fontra_hive.branchaccess)."""
+        meta = meta if isinstance(meta, dict) else None
+        isDefault = isDefaultBranch(branch, default)
+        if self.readOnly or follows_remote(branch):
+            cannot = "read-only server" if self.readOnly else FOLLOWS_REMOTE
+        elif access is not None and not access.can("edit"):
+            cannot = f"{access.role} cannot edit"
+        else:
+            cannot = branchRefusal(access, branch, default, meta)
+        return {
+            "writers": None if isDefault else writersJSON(meta, names),
+            "canEdit": cannot is None,
+            "cannotEdit": cannot,
+            "canChangeWriters": not isDefault
+            and not self.readOnly
+            and not follows_remote(branch)
+            and mayChangeWriters(access, meta),
+        }
+
+    async def _memberNames(self, name: str) -> dict[str, str]:
+        """username -> display name of the people on the project."""
+        return {
+            m["username"]: m.get("name") or m["username"]
+            for m in await self.projectMembers(name)
+            if m.get("username")
+        }
+
+    async def branchWritersHandler(self, request: web.Request) -> web.Response:
+        """Who may write a branch (``branch``): ``GET`` says it; ``PUT``
+        with ``{"writers": [usernames]}`` keeps it to them (its maker
+        always), ``{"writers": null}`` opens it again to everyone who can
+        edit. Its maker, managers and admins; never the default branch,
+        which has its own setting in the project's settings. The people
+        chosen must be on the project and able to edit."""
+        name = request.match_info["name"]
+        branch = request.query.get("branch") or ""
+        repoPath, access = await self._project(request, name, "read")
+        default = await self._defaultBranch(request, name)
+        store = GitRepoStore.open(repoPath)
+        try:
+            if branch not in store.branches():
+                raise web.HTTPNotFound(text=f"No branch {branch!r}.")
+            meta = store.branch_info().get(branch)
+            meta = dict(meta) if isinstance(meta, dict) else {}
+            if request.method == "PUT":
+                if self.readOnly:
+                    raise web.HTTPForbidden(text="read-only server")
+                _refuseFollowsRemote(branch)
+                if isDefaultBranch(branch, default):
+                    raise web.HTTPConflict(
+                        text=f"{default} has its own setting, in the project's settings."
+                    )
+                if not mayChangeWriters(access, meta):
+                    raise web.HTTPForbidden(
+                        text="Only whoever made a branch, managers and admins "
+                        "choose who can edit it."
+                    )
+                try:
+                    body = await request.json()
+                except Exception:
+                    raise web.HTTPBadRequest(text="Not JSON.")
+                listed = body.get("writers") if isinstance(body, dict) else None
+                if listed is not None and not (
+                    isinstance(listed, list) and all(isinstance(u, str) for u in listed)
+                ):
+                    raise web.HTTPBadRequest(
+                        text="writers: a list of usernames, or null."
+                    )
+                if listed is None:
+                    meta.pop(WRITERS, None)
+                else:
+                    meta[WRITERS] = await self._checkWriters(name, listed, meta, access)
+                store.set_branch_info(branch, meta, author=_author(access, self.author))
+            members = await self.projectMembers(name)
+            names = {m["username"]: m.get("name") or m["username"] for m in members}
+            data = self._branchAccessJSON(access, branch, default, meta, names)
+        finally:
+            store.close()
+        return web.json_response(
+            dict(
+                data,
+                branch=branch,
+                createdBy=meta.get("createdBy"),
+                createdByName=meta.get("createdByName"),
+                you=access.user.username if access is not None else None,
+                # Who could be on the list: the people who can edit here.
+                people=[
+                    {"username": m["username"], "name": m.get("name") or m["username"]}
+                    for m in members
+                    if role_rank(m.get("role")) >= role_rank("designer")
+                ],
+            )
+        )
+
+    async def _checkWriters(
+        self, name: str, listed: list[str], meta: dict, access: Access | None
+    ) -> list[str]:
+        """The list to keep: its maker first, then each person once; 422 for
+        someone who is not on the project or cannot edit there."""
+        people = {m["username"]: m for m in await self.projectMembers(name)}
+        creator = meta.get("createdBy")
+        result = [creator] if isinstance(creator, str) and creator else []
+        for username in listed:
+            username = username.strip()
+            if not username or username in result:
+                continue
+            member = people.get(username)
+            if access is not None:  # with accounts: people of the project only
+                if member is None:
+                    raise web.HTTPUnprocessableEntity(
+                        text=f"{username} is not on this project."
+                    )
+                if role_rank(member.get("role")) < role_rank("designer"):
+                    raise web.HTTPUnprocessableEntity(
+                        text=f"{username} cannot edit this project: a designer, at least."
+                    )
+            result.append(username)
+        if not result and access is not None:
+            result = [access.user.username]
+        return result
+
     def _archivedJSON(self, store: GitRepoStore, archived, defaultHead) -> dict:
         ahead = (
             self._aheadBehind(store, archived.sha, defaultHead)[0]
@@ -1318,8 +1502,17 @@ class DevHiveProjectManager(CommentRoutesMixin):
         store = GitRepoStore.open(repoPath)
         try:
             info = store.branch_info()
+            names = (
+                await self._memberNames(name)
+                if any(isinstance(i, dict) and WRITERS in i for i in info.values())
+                else {}
+            )
             branches = [
-                self._branchJSON(store, b, default, info) for b in store.branches()
+                dict(
+                    self._branchJSON(store, b, default, info),
+                    **self._branchAccessJSON(access, b, default, info.get(b), names),
+                )
+                for b in store.branches()
             ]
             defaultHead = store.head(default)
             archived = [
@@ -1553,7 +1746,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
             for d in broughtBack
         ]
         allowed = access is None or access.can(capability)
-        state["canMerge"] = not self.readOnly and allowed and not closed
+        kept = None  # another branch this person may not write
+        if allowed and target != default:
+            try:
+                await self._refuseBranchWrite(request, name, repoPath, target, access)
+            except web.HTTPForbidden as error:
+                kept = error.text
+        state["canMerge"] = not self.readOnly and allowed and not closed and not kept
         # Why not, said before the person clicks (None: they can, or the
         # server is read-only).
         state["cannotMerge"] = None
@@ -1561,6 +1760,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
             state["cannotMerge"] = f"Only managers and admins can merge into {target}."
         elif not allowed:
             state["cannotMerge"] = f"{access.role} cannot edit"
+        elif kept:
+            state["cannotMerge"] = kept
         elif closed:
             state["cannotMerge"] = refusal(closed[0])
         return web.json_response(state)
@@ -1678,6 +1879,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     else f"{access.role} cannot edit"
                 )
             )
+        if target != default:
+            # Into another branch (Update from main…): who may write it. Into
+            # the default branch, "merge" decides alone.
+            await self._refuseBranchWrite(request, name, repoPath, target, access)
         try:
             body = await request.json()
         except Exception:
@@ -2228,6 +2433,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
         # The whole font, its settings included: for the people who may
         # change those (a glyph's snapshot is any designer's).
         access = await self._require(request, name, "fontsettings")
+        # It adds a commit to the branch: who may write it.
+        await self._refuseBranchWrite(request, name, repoPath, branch, access)
 
         fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
         backend = fontHandler.backend if fontHandler is not None else None
@@ -2274,6 +2481,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
         if self.readOnly:
             raise web.HTTPForbidden(text="read-only server")
         access = await self._require(request, name, "snapshot")
+        # A tag only, but named on this branch: who may write it.
+        await self._refuseBranchWrite(request, name, repoPath, branch, access)
 
         fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
         backend = fontHandler.backend if fontHandler is not None else None

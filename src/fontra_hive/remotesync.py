@@ -127,7 +127,11 @@ class RemoteSync:
         project: str,
         baseBranch: str,
         author: Signature = SERVER_SIGNATURE,
+        adopt: bool = True,
     ) -> dict:
+        """``adopt``: whether a fresh project may take the remote font as its
+        default branch (a person who may not write the default branch only
+        gets ``upstream/…``, to be merged)."""
         remote, _ = await self._remote(project)
         async with self._lock(repoPath):
 
@@ -142,7 +146,7 @@ class RemoteSync:
                         allow_local=self.allowLocal,
                     )
                     adopted = False
-                    if result.commit and is_fresh_project(store, baseBranch):
+                    if adopt and result.commit and is_fresh_project(store, baseBranch):
                         # A project made to hold this repository: nothing
                         # to review, the repository's font becomes its own.
                         store.fast_forward(baseBranch, result.branch)

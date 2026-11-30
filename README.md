@@ -160,6 +160,25 @@ fontra --launch hive-dev repos
   font settings. Font info opens in Fontra's read-only mode for them (for
   that connection only), the editor's kerning tool is greyed, and the
   font's snapshot ("Snapshot…" with no glyph selected) takes `fontsettings`.
+- **The default branch, and branches kept to some people**
+  (`fontra_hive.branchaccess`). Writing the default branch directly takes
+  `editdefault`, which designers have by role; a project can keep it to
+  managers and admins, or to a list of designers (hive-api's project
+  settings, *Who can edit main directly*; in the development file,
+  `"writers": {"editdefault": "managers"}`). The others open it read-only,
+  with a banner ("main is protected on this project. Work on a branch.")
+  and *New branch…*; merging into it stays `merge`. A branch's maker,
+  managers and admins can keep it to some people (*Who can edit this
+  branch…* in the branch menu and on the project's page; `writers` in the
+  branch's information, `GET`/`PUT /api/hive/projects/<p>/branches/writers?branch=`):
+  the others read it, and their writes are refused with "This branch is
+  Ana López's. Ask them to add you." Managers and admins always write it; a
+  person who left the project writes nothing. The same check guards the
+  editor's edits (asked at each edit: a setting changed while the branch is
+  open counts at once), restoring a glyph or the font, both snapshots, a
+  merge into the branch (*Update from main* included) and `hive-write`. An
+  older hive-api that does not decide `editdefault` leaves the default
+  branch open.
 - A name written with a control character or a line break (a glyph, a
   source, an axis, a kerning group, a layer, a key of the custom data) is
   refused the same way, for everyone: "A name cannot contain a line break

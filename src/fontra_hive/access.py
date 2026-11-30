@@ -42,6 +42,11 @@ every designer), ``"managers"`` (managers and admins only) or a list of
 usernames (these designers, and managers and admins)::
 
     "MutatorSans": {"owner": "uplustype", "writers": {"fontsettings": ["fabio"]}}
+
+``"editdefault"`` takes the same values, for writing the default branch
+directly (:mod:`fontra_hive.branchaccess`); the others work on branches::
+
+    "MutatorSans": {"owner": "uplustype", "writers": {"editdefault": "managers"}}
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ import os
 import pathlib
 from dataclasses import dataclass, field
 
+from .branchaccess import EDITDEFAULT
 from .gitstore import Signature
 from .writedomains import WRITE_DOMAINS
 
@@ -64,6 +70,9 @@ _MINIMUM_ROLE = {
     "read": "observer",
     "comment": "reviewer",
     "edit": "designer",  # edit glyphs, restore a version
+    # Write the default branch directly (fontra_hive.branchaccess): a project
+    # may keep it to some people, who then work on branches.
+    "editdefault": "designer",
     # Beyond the glyph (fontra_hive.writedomains): each domain can be kept to
     # some people per project; the role gives them, the project's setting
     # may take them away from designers (Access.closed below).
@@ -79,6 +88,11 @@ _MINIMUM_ROLE = {
     "moderate": "manager",  # delete others' comments
     "administer": "admin",  # rename, trash, delete, transfer
 }
+
+# The capabilities a project's settings may take away from designers (the
+# domains beyond the glyph, and the default branch); the same as hive-api's
+# roles.WRITER_SETTINGS.
+WRITER_SETTINGS = (*WRITE_DOMAINS, EDITDEFAULT)
 
 CAPABILITIES: dict[str, frozenset[str]] = {
     role: frozenset(
@@ -144,14 +158,15 @@ class Access:
 
 
 def closedDomains(writers, username: str, role: str) -> frozenset[str]:
-    """The domains beyond the glyph that a project's ``writers`` setting
-    closes to this person: none for managers and admins, nor for anyone when
-    the project says nothing (hive-api's ``billing.closed_domains`` decides in
+    """The capabilities of :data:`WRITER_SETTINGS` (the domains beyond the
+    glyph, ``editdefault``) that a project's ``writers`` setting closes to
+    this person: none for managers and admins, nor for anyone when the
+    project says nothing (hive-api's ``billing.closed_domains`` decides in
     production)."""
     if role_rank(role) >= role_rank("manager") or not isinstance(writers, dict):
         return frozenset()
     closed = set()
-    for domain in WRITE_DOMAINS:
+    for domain in WRITER_SETTINGS:
         setting = writers.get(domain, "all")
         if setting == "managers":
             closed.add(domain)

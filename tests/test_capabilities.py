@@ -37,6 +37,7 @@ OWNER_READ_ONLY = CAPABILITIES["reviewer"] | {"export", "administer"}
 FONT_WRITE = frozenset(
     {
         "edit",
+        "editdefault",
         "branch",
         "snapshot",
         "merge",

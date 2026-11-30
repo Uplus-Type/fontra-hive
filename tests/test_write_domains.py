@@ -148,6 +148,7 @@ def test_designers_and_up_have_the_three_by_role():
         "read",
         "comment",
         "edit",
+        "editdefault",
         "fontsettings",
         "kerning",
         "plugindata",
