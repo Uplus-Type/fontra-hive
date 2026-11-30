@@ -25,5 +25,10 @@
  {"name": "kerning of selected glyphs, then excluded", "selection": {"include": [{"type": "list", "text": "A V O Q"}, {"type": "area", "area": "kerning", "of": "selectedGlyphs"}], "exclude": [{"type": "list", "text": "V"}]}},
  {"name": "by hand", "selection": {"include": [{"type": "pattern", "pattern": "A*"}], "add": ["B", ["pair", "kern", "A", "V"]], "remove": ["A.vert", ["source", "A", "Bold/foreground"]]}},
  {"name": "removed beats added", "selection": {"include": [], "add": ["B"], "remove": [["source", "B", "B-local"]]}},
- {"name": "font info and plug-in data", "selection": {"include": [{"type": "area", "area": "fontInfo"}, {"type": "area", "area": "pluginData"}, {"type": "area", "area": "other"}]}}
+ {"name": "font info and plug-in data", "selection": {"include": [{"type": "area", "area": "fontInfo"}, {"type": "area", "area": "pluginData"}, {"type": "area", "area": "other"}]}},
+ {"name": "fontra glyph set, glyph names", "selection": {"include": [{"type": "list", "text": "# Fontra's glyph-names format\nA B uni4E00 u1F600\nuni9999 missing.name kana\n"}]}},
+ {"name": "fontra glyph set, a table", "selection": {"include": [{"type": "list", "text": "name;unicode\nA;0041\nuni4E01.new;4E01\nkana\t3042\n;6C35\nzzz,U+6C38\nmissing,\n"}]}},
+ {"name": "a column of code points", "selection": {"include": [{"type": "list", "text": "0x4E00\n6771\n2024\nuni9999\n"}]}},
+ {"name": "text and words", "selection": {"include": [{"type": "list", "text": "永東 國\nHamburg\nAV Hamburg\n"}]}},
+ {"name": "kerning of selected glyphs, a name that is also a group's", "selection": {"include": [{"type": "list", "text": "A V O Q round"}, {"type": "area", "area": "kerning", "of": "selectedGlyphs"}]}}
 ]

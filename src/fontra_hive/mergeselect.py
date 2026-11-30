@@ -22,7 +22,8 @@ The rules (``type``):
 - ``unicode``: ``{"block": "CJK Unified Ideographs"}`` or ``{"ranges":
   "U+4E00..U+62FF, U+3400..U+4DBF"}``: the glyphs with a code point there;
 - ``list``: ``{"text": "..."}``, a list pasted or read from a ``.txt``
-  file (:func:`parse_list`);
+  file (:func:`list_lines`, :func:`read_line`); a preset's file (R2d,
+  session 3) adds ``"file": {"id", "name", "version", "sha256"}``;
 - ``pattern``: ``{"pattern": "uni4E* *.vert"}``: names, ``*`` and ``?``;
 - ``status``: ``{"statuses": [4]}``: the glyph sources with that status
   (not the whole glyph);
@@ -95,6 +96,17 @@ _SEPARATORS = re.compile("[ \t 　,;]+")
 _INLINE_COMMENT = re.compile("[ \t 　]#.*$")
 _CODE_POINT = re.compile(r"^[Uu]\+([0-9A-Fa-f]{1,6})(?:\.\.[Uu]\+([0-9A-Fa-f]{1,6}))?$")
 _MAX_CODE_POINT = 0x10FFFF
+# Fontra's glyph sets (fontra-core/src/parse-glyphset.js): a table's cells
+# are separated by tabs, commas or semicolons; its code point column is hex,
+# with or without "U+" or "0x".
+_ROW = re.compile("[\t,;]")
+_HEX = re.compile(r"^0[xX]([0-9A-Fa-f]{1,6})$")
+_BARE_HEX = re.compile(r"^[0-9A-Fa-f]{4,6}$")
+# The code point Fontra reads in a name (glyph-data.js,
+# getCodePointFromGlyphName), its glyph data aside.
+_UNI_NAME = re.compile(r"^uni([0-9A-F]{4,5})$")
+_U_NAME = re.compile(r"^u([0-9A-F]{5,6})$")
+_ASCII = re.compile(r"^[\x00-\x7f]*$")
 _NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
 
@@ -129,6 +141,14 @@ def parse_ranges(text: str) -> list[tuple[int, int]]:
     return ranges
 
 
+def count_lines(text: str) -> int:
+    """The lines of a text as an editor counts them: a last line break
+    does not open one more (hive-api counts a preset's file the same way)."""
+    if not text:
+        return 0
+    return text.count("\n") + (0 if text.endswith("\n") else 1)
+
+
 def list_lines(text: str) -> list[tuple[int, str]]:
     """The entries of a list: ``(line number, text)``, without comments
     and blank lines. :class:`SelectionError` beyond the limits."""
@@ -137,7 +157,7 @@ def list_lines(text: str) -> list[tuple[int, str]]:
     if len(text.encode("utf-8")) > MAX_LIST_BYTES:
         raise SelectionError("A list is 1 MB at most.")
     lines = text.split("\n")
-    if len(lines) > MAX_LIST_LINES:
+    if count_lines(text) > MAX_LIST_LINES:
         raise SelectionError("A list is 100,000 lines at most.")
     entries = []
     for number, line in enumerate(lines, 1):
@@ -212,32 +232,97 @@ def _number(value):
 # --- one rule -------------------------------------------------------------------------
 
 
+def name_code_point(name: str) -> int | None:
+    """The code point Fontra reads in a glyph name: ``uni4E00``, ``u1F600``
+    (getCodePointFromGlyphName, without its table of glyph data)."""
+    match = _UNI_NAME.match(name) or _U_NAME.match(name)
+    if match is None:
+        return None
+    cp = int(match.group(1), 16)
+    return cp if cp <= _MAX_CODE_POINT else None
+
+
+def _cell_code_points(token: str, *, bare: bool) -> range | None:
+    """``U+4E00`` or a range, ``0x4E00``, and with ``bare`` four to six hex
+    digits (a code point column of Fontra's tables): the code points. None:
+    not a code point."""
+    found = parse_code_points(token)
+    if found is not None:
+        return range(found[0], found[1] + 1)
+    match = _HEX.match(token)
+    if match is None and bare:
+        match = _BARE_HEX.match(token)
+        value = int(token, 16) if match else None
+    else:
+        value = int(match.group(1), 16) if match else None
+    if value is None or value > _MAX_CODE_POINT:
+        return None
+    return range(value, value + 1)
+
+
+def _mapped(cps, font: _Font) -> list[str]:
+    cmap = font.cmap
+    return [cmap[cp] for cp in cps if cp in cmap]
+
+
+def _word(token: str, font: _Font, *, alone: bool) -> list[str]:
+    """A glyph name of the font; else the code point Fontra reads in a name
+    (nothing more, even if no glyph has it); else characters, each giving
+    its glyph by the cmap: a line of one word (§3 B.2: « 永東國 »), one
+    character, or a word that is not ASCII (a glyph name is)."""
+    if token in font.glyphMap:
+        return [token]
+    cp = name_code_point(token)
+    if cp is not None:
+        return _mapped((cp,), font)
+    if alone or len(token) == 1 or not _ASCII.match(token):
+        return _mapped((ord(ch) for ch in token), font)
+    return []
+
+
+def read_line(line: str, font: _Font) -> list[tuple[str, list[str]]]:
+    """One entry of a list (:func:`list_lines`): ``[(what is said when it
+    matches nothing, its glyphs)]``. The same in mergeselect.js.
+
+    - the line is a glyph name of the font: that glyph;
+    - one word: a code point (``U+4E00``, ``U+4E00..U+62FF``, ``0x4E00``,
+      or four to six hex digits: a column of code points), else as
+      :func:`_word` says;
+    - a row of Fontra's tables (cells separated by tabs, commas or
+      semicolons, or a cell that is ``U+…`` or ``0x…``): one glyph, by its
+      code point first, as Fontra does, else by its name;
+    - else names separated by spaces (Fontra's "glyph names" format): each
+      an entry of its own."""
+    if line in font.glyphMap:
+        return [(line, [line])]
+    tokens = [t for t in _SEPARATORS.split(line) if t]
+    if len(tokens) == 1:
+        cps = _cell_code_points(tokens[0], bare=True)
+        if cps is not None:
+            return [(line, _mapped(cps, font))]
+        return [(line, _word(tokens[0], font, alone=True))]
+    if _ROW.search(line) or any(_cell_code_points(t, bare=False) is not None for t in tokens):
+        cells = [(t, None if t in font.glyphMap else _cell_code_points(t, bare=True)) for t in tokens]
+        found = [name for _t, cps in cells if cps is not None for name in _mapped(cps, font)]
+        if not found:
+            found = [n for t, cps in cells if cps is None for n in _word(t, font, alone=False)]
+        return [(line, found)]
+    return [(t, _word(t, font, alone=False)) for t in tokens]
+
+
 def _match_list(rule: dict, font: _Font):
     names: set[str] = set()
     unmatched: list[str] = []
     count = 0
     text = rule.get("text")
     for _line, line in list_lines("" if text is None else text):
-        found: list[str] = []
-        if line in font.glyphMap:
-            found.append(line)
-        else:
-            for token in _SEPARATORS.split(line):
-                if not token:
-                    continue
-                cps = parse_code_points(token)
-                if cps is not None:
-                    found += [font.cmap[cp] for cp in range(cps[0], cps[1] + 1) if cp in font.cmap]
-                elif token in font.glyphMap:
-                    found.append(token)
-                else:
-                    found += [font.cmap[ord(ch)] for ch in token if ord(ch) in font.cmap]
-        if found:
-            names.update(found)
-        else:
-            count += 1
-            if len(unmatched) < MAX_UNMATCHED_SAID:
-                unmatched.append(line)
+        for entry, found in read_line(line, font):
+            if found:
+                names.update(found)
+            else:
+                count += 1
+                if len(unmatched) < MAX_UNMATCHED_SAID:
+                    unmatched.append(entry)
     return names, {"count": count, "entries": unmatched}
 
 
@@ -327,14 +412,13 @@ def _unit_rule(rule: dict, key: tuple, record: dict, font: _Font) -> bool:
 
 
 def _side_in(font: _Font, kernType: str, side: str, name: str, glyphs: set) -> bool:
-    groups = (font.groups.get(kernType) or {}).get(side) or {}
-    group = None
-    if name.startswith("@") and name[1:] in groups:
-        group = groups[name[1:]]
-    elif name in groups and name not in font.glyphMap:
-        group = groups[name]
-    if group is not None:
-        return bool(group) and all(m in glyphs for m in group)
+    """A side of a pair: a group is ``@name`` (Fontra's notation:
+    core/kernutils.py, backends/fontra.py), anything else a glyph, even a
+    name that is also a group's."""
+    if name.startswith("@"):
+        group = ((font.groups.get(kernType) or {}).get(side) or {}).get(name[1:])
+        if group is not None:
+            return bool(group) and all(m in glyphs for m in group)
     return name in glyphs
 
 
@@ -599,7 +683,11 @@ def _rule_words(rule: dict) -> str:
     if kind == "unicode":
         return rule.get("block") or (rule.get("ranges") or "").strip()
     if kind == "list":
-        return f"a list of {len(list_lines(rule.get('text', '')))} lines"
+        lines = len(list_lines(rule.get("text", "")))
+        file = rule.get("file")
+        if isinstance(file, dict) and isinstance(file.get("name"), str):
+            return f"the list {file['name']} ({lines} lines)"
+        return f"a list of {lines} lines"
     if kind == "pattern":
         return (rule.get("pattern") or "").strip()
     if kind == "status":

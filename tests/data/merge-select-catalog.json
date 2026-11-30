@@ -147,6 +147,7 @@
   {"key": ["pair", "kern", "A", "V"], "area": "kerning"},
   {"key": ["pair", "kern", "@O", "A"], "area": "kerning"},
   {"key": ["pair", "kern", "@O", "V"], "area": "kerning"},
+  {"key": ["pair", "kern", "round", "V"], "area": "kerning"},
   {"key": ["pair", "vkern", "uni4E00", "uni6C35"], "area": "kerning"},
   {"key": ["group", "kern", "1", "O"], "area": "kerning"},
   {"key": ["fontData", "fontInfo"], "area": "fontInfo"},
@@ -157,7 +158,7 @@
   {"key": ["file", "notes/readme.txt"], "area": "other"}
  ],
  "groups": {
-  "kern": {"1": {"O": ["O", "Q"]}, "2": {}},
+  "kern": {"1": {"O": ["O", "Q"], "round": ["O", "Q"]}, "2": {}},
   "vkern": {"1": {}, "2": {}}
  },
  "fontSources": {

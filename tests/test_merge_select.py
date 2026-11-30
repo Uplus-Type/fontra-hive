@@ -74,12 +74,65 @@ def test_a_list_pasted():
     ]
 
 
+def test_fontras_glyph_sets_names_separated_by_spaces():
+    """Fontra's "glyph names" format (parse-glyphset.js): names separated by
+    spaces, several on a line, each an entry of its own. A name Fontra reads
+    a code point in (uniXXXX, uXXXXX) gives the glyph of that code point,
+    and never its letters one by one."""
+    result = resolve(case("fontra glyph set, glyph names"), CATALOG)
+    assert result["glyphs"] == ["A", "B", "kana", "uni1F600", "uni4E00"]
+    assert result["unmatched"] == [
+        {"count": 2, "entries": ["uni9999", "missing.name"], "part": "include", "index": 0}
+    ]
+
+
+def test_fontras_glyph_sets_tables():
+    """Fontra's "TSV/CSV" format: cells separated by tabs, commas or
+    semicolons, a code point column in hex with or without U+ or 0x. The
+    code point first, as Fontra does (uni4E01.new;4E01 is uni4E01, the
+    font's glyph for U+4E01); a header names nothing and is counted."""
+    result = resolve(case("fontra glyph set, a table"), CATALOG)
+    assert result["glyphs"] == ["A", "kana", "uni4E01", "uni6C35", "uni6C38"]
+    assert result["unmatched"] == [
+        {"count": 2, "entries": ["name;unicode", "missing,"], "part": "include", "index": 0}
+    ]
+    # A column of code points alone: 0x…, or four to six hex digits.
+    result = resolve(case("a column of code points"), CATALOG)
+    assert result["glyphs"] == ["uni4E00", "uni6771"]
+    assert result["unmatched"][0]["entries"] == ["2024", "uni9999"]
+
+
+def test_text_one_word_or_several():
+    """A line of one word gives a glyph per character (§3 B.2); on a line of
+    several words, a word that is not ASCII too, but an ASCII one is a glyph
+    name or nothing."""
+    result = resolve(case("text and words"), CATALOG)
+    assert result["glyphs"] == ["a", "uni570B", "uni6771", "uni6C38"]
+    assert result["unmatched"][0]["entries"] == ["AV", "Hamburg"]
+
+
+def test_read_line_says_each_entry():
+    font = mergeselect._Font(CATALOG)
+    assert mergeselect.read_line("A B", font) == [("A", ["A"]), ("B", ["B"])]
+    assert mergeselect.read_line("A U+0041", font) == [("A U+0041", ["A"])]
+    assert mergeselect.read_line("uni9999", font) == [("uni9999", [])]
+    assert mergeselect.name_code_point("uni4e00") is None  # Fontra: upper case
+    assert mergeselect.name_code_point("u1F600") == 0x1F600
+    assert mergeselect.name_code_point("u110000") is None
+
+
 def test_the_limits_of_a_list():
     with pytest.raises(SelectionError, match="1 MB"):
         mergeselect.list_lines("A\n" * 600_000)
     with pytest.raises(SelectionError, match="100,000"):
-        mergeselect.list_lines("\n" * 100_000)
+        mergeselect.list_lines("\n" * 100_001)
     assert mergeselect.list_lines("A\n" * 50_000)[-1] == (50_000, "A")
+    # A file of 100,000 lines ends with a line break: still 100,000 lines,
+    # as an editor and hive-api count them.
+    assert mergeselect.count_lines("A\n" * 100_000) == 100_000
+    assert mergeselect.count_lines("A\nB") == 2
+    assert mergeselect.count_lines("") == 0
+    assert len(mergeselect.list_lines("A\n" * 100_000)) == 100_000
 
 
 def test_a_pattern():
@@ -141,6 +194,20 @@ def test_the_kerning_whole_or_of_the_glyphs_chosen():
         for u in units(case("kerning of selected glyphs, then excluded"))
         if u[0] in ("pair", "group")
     ] == [("pair", "kern", "@O", "A"), ("group", "kern", "1", "O")]
+
+
+def test_a_kerning_group_is_at_name_as_in_fontra():
+    """Fontra writes a group "@name" in a pair (core/kernutils.py); a side
+    without "@" is a glyph, even when a group has that name."""
+    taken = units(case("kerning of selected glyphs, a name that is also a group's"))
+    assert ("pair", "kern", "round", "V") not in taken
+    assert ("pair", "kern", "@O", "V") in taken
+    catalog = json.loads(json.dumps(CATALOG))
+    for unit in catalog["units"]:
+        if unit["key"] == ["pair", "kern", "round", "V"]:
+            unit["key"] = ["pair", "kern", "@round", "V"]
+    selection = case("kerning of selected glyphs, a name that is also a group's")
+    assert ["pair", "kern", "@round", "V"] in resolve(selection, catalog)["units"]
 
 
 def test_the_glyph_info_of_the_glyphs_chosen():

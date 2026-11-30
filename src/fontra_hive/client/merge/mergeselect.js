@@ -40,6 +40,17 @@ const INLINE_COMMENT = /[ \t 　]#.*$/u;
 const CODE_POINT = /^[Uu]\+([0-9A-Fa-f]{1,6})(?:\.\.[Uu]\+([0-9A-Fa-f]{1,6}))?$/;
 const NUMBER = /^-?[0-9]+(\.[0-9]+)?$/;
 const MAX_CODE_POINT = 0x10ffff;
+// Fontra's glyph sets (fontra-core/src/parse-glyphset.js): a table's cells
+// are separated by tabs, commas or semicolons; its code point column is hex,
+// with or without "U+" or "0x".
+const ROW = /[\t,;]/;
+const HEX = /^0[xX]([0-9A-Fa-f]{1,6})$/;
+const BARE_HEX = /^[0-9A-Fa-f]{4,6}$/;
+// The code point Fontra reads in a name (glyph-data.js,
+// getCodePointFromGlyphName), its glyph data aside.
+const UNI_NAME = /^uni([0-9A-F]{4,5})$/;
+const U_NAME = /^u([0-9A-F]{5,6})$/;
+const ASCII = /^[\x00-\x7f]*$/;
 
 function strip(text) {
   const chars = [...text];
@@ -85,13 +96,20 @@ export function parseRanges(text) {
   return ranges;
 }
 
+// The lines of a text as an editor counts them: a last line break does not
+// open one more (hive-api counts a preset's file the same way).
+export function countLines(text) {
+  if (!text) return 0;
+  return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
+
 export function listLines(text) {
   if (typeof text !== "string") throw new SelectionError("A list is text.");
   if (new TextEncoder().encode(text).length > MAX_LIST_BYTES) {
     throw new SelectionError("A list is 1 MB at most.");
   }
   const lines = text.split("\n");
-  if (lines.length > MAX_LIST_LINES) {
+  if (countLines(text) > MAX_LIST_LINES) {
     throw new SelectionError("A list is 100,000 lines at most.");
   }
   const entries = [];
@@ -172,37 +190,86 @@ class Font {
 
 // --- one rule ---------------------------------------------------------------------------
 
+// The code point Fontra reads in a glyph name: uni4E00, u1F600.
+export function nameCodePoint(name) {
+  const match = UNI_NAME.exec(name) || U_NAME.exec(name);
+  if (!match) return null;
+  const cp = parseInt(match[1], 16);
+  return cp <= MAX_CODE_POINT ? cp : null;
+}
+
+// U+4E00 or a range, 0x4E00, and with `bare` four to six hex digits (a code
+// point column of Fontra's tables): [first, last]; null: not a code point.
+function cellCodePoints(token, bare) {
+  const found = parseCodePoints(token);
+  if (found) return found;
+  let match = HEX.exec(token);
+  let value = match ? parseInt(match[1], 16) : null;
+  if (!match && bare && BARE_HEX.test(token)) value = parseInt(token, 16);
+  if (value === null || value > MAX_CODE_POINT) return null;
+  return [value, value];
+}
+
+function mapped(cps, font) {
+  const found = [];
+  for (const cp of cps) {
+    if (font.cmap.has(cp)) found.push(font.cmap.get(cp));
+  }
+  return found;
+}
+
+function* range([first, last]) {
+  for (let cp = first; cp <= last; cp++) yield cp;
+}
+
+// A glyph name of the font; else the code point Fontra reads in a name
+// (nothing more, even if no glyph has it); else characters, each giving its
+// glyph by the cmap: a line of one word, one character, or a word that is
+// not ASCII (a glyph name is).
+function word(token, font, alone) {
+  if (font.has(token)) return [token];
+  const cp = nameCodePoint(token);
+  if (cp !== null) return mapped([cp], font);
+  const chars = [...token];
+  if (alone || chars.length === 1 || !ASCII.test(token)) {
+    return mapped(chars.map((ch) => ch.codePointAt(0)), font);
+  }
+  return [];
+}
+
+// One entry of a list: [[what is said when it matches nothing, its glyphs]].
+// The same as the server's read_line (mergeselect.py), which says how.
+export function readLine(line, font) {
+  if (font.has(line)) return [[line, [line]]];
+  const tokens = line.split(SEPARATORS).filter((t) => t);
+  if (tokens.length === 1) {
+    const cps = cellCodePoints(tokens[0], true);
+    if (cps) return [[line, mapped(range(cps), font)]];
+    return [[line, word(tokens[0], font, true)]];
+  }
+  if (ROW.test(line) || tokens.some((t) => cellCodePoints(t, false) !== null)) {
+    const cells = tokens.map((t) => [t, font.has(t) ? null : cellCodePoints(t, true)]);
+    let found = cells.filter(([, cps]) => cps).flatMap(([, cps]) => mapped(range(cps), font));
+    if (!found.length) {
+      found = cells.filter(([, cps]) => !cps).flatMap(([t]) => word(t, font, false));
+    }
+    return [[line, found]];
+  }
+  return tokens.map((t) => [t, word(t, font, false)]);
+}
+
 function matchList(rule, font) {
   const names = new Set();
   const unmatched = [];
   let count = 0;
   for (const [, line] of listLines(rule.text ?? "")) {
-    const found = [];
-    if (font.has(line)) {
-      found.push(line);
-    } else {
-      for (const token of line.split(SEPARATORS)) {
-        if (!token) continue;
-        const cps = parseCodePoints(token);
-        if (cps) {
-          for (let cp = cps[0]; cp <= cps[1]; cp++) {
-            if (font.cmap.has(cp)) found.push(font.cmap.get(cp));
-          }
-        } else if (font.has(token)) {
-          found.push(token);
-        } else {
-          for (const ch of token) {
-            const cp = ch.codePointAt(0);
-            if (font.cmap.has(cp)) found.push(font.cmap.get(cp));
-          }
-        }
+    for (const [entry, found] of readLine(line, font)) {
+      if (found.length) {
+        found.forEach((n) => names.add(n));
+      } else {
+        count++;
+        if (unmatched.length < MAX_UNMATCHED_SAID) unmatched.push(entry);
       }
-    }
-    if (found.length) {
-      found.forEach((n) => names.add(n));
-    } else {
-      count++;
-      if (unmatched.length < MAX_UNMATCHED_SAID) unmatched.push(line);
     }
   }
   return [names, { count, entries: unmatched }];
@@ -300,13 +367,14 @@ function unitRule(rule, key, record, font) {
   return false;
 }
 
+// A side of a pair: a group is "@name" (Fontra's notation), anything else a
+// glyph, even a name that is also a group's.
 function sideIn(font, kernType, side, name, glyphs) {
   const groups = (font.groups[kernType] || {})[side] || {};
-  const has = (n) => Object.prototype.hasOwnProperty.call(groups, n);
-  let group = null;
-  if (name.startsWith("@") && has(name.slice(1))) group = groups[name.slice(1)];
-  else if (has(name) && !font.has(name)) group = groups[name];
-  if (group !== null) return group.length > 0 && group.every((m) => glyphs.has(m));
+  if (name.startsWith("@") && Object.prototype.hasOwnProperty.call(groups, name.slice(1))) {
+    const group = groups[name.slice(1)];
+    return group.length > 0 && group.every((m) => glyphs.has(m));
+  }
   return glyphs.has(name);
 }
 
