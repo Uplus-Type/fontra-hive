@@ -279,15 +279,22 @@ async function drawWithFontra(classes, fontController, options) {
     at = source ? glyph.getSourceLocation(source) : {};
   }
   const errors = [];
+  // Fontra before November 2026 takes the glyphs of the font as a third
+  // argument; later ones ask their font (getGlyph above): given both ways.
+  const getGlyph = (name) => font.getGlyph(name);
   let instance;
   try {
-    instance = await glyph.instantiateController(at, hasLayer ? layerName : undefined);
+    instance = await glyph.instantiateController(at, hasLayer ? layerName : undefined, getGlyph);
   } catch (error) {
     // Fontra could not build the model of this version: its first source.
     errors.push(error.message || String(error));
     const source = glyph.sources.find((s) => !s.inactive && glyph.layers[s.layerName]);
     if (!source) return null;
-    instance = await glyph.instantiateController(glyph.getSourceLocation(source), source.layerName);
+    instance = await glyph.instantiateController(
+      glyph.getSourceLocation(source),
+      source.layerName,
+      getGlyph
+    );
   }
   for (const error of instance.errors || []) errors.push(error.message || String(error));
   const outside = glyph.combinedAxes.some((axis) => {
