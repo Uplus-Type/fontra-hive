@@ -2211,70 +2211,105 @@ class DevHiveProjectManager(CommentRoutesMixin):
             for branch in (source, target)
         }
         backends = {b: h.backend for b, h in handlers.items() if h is not None}
-        store = (
-            backends[target].store
-            if target in backends
-            else GitRepoStore.open(repoPath)
+        if not dryRun:
+            for backend in backends.values():
+                backend.flush()  # what people see is what gets merged
+        # Off the event loop, in the history's executor: the domains first
+        # (three files: a refusal costs little), then the merge; and its
+        # commit, after the checks (a CJK font's tree of tens of thousands of
+        # files is not written on the event loop).
+        plan = await self.historyWork.run(
+            _person(access),
+            None,
+            self._mergeWork,
+            repoPath,
+            source,
+            target,
+            default,
+            resolutions,
+            access,
+            choices,
         )
-        try:
-            if not dryRun:
-                for backend in backends.values():
-                    backend.flush()  # what people see is what gets merged
-            # Off the event loop, in the history's executor: the domains
-            # first (three files: a refusal costs little), then the merge.
-            plan = await self.historyWork.run(
+        state, result = plan["state"], plan["result"]
+        for key, stateKey in (("fromHead", "fromHead"), ("intoHead", "intoHead")):
+            expected = request.query.get(key)
+            if expected and expected != state[stateKey]:
+                raise web.HTTPConflict(
+                    text="The branches changed since the preview: look again."
+                )
+        if result is None:
+            raise web.HTTPConflict(
+                text=f"Nothing to merge: {target} has everything {source} has."
+            )
+        if partial:
+            answer = _partialAnswer(plan, source, target)
+            if dryRun:
+                return web.json_response(answer)
+            if not plan["units"]:
+                raise web.HTTPConflict(
+                    text=f"Nothing is selected among the changes of {source}."
+                )
+        if result.conflicts:
+            raise web.HTTPConflict(
+                text=json.dumps({"conflicts": state["conflicts"]}),
+                content_type="application/json",
+            )
+        if partial:
+            if plan["closed"]:
+                raise web.HTTPForbidden(text=refusal(plan["closed"][0]))
+            if plan["blocking"]:
+                raise web.HTTPConflict(
+                    text=json.dumps({"blocking": plan["blocking"]}),
+                    content_type="application/json",
+                )
+            head, left = await self.historyWork.run(
                 _person(access),
                 None,
-                self._mergeWork,
+                self._commitPartialMerge,
                 repoPath,
+                plan,
                 source,
                 target,
                 default,
-                resolutions,
                 access,
-                choices,
             )
-            state, result = plan["state"], plan["result"]
-            for key, stateKey in (("fromHead", "fromHead"), ("intoHead", "intoHead")):
-                expected = request.query.get(key)
-                if expected and expected != state[stateKey]:
-                    raise web.HTTPConflict(
-                        text="The branches changed since the preview: look again."
-                    )
-            if result is None:
-                raise web.HTTPConflict(
-                    text=f"Nothing to merge: {target} has everything {source} has."
-                )
-            if partial:
-                answer = _partialAnswer(plan, source, target)
-                if dryRun:
-                    return web.json_response(answer)
-                if not plan["units"]:
-                    raise web.HTTPConflict(
-                        text=f"Nothing is selected among the changes of {source}."
-                    )
-                if result.conflicts:
-                    raise web.HTTPConflict(
-                        text=json.dumps({"conflicts": state["conflicts"]}),
-                        content_type="application/json",
-                    )
-                if plan["closed"]:
-                    raise web.HTTPForbidden(text=refusal(plan["closed"][0]))
-                if plan["blocking"]:
-                    raise web.HTTPConflict(
-                        text=json.dumps({"blocking": plan["blocking"]}),
-                        content_type="application/json",
-                    )
-                return await self._commitPartialMerge(
-                    store, plan, answer, source, target, default, access, backends
-                )
-            if result.conflicts:
-                raise web.HTTPConflict(
-                    text=json.dumps({"conflicts": state["conflicts"]}),
-                    content_type="application/json",
-                )
-            author = _author(access, self.author)
-            ours, theirs = state["intoHead"], state["fromHead"]
+            if target in backends:
+                await backends[target].check_external_changes()
+            return web.json_response(dict(answer, head=head, left=left, merged=left == 0))
+        head, changed = await self.historyWork.run(
+            _person(access),
+            None,
+            self._commitWholeMerge,
+            repoPath,
+            state,
+            result,
+            source,
+            target,
+            default,
+            access,
+        )
+        if target in backends:
+            await backends[target].check_external_changes()
+        return web.json_response(
+            {
+                "from": source,
+                "into": target,
+                "head": head,
+                "fastForward": state["fastForward"] and target != default,
+                "glyphs": changed,
+                "resolved": [dict(c.to_json(), side=c.side) for c in result.resolved],
+            }
+        )
+
+    def _commitWholeMerge(self, repoPath, state, result, source, target, default, access):
+        """The commit of a merge of the whole branch, in the history's
+        executor: into the default branch, always a merge commit; into
+        another, a fast-forward when it has nothing of its own. ``(head,
+        glyphs changed)``."""
+        author = _author(access, self.author)
+        ours, theirs = state["intoHead"], state["fromHead"]
+        store = GitRepoStore.open(repoPath)
+        try:
             if state["fastForward"] and target != default:
                 try:
                     head = store.fast_forward(target, theirs)
@@ -2282,17 +2317,15 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     raise web.HTTPConflict(text=str(error))
                 changed = state["changes"]["from"]
             else:
-                changedPaths = sorted(result.changes)
                 changed = [
                     one_line(fileNameToString(p[len("glyphs/") : -len(".json")]))
-                    for p in changedPaths
+                    for p in sorted(result.changes)
                     if p.startswith("glyphs/") and p.endswith(".json")
                 ]
                 resolvedNote = ""
                 if result.resolved:
                     resolvedNote = "\nConflicts resolved: " + ", ".join(
-                        one_line(f"{c.glyph or c.path} ({c.side})")
-                        for c in result.resolved
+                        one_line(f"{c.glyph or c.path} ({c.side})") for c in result.resolved
                     )
                 message = (
                     f"Merge {one_line(source)} into {one_line(target)}\n\n"
@@ -2313,9 +2346,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                         merge_parents=[theirs],
                     )
                 except RefMovedError:
-                    raise web.HTTPConflict(
-                        text=f"{target} changed meanwhile: look again."
-                    )
+                    raise web.HTTPConflict(text=f"{target} changed meanwhile: look again.")
             if target == default:
                 info = store.branch_info().get(source) or {}
                 info.update(
@@ -2324,81 +2355,70 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     mergedBy=access.user.username if access is not None else None,
                 )
                 store.set_branch_info(source, info, author=author)
-            if target in backends:
-                await backends[target].check_external_changes()
         finally:
-            if target not in backends:
-                store.close()
-        return web.json_response(
-            {
-                "from": source,
-                "into": target,
-                "head": head,
-                "fastForward": state["fastForward"] and target != default,
-                "glyphs": changed,
-                "resolved": [dict(c.to_json(), side=c.side) for c in result.resolved],
-            }
-        )
+            store.close()
+        return head, changed
 
-    async def _commitPartialMerge(
-        self, store, plan, answer, source, target, default, access, backends
-    ) -> web.Response:
-        """The commit of a partial merge (one parent), then what was taken,
-        on ``refs/hive/meta``: ``partial-merges/<sha>.json`` and the
-        branch's ``partialMerges``. When nothing of the branch is left, it
-        is merged (``mergedInto``)."""
+    def _commitPartialMerge(self, repoPath, plan, source, target, default, access):
+        """The commit of a partial merge (one parent), in the history's
+        executor, then what was taken, on ``refs/hive/meta``:
+        ``partial-merges/<sha>.json`` and the branch's ``partialMerges``.
+        When nothing of the branch is left, it is merged (``mergedInto``).
+        ``(head, units left)``."""
         state, result = plan["state"], plan["result"]
         author = _author(access, self.author)
+        store = GitRepoStore.open(repoPath)
         try:
-            head = store.commit(
-                result.changes,
-                branch=target,
-                message=plan["message"],
-                author=author,
-                expected_head=state["intoHead"],
+            try:
+                head = store.commit(
+                    result.changes,
+                    branch=target,
+                    message=plan["message"],
+                    author=author,
+                    expected_head=state["intoHead"],
+                )
+            except RefMovedError:
+                raise web.HTTPConflict(text=f"{target} changed meanwhile: look again.")
+            now = int(time.time())
+            by = access.user.username if access is not None else None
+            record = partialmerge.record(
+                commit=head,
+                source=source,
+                target=target,
+                theirs=state["fromHead"],
+                base=state["base"],
+                at=now,
+                by=by,
+                selection=plan["selection"],
+                units=plan["units"],
+                added=[tuple(u) for u in plan["dependencies"]["added"]],
+                paths=plan["paths"],
             )
-        except RefMovedError:
-            raise web.HTTPConflict(text=f"{target} changed meanwhile: look again.")
-        now = int(time.time())
-        by = access.user.username if access is not None else None
-        record = partialmerge.record(
-            commit=head,
-            source=source,
-            target=target,
-            theirs=state["fromHead"],
-            base=state["base"],
-            at=now,
-            by=by,
-            selection=plan["selection"],
-            units=plan["units"],
-            added=[tuple(u) for u in plan["dependencies"]["added"]],
-            paths=plan["paths"],
-        )
-        # What the branch still has: what it had, less what was taken.
-        taken = {tuple(u) for u in plan["units"]}
-        left = max(0, plan["left"] - len(taken))
-        info = dict(store.branch_info().get(source) or {})
-        info["partialMerges"] = list(info.get("partialMerges") or []) + [
-            {
-                "commit": head,
-                "into": target,
-                "head": state["fromHead"],
-                "at": now,
-                "by": by,
-                "units": len(taken),
-            }
-        ]
-        if left == 0 and target == default:
-            info.update(mergedInto=target, mergedAt=now, mergedBy=by)
-        store.update_meta(
-            {source: info},
-            {partialmerge.record_path(head): record},
-            message=f"Partial merge of {source} into {target}",
-            author=author,
-        )
-        if target in backends:
-            await backends[target].check_external_changes()
-        return web.json_response(dict(answer, head=head, left=left, merged=left == 0))
+            # What the branch still has: what it had, less what was taken.
+            taken = {tuple(u) for u in plan["units"]}
+            left = max(0, plan["left"] - len(taken))
+            info = dict(store.branch_info().get(source) or {})
+            info["partialMerges"] = list(info.get("partialMerges") or []) + [
+                {
+                    "commit": head,
+                    "into": target,
+                    "head": state["fromHead"],
+                    "at": now,
+                    "by": by,
+                    "units": len(taken),
+                }
+            ]
+            if left == 0 and target == default:
+                info.update(mergedInto=target, mergedAt=now, mergedBy=by)
+            store.update_meta(
+                {source: info},
+                {partialmerge.record_path(head): record},
+                message=f"Partial merge of {source} into {target}",
+                author=author,
+            )
+        finally:
+            store.close()
+        return head, left
 
     async def restoreBranchHandler(self, request: web.Request) -> web.Response:
         """Bring back a deleted branch (``tag``: its ``archive/…`` tag), under

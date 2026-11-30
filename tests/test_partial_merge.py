@@ -804,3 +804,18 @@ def test_a_cjk_selection_by_block_and_the_kerning_of_its_glyphs(cjk):
     assert plan["counts"]["areas"].get("kerning", 0) == 0
     size = len(json.dumps(seen["catalog"]))
     print(f"preview {seconds:.2f} s, catalog {size / 1e6:.2f} MB, {seen['left']} units")
+
+
+def test_the_components_read_without_reading_the_whole_file():
+    from fontra_hive.partialmerge import _components, components_in
+
+    files = cjk_files(50)
+    for path, data in files.items():
+        if path.startswith("glyphs/"):
+            assert list(components_in(data)) == _components(json.loads(data)), path
+    tricky = glyph_json("x", [], [], ["氵", 'q"uote'])
+    tricky["layers"][BOLD]["glyph"]["components"].append(
+        {"name": "b", "customData": {"k": [1, 2]}}  # a list inside: read whole
+    )
+    assert components_in(dump(tricky)) == ("氵", 'q"uote', "b")
+    assert components_in(dump(glyph_json("y", [square(0, 0, 1, 1)], []))) == ()

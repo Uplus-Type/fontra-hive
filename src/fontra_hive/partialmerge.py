@@ -34,6 +34,7 @@ from . import fontdiff, mergeselect, mergeunits
 from .fontdiff import FONT_DATA, FONT_FILES, KERNING_FILE
 from .gitstore import _b, glyphs_trailer, hive_glyphs, one_line
 from .merge import MISSING, UnitMerge, _read_glyph_info
+from .yielding import pause
 
 PARTIAL_MERGES_DIR = "partial-merges"
 RECORD_VERSION = 1
@@ -79,6 +80,7 @@ class _Memo:
 _ANCESTRY = _Memo(20_000)
 _RECORDS = _Memo(2_000)
 _COMPONENTS = _Memo(400_000)  # glyph blob -> the components it uses
+_TREES = _Memo(8)  # (repository, commit) -> its tree, for the base per unit
 
 
 def is_ancestor(store, ancestor: str, descendant: str) -> bool:
@@ -167,17 +169,29 @@ def base_values(store, kept: list[dict]) -> dict[str, dict]:
         data = load_record(store, record["commit"])
         if data is None:
             continue
-        head = record["head"]
+        # The branch's tree then, listed once (a lookup per file would read
+        # a CJK font's glyphs/ folder, tens of thousands of entries, each time).
+        tree = tree_at(store, record["head"])
         for path, units in (data.get("paths") or {}).items():
+            pause()
             units = [u for u in (mergeunits.from_json(x) for x in units) if u is not None]
             if not units:
                 continue
-            blob = store.file_sha(head, path)
+            blob = tree.get(path)
             at = _units_of_path(path, store.read_blob(blob) if blob else None, units)
             mine = values.setdefault(path, {})
             for unit in units:
                 mine[unit] = at.get(unit, MISSING)
     return values
+
+
+def tree_at(store, sha: str) -> dict[str, str]:
+    """``path -> blob`` of a commit, kept (a commit never changes)."""
+    key = (str(store.path), sha)
+    tree = _TREES.get(key)
+    if tree is None:
+        tree = _TREES.put(key, store.list_tree(sha))
+    return tree
 
 
 def records_key(kept: list[dict]) -> tuple:
@@ -254,16 +268,36 @@ def _load(data: bytes | None) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def components_of_blob(store, blob: str) -> tuple[str, ...]:
+# A glyph file's lists of components, as Fontra writes them: a list of
+# objects whose "name" is the component's (and nothing in them is a list,
+# but a component's custom data might hold one: then the file is read).
+_COMPONENT_LISTS = re.compile(rb'"components":\s*\[([^\[\]]*)\]')
+_COMPONENT_NAME = re.compile(rb'"name":\s*"((?:[^"\\]|\\.)*)"')
+
+
+def components_in(data: bytes) -> tuple[str, ...]:
+    """The components a glyph file uses, read without reading the whole
+    file: a CJK font has tens of thousands, read at every first preview."""
+    if b'"components"' not in data:
+        return ()
+    lists = _COMPONENT_LISTS.findall(data)
+    if len(lists) != data.count(b'"components"'):
+        return tuple(_components(_load(data) or {}))  # unusual: read it all
+    names: list[str] = []
+    for found in lists:
+        for raw in _COMPONENT_NAME.findall(found):
+            name = json.loads(b'"' + raw + b'"') if b"\\" in raw else raw.decode("utf-8")
+            if name not in names:
+                names.append(name)
+    return tuple(names)
+
+
+def components_of_blob(store, blob: str, read=None) -> tuple[str, ...]:
     """The components a glyph file uses (its blob: kept, never read twice)."""
     found = _COMPONENTS.get(blob)
     if found is None:
-        data = store.read_blob(blob)
-        if b'"components"' not in data:
-            found = ()
-        else:
-            found = tuple(_components(_load(data) or {}))
-        _COMPONENTS.put(blob, found)
+        data = read(_b(blob)) if read is not None else store.read_blob(blob)
+        found = _COMPONENTS.put(blob, components_in(data))
     return found
 
 
@@ -272,10 +306,12 @@ def used_by(store, tree: dict[str, str], names: set[str]) -> dict[str, int]:
     counts: dict[str, int] = {}
     if not names:
         return counts
+    read = store._raw_reader()  # loose objects straight from their files
     for path, blob in tree.items():
         if not (path.startswith("glyphs/") and path.endswith(".json")):
             continue
-        for name in components_of_blob(store, blob):
+        pause()
+        for name in components_of_blob(store, blob, read):
             if name in names:
                 counts[name] = counts.get(name, 0) + 1
     return counts
@@ -293,6 +329,7 @@ def authorship(store, theirs: str, ours: str, paths: dict[str, str]) -> dict[str
     except KeyError:
         return found
     for entry in walker:
+        pause()
         commit = entry.commit
         if len(commit.parents) > 1:
             continue
@@ -361,6 +398,7 @@ def build_catalog(store, um: UnitMerge, theirs: str, ours: str, changed=None) ->
         if u[0] == "file" and u[1].startswith(mergeunits.BACKGROUND_IMAGES)
     }
     for unit, path, _ in changed:
+        pause()
         name = mergeunits.unit_glyph(unit)
         if name is None or name in glyphs:
             continue
