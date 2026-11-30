@@ -235,6 +235,34 @@ def test_new_list_preset_says_its_lines_and_what_matched_nothing(browser_and_url
     page.close()
 
 
+def test_new_list_preset_has_hives_own_file_button(browser_and_url):  # noqa: F811
+    # Jérémie, 30 Nov.: a general example for the name, and Hive's button in
+    # place of the browser's file field (in the browser's language), with the
+    # chosen file's name beside it, as text.
+    page = project_page(browser_and_url, data=listing(presets=[]))
+    page.click(".merge-presets .new-list-preset summary")
+    form = ".merge-presets .new-list-preset"
+    assert page.get_attribute(f"{form} input:not([type=file])", "placeholder") == (
+        "e.g. Glyphs for round 2"
+    )
+    assert not page.is_visible(f"{form} input[type=file]")
+    assert page.inner_text(f"{form} .file-choice button") == "Choose a .txt file…"
+    assert page.inner_text(f"{form} .file-chosen") == "No file chosen"
+    with page.expect_file_chooser() as chooser:
+        page.click(f"{form} .file-choice button")
+    trap = '<img src=x onerror="window.trapped=1">.txt'
+    chooser.value.set_files({"name": trap, "mimeType": "text/plain", "buffer": b"A\n"})
+    page.wait_for_function(
+        "t => document.querySelector('.merge-presets .file-chosen').textContent === t", arg=trap
+    )
+    assert page.query_selector(f"{form} .file-chosen img") is None
+    assert not page.evaluate("window.trapped")
+    # The button does not send the form.
+    assert calls(page, "POST") == []
+    assert page.errors == []
+    page.close()
+
+
 def test_only_a_txt_list_and_1_mb_at_most_said_before_sending(browser_and_url):  # noqa: F811
     page = project_page(browser_and_url, data=listing(presets=[]))
     page.click(".merge-presets .new-list-preset summary")

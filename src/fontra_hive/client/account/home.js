@@ -2076,10 +2076,20 @@ function mergePresetsPanel({ base, projectId, data, builtins = [] }) {
   }
 
   function newListForm() {
-    const name = el("input", { required: true, maxlength: 100, placeholder: "JIS 1 approved" });
-    const file = el("input", { type: "file", accept: ".txt,text/plain", required: true });
+    const name = el("input", { required: true, maxlength: 100, placeholder: "e.g. Glyphs for round 2" });
+    // Hive's own button, not the browser's file field (whose words are in the
+    // browser's language): the file's name, as text, beside it.
+    const file = el("input", { type: "file", accept: ".txt,text/plain", hidden: true });
+    const chosen = el("span", { class: "file-chosen quiet" }, ["No file chosen"]);
+    const choose = el("button", { type: "button", class: "secondary", onclick: () => file.click() }, ["Choose a .txt file…"]);
+    file.addEventListener("change", () => {
+      const picked = file.files[0];
+      chosen.textContent = picked ? picked.name : "No file chosen";
+      chosen.classList.toggle("quiet", !picked);
+    });
+    const choice = el("div", { class: "row file-choice" }, [file, choose, chosen]);
     return form([
-      el("div", { class: "row" }, [field("Name", name), field("List", file, "a .txt file, one entry per line, UTF-8")]),
+      el("div", { class: "row" }, [field("Name", name), field("List", choice, "a .txt file, one entry per line, UTF-8")]),
     ], "Create the preset", async () => {
       if (!file.files[0]) throw new Error("Choose a .txt file.");
       const body = await readListFile(file.files[0]);
