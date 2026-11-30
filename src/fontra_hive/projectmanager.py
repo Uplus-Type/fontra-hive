@@ -48,6 +48,7 @@ from fontra.core.protocols import ProjectManager
 from . import fontdiff
 from . import fontrestore
 from . import merge as merging
+from . import mergepresets
 from . import mergeselect
 from . import partialmerge
 from . import runner
@@ -780,6 +781,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 "/api/hive/projects/{name}/merge-preview", self.mergePreviewHandler
             ),
             web.post("/api/hive/projects/{name}/merge", self.mergeHandler),
+            web.get("/api/hive/projects/{name}/merge-presets", self.mergePresetsHandler),
+            web.get(
+                "/api/hive/projects/{name}/merge-presets/{preset}/match",
+                self.mergePresetMatchHandler,
+            ),
             web.get("/api/hive/projects/{name}/log", self.logHandler),
             web.get("/api/hive/projects/{name}/font-diff", self.fontDiffHandler),
             web.get("/api/hive/projects/{name}/glyph", self.glyphHandler),
@@ -1851,6 +1857,15 @@ class DevHiveProjectManager(CommentRoutesMixin):
         source = request.query.get("from") or ""
         target = request.query.get("into") or default
         withCatalog = request.query.get("units") != "0"
+        # A merge preset (R2d, session 3): its selection, ready for the
+        # browser to resolve (mergepresets.prepare), with what this
+        # project cannot apply.
+        presetId = request.query.get("preset")
+        preset = None
+        if presetId:
+            preset = await self._mergePreset(request, name, presetId)
+            if preset is None:
+                raise web.HTTPNotFound(text="No such preset for this project.")
 
         def work():
             store = GitRepoStore.open(repoPath)
@@ -1861,16 +1876,40 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 catalog = None
                 if result is not None and withCatalog:
                     catalog = self._catalog(store, state, result)
+                prepared = None
+                if preset is not None:
+                    glyphSets, statuses = self._presetFontData(
+                        store, store.head(target), store.head(source)
+                    )
+                    prepared = mergepresets.prepare(
+                        preset, projectGlyphSets=glyphSets, statusDefinitions=statuses
+                    )
             finally:
                 store.close()
-            return state, changes, domains, broughtBack, catalog
+            return state, changes, domains, broughtBack, catalog, prepared
 
-        state, changes, domains, broughtBack, catalog = await self.historyWork.run(
+        state, changes, domains, broughtBack, catalog, prepared = await self.historyWork.run(
             _person(access),
-            ("merge-preview", str(repoPath), source, target, default, withCatalog),
+            (
+                "merge-preview",
+                str(repoPath),
+                source,
+                target,
+                default,
+                withCatalog,
+                presetId or None,
+                preset.get("version") if preset is not None else None,
+            ),
             work,
         )
         state = dict(state)
+        if prepared is not None:
+            state["preset"] = dict(
+                mergepresets.summary(preset),
+                selection=prepared["selection"],
+                inapplicable=prepared["inapplicable"],
+                glyphSetsToRead=prepared["glyphSetsToRead"],
+            )
         capability = "merge" if target == default else "edit"
         state["default"] = default
         # What the merge changes beyond the glyph, each change with its
@@ -2022,6 +2061,21 @@ class DevHiveProjectManager(CommentRoutesMixin):
             self._catalogJSON(store, {"fromHead": theirs, "intoHead": ours}, probe)
         )
         selection = choices["selection"]
+        inapplicable: list = []
+        if choices.get("preset") is not None:
+            glyphSets, statuses = self._presetFontData(store, ours, theirs)
+            try:
+                prepared = mergepresets.prepare(
+                    choices["preset"],
+                    selection=choices.get("browserSelection"),
+                    glyphSets=choices.get("glyphSets"),
+                    projectGlyphSets=glyphSets,
+                    statusDefinitions=statuses,
+                    strict=True,
+                )
+            except mergeselect.SelectionError as error:
+                raise web.HTTPUnprocessableEntity(text=str(error))
+            selection, inapplicable = prepared["selection"], prepared["inapplicable"]
         try:
             chosen = mergeselect.resolve(selection, catalog)
             needed = mergeselect.dependencies(chosen["units"], catalog)
@@ -2049,6 +2103,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             "chosen": chosen,
             "dependencies": needed,
             "selectionWords": words,
+            "inapplicable": inapplicable,
             "counts": mergeselect.counts(units, catalog),
             "left": len(catalog["units"]),
             "closed": [],
@@ -2143,6 +2198,148 @@ class DevHiveProjectManager(CommentRoutesMixin):
         )
         return [d for d in WRITE_DOMAINS if d in held]
 
+    # --- merge presets (R2d, session 3) --------------------------------------------
+
+    async def projectMergePresets(self, request: web.Request, name: str) -> list[dict]:
+        """The presets of a project and of its organization (hive-api's,
+        in :class:`fontra_hive.hivemanager.HiveProjectManager`; here, the
+        development file's), each with its files (and their texts)."""
+        if self.directory is None:
+            return []
+        return mergepresets.dev_presets(self.directory.data, name)
+
+    async def projectMergePreset(
+        self, request: web.Request, name: str, presetId: str, version: int | None
+    ) -> dict | None:
+        """One of :meth:`projectMergePresets`, with its files' texts (None:
+        not this project's, nor its organization's). Raises
+        :class:`fontra_hive.mergepresets.PresetChanged` when ``version`` is
+        not its version any more."""
+        for preset in await self.projectMergePresets(request, name):
+            if preset["id"] == presetId:
+                if version is not None and version != preset.get("version"):
+                    raise mergepresets.PresetChanged()
+                return preset
+        return None
+
+    async def _mergePreset(
+        self, request: web.Request, name: str, presetId: str, version: int | None = None
+    ) -> dict | None:
+        """A preset built into Hive, or one of the project's or of its
+        organization's."""
+        if mergepresets.is_builtin(presetId):
+            preset = mergepresets.builtin(presetId)
+            if preset is not None and version is not None and version != preset["version"]:
+                raise mergepresets.PresetChanged()
+            return preset
+        try:
+            return await self.projectMergePreset(request, name, presetId, version)
+        except HiveApiUnavailable as error:
+            logger.warning("hive-api unavailable: %s", error)
+            raise web.HTTPServiceUnavailable(text="The accounts service does not answer.")
+
+    async def _presetForMerge(self, request: web.Request, name: str, ref) -> dict:
+        """``{"id", "version"}`` of a merge's body: the preset at the version
+        its preview showed, or 409."""
+        if not isinstance(ref, dict) or not isinstance(ref.get("id"), str):
+            raise web.HTTPUnprocessableEntity(text='preset: {"id": ..., "version": ...}.')
+        version = ref.get("version")
+        if not isinstance(version, int) or isinstance(version, bool):
+            raise web.HTTPUnprocessableEntity(text="Which version of the preset? Look again.")
+        try:
+            preset = await self._mergePreset(request, name, ref["id"], version)
+        except mergepresets.PresetChanged:
+            raise web.HTTPConflict(text=PRESET_CHANGED)
+        if preset is None:
+            raise web.HTTPConflict(text="This preset is gone since the preview: look again.")
+        return preset
+
+    @staticmethod
+    def _presetFontData(store: GitRepoStore, *heads) -> tuple[set[str], list[dict]]:
+        """The project glyph sets and the status definitions of the fonts at
+        these commits (the branches of a merge)."""
+        customs = []
+        for head in heads:
+            if not head:
+                continue
+            blob = store.file_sha(head, "font-data.json")
+            customs.append(mergepresets.font_custom_data(store.read_blob(blob) if blob else None))
+        return mergepresets.glyph_set_names(*customs), mergepresets.status_definitions(*customs)
+
+    async def _presetsAccess(self, request: web.Request, name: str):
+        """Who may use merge presets: whoever can merge here (``merge`` or
+        ``edit``); a preset gives no right of its own."""
+        repoPath, access = await self._project(request, name, "read")
+        if access is not None and not (access.can("merge") or access.can("edit")):
+            raise web.HTTPForbidden(text=f"{access.role} cannot merge: no merge presets.")
+        return repoPath, access
+
+    async def mergePresetsHandler(self, request: web.Request) -> web.Response:
+        """The merge presets this person may use on this project: built into
+        Hive, the project's, its organization's (for the merge dialog). Each
+        with the glyph set rules the default branch cannot apply
+        (``inapplicable``); no file's text."""
+        name = request.match_info["name"]
+        repoPath, access = await self._presetsAccess(request, name)
+        default = await self._defaultBranch(request, name)
+        presets = mergepresets.BUILTIN + await self._projectPresetsOrUnavailable(request, name)
+
+        def work():
+            store = GitRepoStore.open(repoPath)
+            try:
+                return self._presetFontData(store, store.head(default))[0]
+            finally:
+                store.close()
+
+        glyphSets = await self.historyWork.run(_person(access), None, work)
+        return web.json_response(
+            {
+                "presets": [mergepresets.summary(p, glyphSets) for p in presets],
+                "default": default,
+                "glyphSets": sorted(glyphSets),
+            }
+        )
+
+    async def _projectPresetsOrUnavailable(self, request, name) -> list[dict]:
+        try:
+            return await self.projectMergePresets(request, name)
+        except HiveApiUnavailable as error:
+            logger.warning("hive-api unavailable: %s", error)
+            raise web.HTTPServiceUnavailable(text="The accounts service does not answer.")
+
+    async def mergePresetMatchHandler(self, request: web.Request) -> web.Response:
+        """A preset's lists against the glyphs of a branch (the default one
+        if not given): their lines, the glyphs they give, what matched
+        nothing (the project's page, after an upload: « 3,012 lines, 12
+        matched no glyph in this project »)."""
+        name = request.match_info["name"]
+        repoPath, access = await self._presetsAccess(request, name)
+        branch = request.query.get("branch") or await self._defaultBranch(request, name)
+        preset = await self._mergePreset(request, name, request.match_info["preset"])
+        if preset is None:
+            raise web.HTTPNotFound(text="No such preset for this project.")
+
+        def work():
+            store = GitRepoStore.open(repoPath)
+            try:
+                head = store.head(branch)
+                if head is None:
+                    raise web.HTTPNotFound(text=f"No branch {branch!r}.")
+                blob = store.file_sha(head, "glyph-info.csv")
+                glyphMap = partialmerge.glyph_map(store.read_blob(blob) if blob else None)
+            finally:
+                store.close()
+            return [
+                dict(
+                    {k: file.get(k) for k in ("id", "name", "version")},
+                    **mergepresets.list_match(file.get("text") or "", glyphMap),
+                )
+                for file in preset.get("files") or []
+            ]
+
+        files = await self.historyWork.run(_person(access), None, work)
+        return web.json_response({"preset": preset["id"], "branch": branch, "files": files})
+
     @staticmethod
     def _fontFilesAt(store: GitRepoStore, sha: str) -> dict[str, bytes | None]:
         files: dict[str, bytes | None] = {}
@@ -2208,6 +2405,14 @@ class DevHiveProjectManager(CommentRoutesMixin):
             if side in ("ours", "theirs")
         }
         choices = _mergeChoices(body)
+        if body.get("preset") is not None:
+            # A merge preset (R2d, session 3), at the version the preview
+            # showed: resolved on the server like any selection.
+            choices["preset"] = await self._presetForMerge(request, name, body["preset"])
+            choices["browserSelection"] = choices.get("selection")
+            choices["selection"] = choices["preset"].get("selection") or {}
+            glyphSets = body.get("glyphSets")
+            choices["glyphSets"] = glyphSets if isinstance(glyphSets, dict) else {}
         partial = choices.get("selection") is not None
         dryRun = partial and bool(body.get("dryRun"))
 
@@ -3162,6 +3367,9 @@ def _partlyMergedInto(meta, target: str) -> bool:
     )
 
 
+PRESET_CHANGED = "This preset changed since the preview: look again."
+
+
 def _mergeChoices(body: dict) -> dict:
     """The choices of a merge's body beyond ``resolutions`` (422 when they
     cannot be read): ``selection``, ``resolveAll``, ``resolveGroups``."""
@@ -3208,6 +3416,12 @@ def _partialAnswer(plan: dict, source: str, target: str) -> dict:
         "added": needed["added"],
         "signalled": needed["signalled"],
         "unmatched": plan["chosen"]["unmatched"],
+        # A preset's rules this project cannot apply (a glyph set it does
+        # not have), and which preset.
+        "inapplicable": plan.get("inapplicable", []),
+        "preset": (
+            plan["selection"].get("preset") if isinstance(plan["selection"], dict) else None
+        ),
         "conflicts": state["conflicts"],
         "resolved": [dict(c.to_json(), side=c.side) for c in result.resolved]
         if result is not None

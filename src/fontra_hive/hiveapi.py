@@ -21,6 +21,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import aiohttp
 
@@ -422,6 +423,43 @@ class HiveApi:
         )
         if status != 200:
             raise HiveApiUnavailable(f"/api/internal/notify: HTTP {status}")
+
+    # --- merge presets (R2d) ---------------------------------------------------
+
+    async def mergePresets(self, project: str) -> list[dict]:
+        """A project's merge presets and its organization's, without their
+        files' texts. An older hive-api (no route): none."""
+        status, data = await self._call(
+            "GET", "/api/internal/merge-presets", params={"project": project}
+        )
+        if status == 404:
+            return []
+        if status != 200 or not isinstance(data, dict):
+            raise HiveApiUnavailable(f"/api/internal/merge-presets: HTTP {status}")
+        return [p for p in data.get("presets") or [] if isinstance(p, dict)]
+
+    async def mergePreset(
+        self, project: str, presetId: str, version: int | None = None
+    ) -> dict | None:
+        """One preset the project's merges may use, with its files' texts
+        (None: no such preset for this project). Raises
+        :class:`fontra_hive.mergepresets.PresetChanged` when ``version`` is
+        not its version any more."""
+        from .mergepresets import PresetChanged
+
+        params = {"project": project}
+        if version is not None:
+            params["version"] = str(version)
+        status, data = await self._call(
+            "GET", f"/api/internal/merge-presets/{quote(presetId, safe='')}", params=params
+        )
+        if status == 404:
+            return None
+        if status == 409:
+            raise PresetChanged()
+        if status != 200 or not isinstance(data, dict) or not isinstance(data.get("preset"), dict):
+            raise HiveApiUnavailable(f"/api/internal/merge-presets: HTTP {status}")
+        return data["preset"]
 
     async def members(self, project: str, ttl: float = 30.0) -> list[dict]:
         """Everyone with a role on a project: username, name, uid, avatar,

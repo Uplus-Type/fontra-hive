@@ -772,6 +772,18 @@ class HiveProjectManager(DevHiveProjectManager):
     async def membersHandler(self, request: web.Request) -> web.Response:
         raise web.HTTPNotFound(text="members are managed by hive-api: /api/projects/…")
 
+    # --- merge presets: kept by hive-api -------------------------------------------
+
+    async def projectMergePresets(self, request: web.Request, name: str) -> list[dict]:
+        projectId = (await self._projectAccess(request, name)).projectId
+        return await self.api.mergePresets(projectId)
+
+    async def projectMergePreset(
+        self, request: web.Request, name: str, presetId: str, version: int | None
+    ) -> dict | None:
+        projectId = (await self._projectAccess(request, name)).projectId
+        return await self.api.mergePreset(projectId, presetId, version)
+
     async def projectMembers(self, name: str) -> list[dict]:
         try:
             return await self.api.members(name)

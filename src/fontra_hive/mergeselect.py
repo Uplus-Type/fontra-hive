@@ -302,7 +302,9 @@ def read_line(line: str, font: _Font) -> list[tuple[str, list[str]]]:
             return [(line, _mapped(cps, font))]
         return [(line, _word(tokens[0], font, alone=True))]
     if _ROW.search(line) or any(_cell_code_points(t, bare=False) is not None for t in tokens):
-        cells = [(t, None if t in font.glyphMap else _cell_code_points(t, bare=True)) for t in tokens]
+        cells = [
+            (t, None if t in font.glyphMap else _cell_code_points(t, bare=True)) for t in tokens
+        ]
         found = [name for _t, cps in cells if cps is not None for name in _mapped(cps, font)]
         if not found:
             found = [n for t, cps in cells if cps is None for n in _word(t, font, alone=False)]

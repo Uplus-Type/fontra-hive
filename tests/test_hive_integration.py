@@ -356,3 +356,102 @@ def test_sign_in_roles_projects_and_invitations_through_the_relay(
 
 def _projectUid(repos):
     return repos[0].name[: -len(".git")]
+
+
+def test_merge_presets_kept_by_hive_api(stack, tmp_path):
+    """R2d, session 3: presets made on hive-api's routes (through the relay,
+    as the home page does), read by this server by hive-api's internal
+    route: the project's and its organization's, never another
+    organization's; the version the browser saw; and listed with Hive's
+    own for the merge dialog."""
+    import base64
+
+    from fontra_hive.mergepresets import PresetChanged
+
+    origin = f"http://127.0.0.1:{stack.fontraPort}"
+
+    async def go():
+        api = HiveApi(stack.apiURL, "test-service-key")
+        manager = HiveProjectManager(tmp_path, api=api, commitDelay=0.05)
+        app = web.Application()
+        app.add_routes(manager.webRoutes())
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", stack.fontraPort).start()
+        browser = aiohttp.ClientSession(
+            origin, cookie_jar=aiohttp.CookieJar(unsafe=True), headers={"Origin": origin}
+        )
+        try:
+            response = await browser.post(
+                "/api/auth/login", json={"login": "jeremie", "password": PASSWORD}
+            )
+            assert response.status == 200
+            text = "".join(chr(0x4E00 + i) + "\n" for i in range(20)) + "U+9F00\n"
+            response = await browser.post(
+                "/api/projects/uplustype/Mutator/merge-presets",
+                json={
+                    "name": "JIS list",
+                    "file": {
+                        "name": "jis.txt",
+                        "content": base64.b64encode(text.encode()).decode(),
+                    },
+                },
+            )
+            assert response.status == 201, await response.text()
+            mine = (await response.json())["preset"]
+            response = await browser.post(
+                "/api/orgs/uplustype/merge-presets",
+                json={
+                    "name": "JIS 1 kerning",
+                    "selection": {
+                        "include": [
+                            {"type": "glyphSet", "name": "JIS 1"},
+                            {"type": "area", "area": "kerning"},
+                        ]
+                    },
+                },
+            )
+            assert response.status == 201, await response.text()
+            ours = (await response.json())["preset"]
+            response = await browser.post("/api/orgs", json={"login": "elsewhere"})
+            assert response.status == 201, await response.text()
+            response = await browser.post(
+                "/api/orgs/elsewhere/merge-presets", json={"name": "Theirs"}
+            )
+            theirs = (await response.json())["preset"]
+
+            listed = await api.mergePresets("uplustype/Mutator")
+            assert [(p["name"], p["scope"]) for p in listed] == [
+                ("JIS list", "project"),
+                ("JIS 1 kerning", "organization"),
+            ]
+            found = await api.mergePreset("uplustype/Mutator", mine["id"], 1)
+            assert found["files"][0]["text"] == text
+            assert await api.mergePreset("uplustype/Mutator", theirs["id"]) is None
+            assert await api.mergePreset("uplustype/Mutator", "not-a-preset") is None
+            with pytest.raises(PresetChanged):
+                await api.mergePreset("uplustype/Mutator", ours["id"], 2)
+
+            # This server's list: Hive's own, then the project's and the
+            # organization's; JIS 1 is not a glyph set of this font.
+            response = await browser.get("/api/hive/projects/uplustype%2FMutator/merge-presets")
+            assert response.status == 200, await response.text()
+            presets = (await response.json())["presets"]
+            assert [p["scope"] for p in presets] == ["hive"] * 5 + ["project", "organization"]
+            assert presets[-1]["inapplicable"] == [
+                {"part": "include", "index": 0, "name": "JIS 1"}
+            ]
+            assert "text" not in presets[-2]["files"][0]
+            # The list against the font's glyphs (a new font: none).
+            response = await browser.get(
+                f"/api/hive/projects/uplustype%2FMutator/merge-presets/{mine['id']}/match"
+            )
+            assert response.status == 200, await response.text()
+            [file] = (await response.json())["files"]
+            assert (file["lines"], file["glyphs"], file["unmatched"]["count"]) == (21, 0, 21)
+        finally:
+            await browser.close()
+            await manager.aclose()
+            await runner.cleanup()
+
+    run(go())

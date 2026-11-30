@@ -607,6 +607,60 @@ says, for a branch merged in part into the default branch,
 part is taken). Deleting a branch answers `left` too, and keeps an archive
 only when something is left.
 
+### Merge presets
+
+A **merge preset** is a selection kept under a name, so that one that comes
+back ("Kerning only", "JIS 1 approved", a client's list of 3,000
+characters) is set once. Three sources, listed together:
+
+- **Hive's own** (`fontra_hive/mergepresets.py`, read-only, the same
+  everywhere): *Glyphs only*, *Kerning only*, *Font settings only*,
+  *Everything except font settings*, *Approved sources only* (the status
+  labelled "Approved" in the font, else Fontra's "Validated");
+- **a project's**, changed by its managers and admins;
+- **an organization's**, changed by its owners, usable in all its projects.
+
+The last two are kept by hive-api (`/api/projects/<owner>/<name>/merge-presets`,
+`/api/orgs/<login>/merge-presets`), with their linked `.txt` lists and the
+latest 20 versions of each (UTF-8, 1 MB and 100,000 lines at most). This
+server reads them by hive-api's internal route; in `hive-dev`, from the
+development file (`projects.<name>.mergePresets`,
+`organizations.<login>.mergePresets`, files with their `text`). The *Merge
+presets* sections of the home page (a project's settings, an
+organization's) manage them; the merge dialog chooses one.
+
+```
+GET  /api/hive/projects/<name>/merge-presets
+GET  /api/hive/projects/<name>/merge-presets/<id>/match[?branch=]
+GET  /api/hive/projects/<name>/merge-preview?from=bold&preset=<id>
+POST /api/hive/projects/<name>/merge?from=bold&fromHead=…&intoHead=…
+     {"preset": {"id": "<id>", "version": 3},
+      "selection": {…},               # optional: the dialog's, made from it
+      "glyphSets": {"JIS 1": […]}}    # the glyph sets the browser read
+```
+
+A preset carries a selection as it is, and gives no right: it goes through
+the same guards (`merge` or `edit`, the domains, the branch's access).
+`merge-presets` lists the presets this person may use here (whoever can
+merge), each with the glyph set rules the default branch cannot apply
+(`inapplicable`). `merge-preview` with `preset` answers it ready to resolve
+(`preset.selection`: its lists' texts read, with `file: {id, name, version,
+sha256}`), the glyph sets the browser must read (`glyphSetsToRead`), and a
+glyph set the project does not have as inapplicable: left out, the other
+rules apply. `merge` with `preset` reads it again at the version the
+preview showed, and answers 409 if it changed since ("This preset changed
+since the preview: look again."); its lists always come from the preset,
+never from the browser. The commit's `Hive-Selection` trailer names the
+preset; `partial-merges/<sha>.json` keeps its id and version, and each
+list's fingerprint with its file. `match` counts a preset's lists against
+a branch's glyphs ("3,012 lines, 12 matched no glyph in this project").
+
+A list reads Fontra's glyph sets too (`parse-glyphset.js`): names separated
+by spaces ("glyph names"), or a table whose cells are separated by tabs,
+commas or semicolons, with a code point column in hex (`U+`, `0x` or
+bare); `uniXXXX` and `uXXXXX` give their code point. A kerning group is
+`@name` in a pair, as in Fontra.
+
 The panel polls `head` every 1.5 s (a few bytes) and reloads the list only
 when the branch moved. Per-glyph history is answered from the `Hive-Glyphs:`
 trailer that Hive writes in every commit message, so it costs a walk over
