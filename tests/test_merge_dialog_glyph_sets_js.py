@@ -207,6 +207,22 @@ def test_a_preset_with_a_glyph_set_on_the_projects_page(browser_and_url):  # noq
     assert "selection" not in sent
     assert sent["glyphSets"] == {"JIS 1": [ideograph(i) for i in range(130)]}
 
+    # The grid fills its box on this page too (the home page's own .grid,
+    # its cards, does not make it a grid of columns).
+    widths = page.evaluate(
+        """() => { const g = document.querySelector('.merge-only .grid');
+          const s = g.querySelector('.grid-space');
+          return [g.clientWidth, s.getBoundingClientRect().width,
+                  g.querySelector('.cell[data-glyph]').getBoundingClientRect().width]; }"""
+    )
+    assert widths[1] == widths[0] and widths[2] == 74
+    # A thumbnail is drawn in the cell's own colour, never the page's text
+    # colour on the cell's background (white on light grey here).
+    colours = page.evaluate(
+        """() => { const c = getComputedStyle(document.querySelector('.merge-only .cell[data-glyph]'));
+          return [c.color, c.backgroundColor]; }"""
+    )
+    assert colours == ["rgb(26, 26, 26)", "rgb(236, 236, 236)"]
     # The grid grouped by glyph set, on this page too.
     page.select_option(".merge-only select.group-by", "glyphSet")
     page.wait_for_selector(".merge-only .group-header[data-group='JIS 1']")

@@ -583,8 +583,8 @@ const STYLE = `
   .merge-only details.unmatched ul { max-height: 7em; overflow: auto; columns: 10em; margin: 4px 0; }
   .merge-only .grid-bar { display: flex; align-items: center; gap: 14px; margin: 10px 0 6px; }
   .merge-only .grid-note { opacity: 0.6; font-size: 0.85em; }
-  .merge-only .grid { position: relative; height: 340px; overflow-y: auto; border: 1px solid #8883; border-radius: 6px;
-    outline: none; }
+  .merge-only .grid { display: block; position: relative; height: 340px; overflow-y: auto; border: 1px solid #8883;
+    border-radius: 6px; outline: none; }
   .merge-only .grid-space { position: relative; }
   .merge-only .grid-row { position: absolute; left: 0; right: 0; box-sizing: border-box; padding: 0 4px; }
   .merge-only .group-header { height: 32px; display: flex; align-items: center; gap: 8px; font-size: 0.92em;
@@ -595,9 +595,9 @@ const STYLE = `
   .merge-only .group-header .group-count { opacity: 0.6; font-size: 0.9em; }
   .merge-only .grid-row.cells { display: flex; gap: 4px; padding-top: 2px; }
   .merge-only .cell { position: relative; width: 74px; height: 86px; box-sizing: border-box; border-radius: 0.3rem;
-    background: #ECECEC; display: flex; flex-direction: column; align-items: center; cursor: pointer; overflow: hidden;
+    background: #ECECEC; color: #1A1A1A; display: flex; flex-direction: column; align-items: center; cursor: pointer; overflow: hidden;
     border: 2px solid transparent; }
-  @media (prefers-color-scheme: dark) { .merge-only .cell { background: #585858; } }
+  @media (prefers-color-scheme: dark) { .merge-only .cell { background: #585858; color: #F2F2F2; } }
   .merge-only .cell:hover { border-color: #46f6; }
   .merge-only .cell.open { border-color: #46f; }
   .merge-only .cell.taken { box-shadow: inset 0 0 0 2px #46f; }
