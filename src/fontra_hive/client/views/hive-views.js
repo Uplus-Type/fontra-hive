@@ -1812,6 +1812,7 @@ export class HiveViews {
           });
         },
       }, [`Update from ${into}…` + (current.behind ? ` (${current.behind} new)` : "")]),
+      this.takeMenuItem(data, current),
       current.canChangeWriters
         ? el("a", {
             onclick: () => {
@@ -1823,6 +1824,57 @@ export class HiveViews {
       el("hr"),
     ];
     return items;
+  }
+
+  // Take from branch… (R2d): a part of another branch, into this one, by
+  // the same dialog as a merge. Who can edit this branch (session 1's
+  // sentence when it is not open to them).
+  takeMenuItem(data, current) {
+    const others = data.branches.filter((b) => b.name !== current.name);
+    const open = data.can.create && current.canEdit !== false && others.length > 0;
+    return el("a", {
+      class: `take-from${open ? "" : " disabled"}`,
+      title: current.canEdit === false
+        ? current.cannotEdit || ""
+        : !data.can.create ? "Your role cannot edit this branch"
+        : !others.length ? "No other branch to take from" : "",
+      onclick: () => {
+        this.closeMenu();
+        this.openTakeFromBranch(data, current);
+      },
+    }, ["Take from branch…"]);
+  }
+
+  openTakeFromBranch(data, current) {
+    const { dialog, close } = this.dialog(`Take from a branch into “${current.name}”`);
+    this.branchDialog = dialog;
+    const others = data.branches.filter((b) => b.name !== current.name);
+    const choice = el("select", { "aria-label": "Branch", class: "take-branch" }, others.map((b) =>
+      el("option", { value: b.name }, [`${b.name} · ${compareWithDefault(b, data.default)}`])
+    ));
+    const next = el("button", { class: "pill blue" }, ["Look at its changes"]);
+    next.addEventListener("click", () => {
+      const from = choice.value;
+      close();
+      this.branchDialog = openMergeDialog(this.project.name, {
+        from,
+        into: current.name,
+        take: true,
+        mode: "only",
+        defaultBranch: data.default,
+        title: `Take from “${from}” into “${current.name}”`,
+        onDone: () => this.loadBranches(),
+      });
+    });
+    dialog.append(
+      el("p", { class: "note", style: "margin-top:0" }, [
+        `Glyphs, kerning or settings of another branch, into ${current.name}: all of it, or only a part. ` +
+          "A commit with one parent: the other branch is not merged.",
+      ]),
+      el("label", {}, ["From", choice]),
+      el("div", { class: "footer" }, [el("button", { class: "pill plain", onclick: close }, ["Cancel"]), next])
+    );
+    choice.focus();
   }
 
   dialog(title) {

@@ -1127,6 +1127,60 @@ def test_names_are_text(browser_and_url):
     page.close()
 
 
+# --- Take from branch… -----------------------------------------------------------------------
+
+
+def test_take_from_branch_in_the_pill(browser_and_url, cat):
+    data = fake(cat)
+    data["me"]["user"]["username"] = "leo"
+    data["access"] = {"role": "designer", "capabilities": ["read", "edit", "branch"]}
+    data["answers"]["POST /api/hive/projects/Mutator/merge"] = [[200, dry(3000, into="leo/kana")]]
+    page = open_page(browser_and_url, data)
+    start_pill(page)
+    page.wait_for_selector(".hive-branch")
+    page.click(".hive-branch")
+    page.wait_for_selector(".hive-menu a.take-from")
+    items = page.eval_on_selector_all(".hive-menu a", "as => as.map(a => a.textContent)")
+    assert items.index("Take from branch…") == items.index("Update from main… (2 new)") + 1
+    page.click(".hive-menu a.take-from")
+    page.wait_for_selector(".hive-dialog select.take-branch")
+    assert page.eval_on_selector_all(
+        ".hive-dialog select.take-branch option", "o => o.map(e => e.value)"
+    ) == ["main", FROM]
+    page.select_option(".hive-dialog select.take-branch", FROM)
+    page.click(".hive-dialog button:has-text('Look at its changes')")
+    page.wait_for_selector(".merge-only .only-main:not([hidden])", timeout=20000)
+    assert page.inner_text(".hive-merge h3") == "Take from “ana/round2” into “leo/kana”"
+    asked = calls(page, "GET", "/merge-preview")[-1]
+    assert asked["query"] == {"from": FROM, "into": "leo/kana"}
+    wait_resolved(page)
+    page.evaluate("s => document.querySelector('.hive-merge').hiveOnly.setSelection(s)", SEL([CJK]))
+    wait_ready(page)
+    assert page.inner_text(".merge-only .merge-selected") == "Take 3,001 glyphs from ana/round2"
+    # Choices by side name the branches.
+    assert page.evaluate(
+        "document.querySelector('.hive-merge').hiveOnly.state.selection.include"
+    ) == [CJK]
+    post = calls(page, "POST", "/merge")[-1]
+    assert post["query"]["into"] == "leo/kana" and post["body"]["dryRun"] is True
+    assert page.errors == []
+    page.close()
+
+
+def test_take_from_branch_is_refused_on_a_branch_not_open_to_you(browser_and_url, cat):
+    data = fake(cat, branches=branches(current_can_edit=False))
+    page = open_page(browser_and_url, data)
+    start_pill(page)
+    page.wait_for_selector(".hive-branch")
+    page.click(".hive-branch")
+    page.wait_for_selector(".hive-menu a.take-from")
+    assert "disabled" in page.get_attribute(".hive-menu a.take-from", "class")
+    assert page.get_attribute(".hive-menu a.take-from", "title") == (
+        "This branch is Ana López's. Ask them to add you."
+    )
+    page.close()
+
+
 # --- the pure parts ---------------------------------------------------------------------------
 
 

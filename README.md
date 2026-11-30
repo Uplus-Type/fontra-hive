@@ -226,8 +226,8 @@ list), which Hive serves with its own script added (Fontra is not modified):
   branches, *Merge…*) and downloads from any of them, or from a snapshot
   as it was named (`export?ref=snapshot/<name>`: a snapshot's tag only);
 - **merging**: off the default branch, the pill's menu has *Merge into
-  main…* (managers and admins) and *Update from main…* (anyone who can
-  edit). The dialog starts with a
+  main…* (managers and admins), *Update from main…* and *Take from
+  branch…* (anyone who can edit the branch open). The dialog starts with a
   choice: *Everything* says what the merge brings (glyphs changed on each
   side, those changed on both but in different sources, merged
   automatically, the changes beyond the glyph with their domain, and why
