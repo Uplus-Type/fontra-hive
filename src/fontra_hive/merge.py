@@ -30,6 +30,7 @@ import io
 import json
 import pathlib
 import tempfile
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
@@ -49,6 +50,8 @@ class Conflict:
     parts: list[str] = field(default_factory=list)
     # A side deleted the file while the other changed it: "ours" / "theirs"
     deleted: str | None = None
+    # The side chosen, for a conflict resolved (not in to_json)
+    side: str | None = None
 
     def to_json(self) -> dict:
         return {
@@ -380,12 +383,16 @@ def merge_trees(
     theirs: Mapping[str, str],
     read: Callable[[str], bytes],
     resolutions: Mapping[str, str] | None = None,
+    prefer: Callable[[str, str, str | None], str | None] | None = None,
 ) -> MergeResult:
     """Merge two trees (``path -> blob id``) against their base. ``read``
     gives a blob's bytes. ``resolutions``: ``path -> "ours" | "theirs"`` for
     files in conflict; a conflict without one is reported in ``conflicts``
-    (and ``changes`` is then not to be committed)."""
-    resolutions = resolutions or {}
+    (and ``changes`` is then not to be committed). ``prefer(path, kind,
+    glyph)``: the side for a file in conflict that ``resolutions`` does not
+    name (choices made for many files at once: every conflict, a group of
+    glyphs), None: no choice."""
+    resolutions = dict(resolutions or {})
     result = MergeResult()
     for path in sorted(set(base) | set(ours) | set(theirs)):
         b, o, t = base.get(path), ours.get(path), theirs.get(path)
@@ -399,7 +406,6 @@ def merge_trees(
             continue
         # Changed on both sides.
         kind = _kind_of(path)
-        prefer = resolutions.get(path)
         bData = read(b) if b is not None else None
         oData = read(o) if o is not None else None
         tData = read(t) if t is not None else None
@@ -408,6 +414,12 @@ def merge_trees(
             if kind == "glyph"
             else None
         )
+        side = resolutions.get(path)
+        if side not in ("ours", "theirs") and prefer is not None:
+            side = prefer(path, kind, glyph)
+            if side in ("ours", "theirs"):
+                resolutions[path] = side
+        prefer_ = side
         if o is None or t is None:
             conflict = Conflict(
                 path,
@@ -416,18 +428,19 @@ def merge_trees(
                 ["deleted"],
                 deleted="ours" if o is None else "theirs",
             )
-            merged = tData if prefer == "theirs" else oData
+            merged = tData if prefer_ == "theirs" else oData
         elif kind in _MERGERS:
             try:
-                merged, parts = _MERGERS[kind](bData, oData, tData, prefer)
+                merged, parts = _MERGERS[kind](bData, oData, tData, prefer_)
             except Exception:  # unreadable on one side: the whole file
-                merged, parts = (tData if prefer == "theirs" else oData), ["file"]
+                merged, parts = (tData if prefer_ == "theirs" else oData), ["file"]
             conflict = Conflict(path, kind, glyph, parts) if parts else None
         else:
             conflict = Conflict(path, kind, glyph, ["file"])
-            merged = tData if prefer == "theirs" else oData
+            merged = tData if prefer_ == "theirs" else oData
         if conflict is not None:
-            if prefer in ("ours", "theirs"):
+            if prefer_ in ("ours", "theirs"):
+                conflict.side = prefer_
                 result.resolved.append(conflict)
             else:
                 result.conflicts.append(conflict)
@@ -447,3 +460,170 @@ def glyph_names(paths: Iterable[str], contents: Callable[[str], bytes | None]):
             if name:
                 names.append(name)
     return names
+
+
+# --- by units: a part of a branch, and the base of what was taken before ------------------
+
+
+def _blob_id(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+class UnitMerge:
+    """A merge seen unit by unit (:mod:`fontra_hive.mergeunits`).
+
+    ``baseValues``: ``{path: {unit: value}}``, the base of units taken by
+    an earlier merge of a part of the branch (``partialmerge``): their
+    version taken, not the old merge base. A unit the branch has not
+    changed since is then unchanged on the branch, and the target keeps
+    its own, even retouched since; changed again, it merges against the
+    version taken.
+
+    :meth:`changed` says what the branch would still bring, unit by unit;
+    :meth:`merge` merges everything, or only some units (``units``): for
+    the others, the branch's change is set aside, so the target's version
+    stays, and only the units chosen can be in conflict. The files given
+    to :func:`merge_trees` are built by :func:`fontra_hive.mergeunits.apply`
+    (an unchanged file keeps its blob: its bytes are never rewritten)."""
+
+    def __init__(self, base, ours, theirs, read, baseValues=None):
+        from . import mergeunits
+
+        self._units = mergeunits
+        self.ours = dict(ours)
+        self.theirs = dict(theirs)
+        self._read = read
+        self._extra: dict[str, bytes] = {}
+        self.base = dict(base)
+        for path, values in (baseValues or {}).items():
+            data = self.read_path(self.base, path)
+            new = mergeunits.apply(
+                path,
+                data,
+                values,
+                name=self.glyph(path),
+                keyed=self.keyed(path),
+                order=(self.read_path(self.theirs, path), self.read_path(self.ours, path)),
+                reference=data,
+            )
+            self._put(self.base, path, new)
+        self._memo: dict = {}  # path -> (glyph name, keyed), the trees now set
+
+    # reading
+
+    def read(self, blob: str) -> bytes:
+        data = self._extra.get(blob)
+        if data is not None:
+            return data
+        # The last blobs read, kept: a file's versions are read together,
+        # several times.
+        recent = self.__dict__.setdefault("_recent", OrderedDict())
+        data = recent.get(blob)
+        if data is None:
+            data = recent[blob] = self._read(blob)
+            if len(recent) > 512:
+                recent.popitem(last=False)
+        return data
+
+    def read_path(self, tree, path) -> bytes | None:
+        blob = tree.get(path)
+        return self.read(blob) if blob is not None else None
+
+    def _put(self, tree: dict, path: str, data: bytes | None) -> None:
+        if data is None:
+            tree.pop(path, None)
+            return
+        blob = _blob_id(data)
+        self._extra.setdefault(blob, data)
+        tree[path] = blob
+
+    def _about(self, path) -> tuple[str | None, bool]:
+        memo = self.__dict__.get("_memo")
+        if memo is not None and path in memo:
+            return memo[path]
+        if _kind_of(path) != "glyph":
+            found = (None, True)
+        else:
+            versions = [self.read_path(t, path) for t in (self.theirs, self.ours, self.base)]
+            found = (
+                self._units.glyph_name_of_path(path, *versions),
+                self._units.keyable(*versions),
+            )
+        if memo is not None:
+            memo[path] = found
+        return found
+
+    def glyph(self, path) -> str | None:
+        """The glyph of a glyph file (None for another file)."""
+        return self._about(path)[0]
+
+    def keyed(self, path) -> bool:
+        """Whether a glyph file is cut into sources (in all three versions)."""
+        return self._about(path)[1]
+
+    def units_at(self, tree, path):
+        return self._units.units_of(
+            path, self.read_path(tree, path), name=self.glyph(path), keyed=self.keyed(path)
+        )
+
+    # what the branch brings
+
+    def paths(self):
+        """The files the branch changed and the target does not hold."""
+        for path in sorted(set(self.base) | set(self.theirs)):
+            b, o, t = self.base.get(path), self.ours.get(path), self.theirs.get(path)
+            if t != b and t != o:
+                yield path
+
+    def changed(self):
+        """``[(unit, path, conflict)]``: each unit the branch changed and
+        the target does not hold as the branch has it; ``conflict``: the
+        target changed it too, otherwise."""
+        found = []
+        for path in self.paths():
+            b = self.units_at(self.base, path)
+            o = self.units_at(self.ours, path)
+            t = self.units_at(self.theirs, path)
+            for unit in list(t) + [u for u in b if u not in t]:
+                tv, bv, ov = t.get(unit, MISSING), b.get(unit, MISSING), o.get(unit, MISSING)
+                if tv == bv or tv == ov:
+                    continue
+                found.append((unit, path, ov != bv))
+        return found
+
+    def merge(self, units=None, resolutions=None, prefer=None) -> MergeResult:
+        theirs = self.theirs
+        if units is not None:
+            units = set(units)
+            theirs = dict(self.theirs)
+            for path in self.paths():
+                b = self.units_at(self.base, path)
+                o = self.units_at(self.ours, path)
+                t = self.units_at(self.theirs, path)
+                back = {
+                    unit: b.get(unit, MISSING)
+                    for unit in set(t) | set(b)
+                    if unit not in units
+                    and t.get(unit, MISSING) != b.get(unit, MISSING)
+                    and t.get(unit, MISSING) != o.get(unit, MISSING)
+                }
+                if not back:
+                    continue
+                data = self.read_path(self.theirs, path)
+                new = self._units.apply(
+                    path,
+                    data,
+                    back,
+                    name=self.glyph(path),
+                    keyed=self.keyed(path),
+                    order=(self.read_path(self.base, path),),
+                    reference=self.read_path(self.base, path),
+                )
+                if new is not None and self._units.units_of(
+                    path, new, name=self.glyph(path), keyed=self.keyed(path)
+                ) == b:
+                    new = self.read_path(self.base, path)  # nothing left: the base's blob
+                self._put(theirs, path, new)
+        return merge_trees(self.base, self.ours, theirs, self.read, resolutions, prefer)
