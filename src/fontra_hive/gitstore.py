@@ -35,6 +35,7 @@ from dulwich.object_store import iter_tree_contents
 from dulwich.objects import Blob, Commit, Tag
 from dulwich.repo import Repo
 
+from .sizedcache import SizedCache
 from .yielding import pause
 
 DEFAULT_BRANCH = "main"
@@ -253,6 +254,18 @@ def snapshot_slug(title: str) -> str:
     if text.endswith(".lock"):
         text = text[: -len(".lock")]
     return text[:64].strip("-.")
+
+
+# The folders whose list is kept per tree (:meth:`GitRepoStore.file_sha`):
+# a CJK font's glyphs/ holds tens of thousands of files, and finding one
+# path in it by dulwich parses the whole folder each time (about 60 ms on
+# 63,000 glyphs, so a grid of glyphs came at 16 a second).
+LISTED_FOLDERS = ("glyphs",)
+# Kept per (repository, tree sha): a tree never changes. Bounded in bytes
+# (about 13 MB for 63,000 glyphs) and in entries.
+FOLDER_LIST_BYTES = 96 * 1024 * 1024
+FOLDER_LIST_ENTRIES = 64
+FOLDER_LISTS = SizedCache(FOLDER_LIST_BYTES, FOLDER_LIST_ENTRIES)
 
 
 class GitRepoStore:
@@ -620,13 +633,50 @@ class GitRepoStore:
         return self.repo[_b(blob_sha)].data
 
     def file_sha(self, commit_sha: str, path: str) -> str | None:
-        """The blob sha of ``path`` in a commit, or None when it is absent."""
+        """The blob sha of ``path`` in a commit, or None when it is absent.
+        A file of a large folder (``glyphs/``) is found in the folder's
+        list, read once per tree and kept (:data:`FOLDER_LISTS`)."""
+        sha = self._sha_of_path(commit_sha, path)
+        return None if sha is None else _s(sha)
+
+    def _sha_of_path(self, commit_sha: str, path: str) -> bytes | None:
         tree = self.repo[self.repo[_b(commit_sha)].tree]
+        folder, slash, name = path.partition("/")
+        if slash and folder in LISTED_FOLDERS and name and "/" not in name:
+            try:
+                mode, folder_sha = tree[_b(folder)]
+            except KeyError:
+                return None
+            if not stat.S_ISDIR(mode):
+                return None
+            return self.folder_list(folder_sha).get(_b(name))
         try:
             _mode, sha = tree.lookup_path(self.repo.object_store.__getitem__, _b(path))
         except KeyError:
             return None
-        return _s(sha)
+        return sha
+
+    def folder_list(self, tree_sha: str | bytes) -> dict[bytes, bytes]:
+        """``name -> blob sha`` of the files of a folder (a tree), read once
+        and kept per tree sha: a commit's ``glyphs/``. Subfolders are not
+        listed."""
+        if isinstance(tree_sha, str):
+            tree_sha = _b(tree_sha)
+        key = (os.fspath(self.repo.path), tree_sha)
+        found = FOLDER_LISTS.get(key)
+        if found is None:
+            found = self._read_folder(tree_sha)
+            # About 150 bytes an entry (a dict's slot, two bytes objects).
+            FOLDER_LISTS.set(key, found, size=256 + 150 * len(found))
+        return found
+
+    def _read_folder(self, tree_sha: bytes) -> dict[bytes, bytes]:
+        tree = self.repo.object_store[tree_sha]
+        return {
+            entry.path: entry.sha
+            for entry in tree.iteritems()
+            if not stat.S_ISDIR(entry.mode)
+        }
 
     def _raw_reader(self) -> Callable[[bytes], bytes]:
         """``read(hex id) -> raw contents`` of an object: a loose object read
@@ -675,8 +725,11 @@ class GitRepoStore:
         return (_s(parent) if parent else None), blobs
 
     def read_file(self, commit_sha: str, path: str) -> bytes:
-        tree = self.repo[self.repo[_b(commit_sha)].tree]
-        _mode, sha = tree.lookup_path(self.repo.object_store.__getitem__, _b(path))
+        """The contents of ``path`` in a commit (KeyError: absent). A file
+        of ``glyphs/`` is found as :meth:`file_sha` finds it."""
+        sha = self._sha_of_path(commit_sha, path)
+        if sha is None:
+            raise KeyError(path)
         return self.repo[sha].data
 
     def commit_info(self, commit_sha: str) -> CommitInfo:

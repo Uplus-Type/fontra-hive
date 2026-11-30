@@ -708,6 +708,12 @@ commas or semicolons, with a code point column in hex (`U+`, `0x` or
 bare); `uniXXXX` and `uXXXXX` give their code point. A kerning group is
 `@name` in a pair, as in Fontra.
 
+A file of `glyphs/` is found in the folder's list, read once per tree and
+kept in a bounded cache (`gitstore.FOLDER_LISTS`): finding one path in a
+CJK font's folder of 63,000 files would otherwise parse it each time
+(about 60 ms a glyph), for the routes `glyph` and `glyph-outline`, the
+history's lookups and the drawing of a version's components.
+
 The panel polls `head` every 1.5 s (a few bytes) and reloads the list only
 when the branch moved. Per-glyph history is answered from the `Hive-Glyphs:`
 trailer that Hive writes in every commit message, so it costs a walk over
