@@ -706,7 +706,12 @@ A list reads Fontra's glyph sets too (`parse-glyphset.js`): names separated
 by spaces ("glyph names"), or a table whose cells are separated by tabs,
 commas or semicolons, with a code point column in hex (`U+`, `0x` or
 bare); `uniXXXX` and `uXXXXX` give their code point. A kerning group is
-`@name` in a pair, as in Fontra.
+`@name` in a pair, as in Fontra. A glyph set read with its options (a list
+rule with `options`) is read exactly as Fontra reads it: its format, its
+comment characters, a header (its first line, not an entry), the name and
+code point columns by index or by header name, decimal code points; an
+entry gives the font's glyph for its code point, else the glyph of its
+name.
 
 A file of `glyphs/` is found in the folder's list, read once per tree and
 kept in a bounded cache (`gitstore.FOLDER_LISTS`): finding one path in a

@@ -102,6 +102,96 @@ def test_fontras_glyph_sets_tables():
     assert result["unmatched"][0]["entries"] == ["2024", "uni9999"]
 
 
+def options_case(name):
+    return case(f"fontra glyph set options, {name}")
+
+
+def test_a_glyph_set_with_its_comment_characters():
+    """A glyph set of Fontra read with its options (R2d, correctifs 2): its
+    comment characters cut each line where they appear; the "glyph names"
+    format is names, never characters (永 is a name Fontra shows as a
+    glyph of its own)."""
+    result = resolve(options_case("glyph names and comment characters"), CATALOG)
+    assert result["glyphs"] == ["A", "B", "uni1F600", "uni4E00", "uni4E01.new"]
+    assert result["unmatched"][0]["count"] == 2
+    assert result["unmatched"][0]["entries"] == ["notHere", "永"]
+    # Without comment characters, as in Fontra: "#" is a name like another.
+    result = resolve(options_case("no comment characters"), CATALOG)
+    assert result["glyphs"] == ["A", "kana"]
+    assert result["unmatched"][0]["entries"] == ["#", "Latin"]
+
+
+def test_a_glyph_set_with_a_header_and_its_columns():
+    """hasHeader: the first line names the columns and is not an entry (it
+    was counted as a line without a glyph); the name and code point columns
+    by their names in it. A code point the font has gives its glyph
+    (uni4E01.new at U+4E01 is uni4E01); one it does not have gives none,
+    even for a name of the font (V at U+0391: Fontra shows another V)."""
+    result = resolve(options_case("a header and named columns"), CATALOG)
+    assert result["glyphs"] == ["A", "uni4E01", "uni6C35"]
+    assert result["unmatched"] == [
+        {"count": 3, "entries": ["bar", "E000", "V\t0391"], "part": "include", "index": 0}
+    ]
+    # A column by its index, even with a header; the other by its name.
+    result = resolve(options_case("a header and a column by its index"), CATALOG)
+    assert result["glyphs"] == ["O", "Q", "uni4E00"]
+    assert result["unmatched"] == []
+
+
+def test_a_glyph_set_with_decimal_code_points():
+    """codePointIsDecimal, columns by their index (a number or a string):
+    65 is A; 0x3042 is still read as hex, as JavaScript's parseInt does."""
+    result = resolve(options_case("decimal code points by index"), CATALOG)
+    assert result["glyphs"] == ["A", "B", "kana", "uni4E00"]
+    assert result["unmatched"][0]["entries"] == ["zz,99999"]
+
+
+def test_a_glyph_set_table_with_prefixes_and_comments():
+    """U+ and 0x before a hex code point, or neither; a comment cut off
+    (here "/"); a cell that is no number gives no code point."""
+    result = resolve(options_case("prefixes and comments in a table"), CATALOG)
+    assert result["glyphs"] == ["uni570B", "uni6771", "uni6C38"]
+    assert result["unmatched"][0]["entries"] == ["w;zz"]
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        (
+            {"dataFormat": "tsv/csv"},
+            "Without a header, a glyph set's name and code point columns are numbers, from 0.",
+        ),
+        (
+            {"dataFormat": "tsv/csv", "hasHeader": True, "glyphNameColumn": "glyph"},
+            "The glyph set's header has no column glyph.",
+        ),
+        ({"dataFormat": "xml"}, "Unknown glyph set format."),
+        ("tsv", "A glyph set's options are an object."),
+    ],
+)
+def test_a_glyph_set_whose_options_cannot_be_read(options, message):
+    selection = {"include": [{"type": "list", "text": "name\nA\n", "options": options}]}
+    with pytest.raises(SelectionError) as error:
+        resolve(selection, CATALOG)
+    assert str(error.value) == message
+
+
+def test_a_glyph_set_keeps_the_limits_of_a_list():
+    text = "A\n" * (mergeselect.MAX_LIST_LINES + 1)
+    selection = {"include": [{"type": "list", "text": text, "options": {}}]}
+    with pytest.raises(SelectionError, match="100,000 lines"):
+        resolve(selection, CATALOG)
+
+
+def test_parse_int_as_javascript():
+    parse = mergeselect.js_parse_int
+    assert parse("12abc") == 12 and parse("  -7") == -7 and parse("+3") == 3
+    assert parse("0x1A") == 26 and parse("0x1A", 10) == 0 and parse("0X1a", 16) == 26
+    assert parse("4E00", 16) == 0x4E00 and parse("4E00") == 4
+    assert parse("") is None and parse("x") is None and parse("0x", 16) is None
+    assert parse(2.7) == 2 and parse(True) is None and parse(None) is None
+
+
 def test_text_one_word_or_several():
     """A line of one word gives a glyph per character (§3 B.2); on a line of
     several words, a word that is not ASCII too, but an ASCII one is a glyph

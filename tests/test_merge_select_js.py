@@ -109,6 +109,38 @@ def selections():
         {"include": [{"type": "unicode", "block": "Klingon"}]},
         {"include": [{"type": "list", "text": 3}]},
         {"version": 2},
+        # A glyph set's options that cannot be read.
+        {"include": [{"type": "list", "text": "A", "options": {"dataFormat": "tsv/csv"}}]},
+        {
+            "include": [
+                {
+                    "type": "list",
+                    "text": "name\nA",
+                    "options": {"dataFormat": "tsv/csv", "hasHeader": True, "codePointColumn": "u"},
+                }
+            ]
+        },
+        {"include": [{"type": "list", "text": "A", "options": {"dataFormat": "xml"}}]},
+        {"include": [{"type": "list", "text": "A", "options": []}]},
+        # Columns given oddly: a float, a negative index, a list.
+        {
+            "include": [
+                {
+                    "type": "list",
+                    "text": "A;41\nB;42\n",
+                    "options": {"dataFormat": "tsv/csv", "glyphNameColumn": 0.9, "codePointColumn": -1},
+                }
+            ]
+        },
+        {
+            "include": [
+                {
+                    "type": "list",
+                    "text": "\ufeffA;0041\r\nO;004f\r\n",
+                    "options": {"dataFormat": "tsv/csv", "glyphNameColumn": [0], "codePointColumn": " 1px"},
+                }
+            ]
+        },
     ]
     return found
 

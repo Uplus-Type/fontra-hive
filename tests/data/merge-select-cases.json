@@ -30,5 +30,11 @@
  {"name": "fontra glyph set, a table", "selection": {"include": [{"type": "list", "text": "name;unicode\nA;0041\nuni4E01.new;4E01\nkana\t3042\n;6C35\nzzz,U+6C38\nmissing,\n"}]}},
  {"name": "a column of code points", "selection": {"include": [{"type": "list", "text": "0x4E00\n6771\n2024\nuni9999\n"}]}},
  {"name": "text and words", "selection": {"include": [{"type": "list", "text": "永東 國\nHamburg\nAV Hamburg\n"}]}},
- {"name": "kerning of selected glyphs, a name that is also a group's", "selection": {"include": [{"type": "list", "text": "A V O Q round"}, {"type": "area", "area": "kerning", "of": "selectedGlyphs"}]}}
+ {"name": "kerning of selected glyphs, a name that is also a group's", "selection": {"include": [{"type": "list", "text": "A V O Q round"}, {"type": "area", "area": "kerning", "of": "selectedGlyphs"}]}},
+ {"name": "fontra glyph set options, glyph names and comment characters", "selection": {"include": [{"type": "list", "text": "# Latin\nA B % a comment\nuni4E00 uni4E01.new\nnotHere\n%only a comment\n永 u1F600\n", "options": {"dataFormat": "glyph-names", "commentChars": "#%"}}]}},
+ {"name": "fontra glyph set options, no comment characters", "selection": {"include": [{"type": "list", "text": "# Latin\nA kana\n", "options": {"dataFormat": "glyph-names"}}]}},
+ {"name": "fontra glyph set options, a header and named columns", "selection": {"include": [{"type": "list", "text": "name\tunicode\tnote\nA\t0041\tLatin\nuni4E01.new\t4E01\t\nfoo\t6C35\t\nbar\t\t\n\tE000\nV\t0391\n", "options": {"dataFormat": "tsv/csv", "hasHeader": true, "glyphNameColumn": "name", "codePointColumn": "unicode"}}]}},
+ {"name": "fontra glyph set options, decimal code points by index", "selection": {"include": [{"type": "list", "text": "A,65\n,19968\nB,\nzz,99999\nkana,0x3042\n", "options": {"dataFormat": "tsv/csv", "glyphNameColumn": 0, "codePointColumn": "1", "codePointIsDecimal": true}}]}},
+ {"name": "fontra glyph set options, prefixes and comments in a table", "selection": {"include": [{"type": "list", "text": "// the list\nx;U+6C38\ny;0x6771\nz;570b // a comment\nw;zz\n", "options": {"dataFormat": "tsv/csv", "commentChars": "/", "glyphNameColumn": 0, "codePointColumn": 1}}]}},
+ {"name": "fontra glyph set options, a header and a column by its index", "selection": {"include": [{"type": "list", "text": "code;glyph\n4E00;\n;O\n;Q\n", "options": {"dataFormat": "tsv/csv", "hasHeader": true, "glyphNameColumn": "1", "codePointColumn": "code"}}]}}
 ]

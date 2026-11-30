@@ -23,7 +23,11 @@ The rules (``type``):
   "U+4E00..U+62FF, U+3400..U+4DBF"}``: the glyphs with a code point there;
 - ``list``: ``{"text": "..."}``, a list pasted or read from a ``.txt``
   file (:func:`list_lines`, :func:`read_line`); a preset's file (R2d,
-  session 3) adds ``"file": {"id", "name", "version", "sha256"}``;
+  session 3) adds ``"file": {"id", "name", "version", "sha256"}``. A
+  glyph set of Fontra, read by the browser, comes with its ``"options"``
+  (``dataFormat``, ``commentChars``, ``hasHeader``, ``glyphNameColumn``,
+  ``codePointColumn``, ``codePointIsDecimal``): then the text is read as
+  Fontra reads that glyph set (:func:`read_glyph_set`);
 - ``pattern``: ``{"pattern": "uni4E* *.vert"}``: names, ``*`` and ``?``;
 - ``status``: ``{"statuses": [4]}``: the glyph sources with that status
   (not the whole glyph);
@@ -149,16 +153,20 @@ def count_lines(text: str) -> int:
     return text.count("\n") + (0 if text.endswith("\n") else 1)
 
 
-def list_lines(text: str) -> list[tuple[int, str]]:
-    """The entries of a list: ``(line number, text)``, without comments
-    and blank lines. :class:`SelectionError` beyond the limits."""
+def _list_limits(text) -> None:
     if not isinstance(text, str):
         raise SelectionError("A list is text.")
     if len(text.encode("utf-8")) > MAX_LIST_BYTES:
         raise SelectionError("A list is 1 MB at most.")
-    lines = text.split("\n")
     if count_lines(text) > MAX_LIST_LINES:
         raise SelectionError("A list is 100,000 lines at most.")
+
+
+def list_lines(text: str) -> list[tuple[int, str]]:
+    """The entries of a list: ``(line number, text)``, without comments
+    and blank lines. :class:`SelectionError` beyond the limits."""
+    _list_limits(text)
+    lines = text.split("\n")
     entries = []
     for number, line in enumerate(lines, 1):
         line = _strip(line)
@@ -312,11 +320,196 @@ def read_line(line: str, font: _Font) -> list[tuple[str, list[str]]]:
     return [(t, _word(t, font, alone=False)) for t in tokens]
 
 
+# --- a glyph set of Fontra, with its options ------------------------------------------
+
+GLYPH_SET_FORMATS = ("glyph-names", "tsv/csv")
+# JavaScript's whitespace (\s, String.trim, parseInt), the same here and in
+# mergeselect.js.
+_JS_SPACE = (
+    "\t\n\x0b\x0c\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+_JS_SPACES = re.compile(f"[{_JS_SPACE}]+")
+_LINE_BREAK = re.compile(r"\r?\n")
+_LEADING_INT = re.compile(f"[{_JS_SPACE}]*([+-]?)(0[xX])?([0-9A-Fa-f]*)")
+
+
+def _js_trim(text: str) -> str:
+    return text.strip(_JS_SPACE)
+
+
+def js_parse_int(value, radix: int | None = None) -> int | None:
+    """JavaScript's ``parseInt`` (None for NaN), for a string or a number
+    (a number: truncated): Fontra reads a glyph set's columns and code
+    points with it."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value) if value == value and abs(value) != float("inf") else None
+    if not isinstance(value, str):
+        return None
+    match = _LEADING_INT.match(value)
+    sign, prefix, digits = match.groups()
+    if prefix and radix in (None, 16):
+        base = 16
+    else:
+        base = radix or 10
+        if prefix:  # "0x" read in base 10: the "0" alone
+            digits = "0"
+    allowed = "0123456789abcdef"[:base]
+    end = 0
+    while end < len(digits) and digits[end].lower() in allowed:
+        end += 1
+    if end == 0:
+        return None
+    number = int(digits[:end], base)
+    return -number if sign == "-" else number
+
+
+def _column(value) -> int | None:
+    """A column: its index (a number, or a string that starts with one),
+    else None (a name, read in the header)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    return js_parse_int(value)
+
+
+def glyph_set_options(rule: dict) -> dict | None:
+    """The options of a list read as a glyph set of Fontra, checked; None:
+    a list."""
+    options = rule.get("options")
+    if options is None:
+        return None
+    if not isinstance(options, dict):
+        raise SelectionError("A glyph set's options are an object.")
+    dataFormat = options.get("dataFormat") or "glyph-names"
+    if dataFormat not in GLYPH_SET_FORMATS:
+        raise SelectionError("Unknown glyph set format.")
+    comments = options.get("commentChars")
+    return {
+        "dataFormat": dataFormat,
+        "commentChars": comments if isinstance(comments, str) else "",
+        "hasHeader": options.get("hasHeader") is True,
+        "glyphNameColumn": options.get("glyphNameColumn"),
+        "codePointColumn": options.get("codePointColumn"),
+        "codePointIsDecimal": options.get("codePointIsDecimal") is True,
+    }
+
+
+def _strip_comments(line: str, chars: str) -> str:
+    for ch in chars:
+        index = line.find(ch)
+        if index >= 0:
+            line = line[:index]
+    return line
+
+
+def _row_separator(lines: list[str]) -> str:
+    tabs = commas = semicolons = 0
+    for line in lines[:200]:
+        tabs += line.count("\t")
+        commas += line.count(",")
+        semicolons += line.count(";")
+    if tabs > commas and tabs > semicolons:
+        return "\t"
+    return "," if commas > semicolons else ";"
+
+
+def _cell(row: list[str], index: int | None) -> str:
+    return row[index] if index is not None and 0 <= index < len(row) else ""
+
+
+def _hex_code_point(cell: str) -> int | None:
+    if cell.startswith("U+") or cell.startswith("0x"):
+        cell = cell[2:]
+    return js_parse_int(cell, 16)
+
+
+def read_glyph_set(text: str, options: dict) -> list[tuple[str, str, int | None]]:
+    """A glyph set as Fontra reads it (fontra-core/src/parse-glyphset.js),
+    with its options (:func:`glyph_set_options`): ``[(what is said when it
+    matches nothing, glyph name, code point)]``. A header is not an entry.
+    The same in mergeselect.js."""
+    _list_limits(text)
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    lines = _LINE_BREAK.split(text)
+    comments = options["commentChars"]
+    entries: list[tuple[str, str, int | None]] = []
+    if options["dataFormat"] == "glyph-names":
+        for line in lines:
+            line = _js_trim(_strip_comments(line, comments))
+            if line:
+                entries.extend((name, name, None) for name in _JS_SPACES.split(line) if name)
+        return entries
+    separator = _row_separator(lines)
+    nameColumn = _column(options["glyphNameColumn"])
+    codePointColumn = _column(options["codePointColumn"])
+    header = None
+    if not options["hasHeader"] and nameColumn is None and codePointColumn is None:
+        raise SelectionError(
+            "Without a header, a glyph set's name and code point columns are numbers, from 0."
+        )
+    for line in lines:
+        line = _strip_comments(line, comments)
+        row = [_js_trim(cell) for cell in line.split(separator)]
+        if header is None and options["hasHeader"]:
+            header = row
+            for key in ("glyphNameColumn", "codePointColumn"):
+                wanted = options[key]
+                if not isinstance(wanted, str) or not wanted:
+                    continue
+                if (nameColumn if key == "glyphNameColumn" else codePointColumn) is not None:
+                    continue
+                if wanted not in header:
+                    raise SelectionError(f"The glyph set's header has no column {wanted}.")
+                if key == "glyphNameColumn":
+                    nameColumn = header.index(wanted)
+                else:
+                    codePointColumn = header.index(wanted)
+            continue
+        name = _cell(row, nameColumn)
+        cell = _cell(row, codePointColumn)
+        codePoint = None
+        if cell:
+            if options["codePointIsDecimal"]:
+                codePoint = js_parse_int(cell)
+            else:
+                codePoint = _hex_code_point(cell)
+        if not name and not codePoint:
+            continue
+        entries.append((_js_trim(line), name, codePoint or None))
+    return entries
+
+
+def glyph_set_glyph(name: str, codePoint: int | None, font: "_Font") -> str | None:
+    """The font's glyph for an entry of a glyph set, as Fontra's overview
+    finds it: by its code point (given, else read in the name), the font's
+    glyph for that character, else none (Fontra shows a glyph of its own);
+    without one, by its name."""
+    if not codePoint and name:
+        codePoint = name_code_point(name)
+    if codePoint:
+        return font.cmap.get(codePoint)
+    return name if name in font.glyphMap else None
+
+
 def _match_list(rule: dict, font: _Font):
     names: set[str] = set()
     unmatched: list[str] = []
     count = 0
     text = rule.get("text")
+    options = glyph_set_options(rule)
+    if options is not None:
+        for entry, name, codePoint in read_glyph_set("" if text is None else text, options):
+            found = glyph_set_glyph(name, codePoint, font)
+            if found is not None:
+                names.add(found)
+            else:
+                count += 1
+                if len(unmatched) < MAX_UNMATCHED_SAID:
+                    unmatched.append(entry)
+        return names, {"count": count, "entries": unmatched}
     for _line, line in list_lines("" if text is None else text):
         for entry, found in read_line(line, font):
             if found:

@@ -103,15 +103,19 @@ export function countLines(text) {
   return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 
-export function listLines(text) {
+function listLimits(text) {
   if (typeof text !== "string") throw new SelectionError("A list is text.");
   if (new TextEncoder().encode(text).length > MAX_LIST_BYTES) {
     throw new SelectionError("A list is 1 MB at most.");
   }
-  const lines = text.split("\n");
   if (countLines(text) > MAX_LIST_LINES) {
     throw new SelectionError("A list is 100,000 lines at most.");
   }
+}
+
+export function listLines(text) {
+  listLimits(text);
+  const lines = text.split("\n");
   const entries = [];
   lines.forEach((raw, i) => {
     let line = strip(raw);
@@ -258,10 +262,151 @@ export function readLine(line, font) {
   return tokens.map((t) => [t, word(t, font, false)]);
 }
 
+// --- a glyph set of Fontra, with its options (glyph_set_options, read_glyph_set) ---
+
+export const GLYPH_SET_FORMATS = ["glyph-names", "tsv/csv"];
+const JS_SPACES = /\s+/;
+const LINE_BREAK = /\r?\n/;
+
+// parseInt for a string or a number (a number: truncated); null for NaN.
+function jsParseInt(value, radix) {
+  if (typeof value === "number") return Number.isFinite(value) ? Math.trunc(value) + 0 : null;
+  if (typeof value !== "string") return null;
+  const number = parseInt(value, radix);
+  return Number.isNaN(number) ? null : number + 0;
+}
+
+function column(value) {
+  return typeof value === "number" || typeof value === "string" ? jsParseInt(value) : null;
+}
+
+export function glyphSetOptions(rule) {
+  const options = rule.options;
+  if (options === undefined || options === null) return null;
+  if (typeof options !== "object" || Array.isArray(options)) {
+    throw new SelectionError("A glyph set's options are an object.");
+  }
+  const dataFormat = options.dataFormat || "glyph-names";
+  if (!GLYPH_SET_FORMATS.includes(dataFormat)) throw new SelectionError("Unknown glyph set format.");
+  return {
+    dataFormat,
+    commentChars: typeof options.commentChars === "string" ? options.commentChars : "",
+    hasHeader: options.hasHeader === true,
+    glyphNameColumn: options.glyphNameColumn ?? null,
+    codePointColumn: options.codePointColumn ?? null,
+    codePointIsDecimal: options.codePointIsDecimal === true,
+  };
+}
+
+function stripComments(line, chars) {
+  for (const ch of chars) {
+    const index = line.indexOf(ch);
+    if (index >= 0) line = line.slice(0, index);
+  }
+  return line;
+}
+
+function rowSeparator(lines) {
+  let tabs = 0;
+  let commas = 0;
+  let semicolons = 0;
+  for (const line of lines.slice(0, 200)) {
+    for (const ch of line) {
+      if (ch === "\t") tabs++;
+      else if (ch === ",") commas++;
+      else if (ch === ";") semicolons++;
+    }
+  }
+  if (tabs > commas && tabs > semicolons) return "\t";
+  return commas > semicolons ? "," : ";";
+}
+
+function cellOf(row, index) {
+  return index !== null && index >= 0 && index < row.length ? row[index] : "";
+}
+
+function hexCodePoint(cell) {
+  if (cell.startsWith("U+") || cell.startsWith("0x")) cell = cell.slice(2);
+  return jsParseInt(cell, 16);
+}
+
+// A glyph set as Fontra reads it (fontra-core/src/parse-glyphset.js), with
+// its options: [[what is said when it matches nothing, glyph name, code
+// point or null]]. A header is not an entry. The same as read_glyph_set.
+export function readGlyphSet(text, options) {
+  listLimits(text);
+  if (text.startsWith("\ufeff")) text = text.slice(1);
+  const lines = text.split(LINE_BREAK);
+  const comments = options.commentChars;
+  const entries = [];
+  if (options.dataFormat === "glyph-names") {
+    for (let line of lines) {
+      line = stripComments(line, comments).trim();
+      if (!line) continue;
+      for (const name of line.split(JS_SPACES)) if (name) entries.push([name, name, null]);
+    }
+    return entries;
+  }
+  const separator = rowSeparator(lines);
+  let nameColumn = column(options.glyphNameColumn);
+  let codePointColumn = column(options.codePointColumn);
+  let header = null;
+  if (!options.hasHeader && nameColumn === null && codePointColumn === null) {
+    throw new SelectionError(
+      "Without a header, a glyph set's name and code point columns are numbers, from 0."
+    );
+  }
+  for (let line of lines) {
+    line = stripComments(line, comments);
+    const row = line.split(separator).map((cell) => cell.trim());
+    if (header === null && options.hasHeader) {
+      header = row;
+      for (const key of ["glyphNameColumn", "codePointColumn"]) {
+        const wanted = options[key];
+        if (typeof wanted !== "string" || !wanted) continue;
+        if ((key === "glyphNameColumn" ? nameColumn : codePointColumn) !== null) continue;
+        const index = header.indexOf(wanted);
+        if (index < 0) throw new SelectionError(`The glyph set's header has no column ${wanted}.`);
+        if (key === "glyphNameColumn") nameColumn = index;
+        else codePointColumn = index;
+      }
+      continue;
+    }
+    const name = cellOf(row, nameColumn);
+    const cell = cellOf(row, codePointColumn);
+    let codePoint = null;
+    if (cell) codePoint = options.codePointIsDecimal ? jsParseInt(cell) : hexCodePoint(cell);
+    if (!name && !codePoint) continue;
+    entries.push([line.trim(), name, codePoint || null]);
+  }
+  return entries;
+}
+
+// The font's glyph for an entry of a glyph set, as Fontra's overview finds
+// it (glyph_set_glyph): by its code point, else by its name.
+export function glyphSetGlyph(name, codePoint, font) {
+  if (!codePoint && name) codePoint = nameCodePoint(name);
+  if (codePoint) return font.cmap.get(codePoint) ?? null;
+  return font.has(name) ? name : null;
+}
+
 function matchList(rule, font) {
   const names = new Set();
   const unmatched = [];
   let count = 0;
+  const options = glyphSetOptions(rule);
+  if (options !== null) {
+    for (const [entry, name, codePoint] of readGlyphSet(rule.text ?? "", options)) {
+      const found = glyphSetGlyph(name, codePoint, font);
+      if (found !== null) {
+        names.add(found);
+      } else {
+        count++;
+        if (unmatched.length < MAX_UNMATCHED_SAID) unmatched.push(entry);
+      }
+    }
+    return [names, { count, entries: unmatched }];
+  }
   for (const [, line] of listLines(rule.text ?? "")) {
     for (const [entry, found] of readLine(line, font)) {
       if (found.length) {
