@@ -540,11 +540,11 @@ const STYLE = `
     cursor: pointer; background: #46f; color: white; white-space: nowrap; }
   .hive-branch-banner .close { background: none; color: inherit; opacity: 0.6; padding: 0 6px; font-size: 1.15em; }
   .hive-branch-banner .close:hover { opacity: 1; }
-  .hive-dialog .writers-choice label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
-  .hive-dialog .writers-choice label input { display: inline; width: auto; margin: 0; }
+  .hive-dialog .writers-choice label, .hive-dialog .writers-people label { display: flex; flex-direction: row;
+    align-items: center; justify-content: flex-start; gap: 8px; margin: 6px 0; text-align: left; }
+  .hive-dialog .writers-choice label input, .hive-dialog .writers-people label input { display: inline-block;
+    width: auto; flex: none; margin: 0; padding: 0; }
   .hive-dialog .writers-people { margin: 6px 0 0 24px; max-height: 240px; overflow: auto; }
-  .hive-dialog .writers-people label { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
-  .hive-dialog .writers-people label input { display: inline; width: auto; margin: 0; }
   .hive-dialog .writers-people small { opacity: 0.6; }
   .hive-dialog .writers-people[hidden] { display: none; }
 `;
