@@ -221,3 +221,17 @@ button.busy { display: inline-flex; align-items: center; gap: 0.5em; }
 .writers .writers-people small { opacity: 0.6; }
 /* A branch kept to some people (R2d): the lock before its name. */
 .hive-lock { display: inline-flex; vertical-align: -1px; margin-right: 4px; opacity: 0.75; }
+
+/* Merge presets (R2d, session 3): a project's, its organization's, Hive's own. */
+.merge-presets table.presets td.preset-name { width: auto; }
+.merge-presets table.presets td.preset-name strong { font-weight: 600; }
+.merge-presets table.presets td.preset-file, .merge-presets table.presets td.preset-by { white-space: nowrap; }
+.merge-presets table.presets td.preset-actions .row { justify-content: flex-end; flex-wrap: nowrap; gap: 0.4em; }
+.merge-presets table.presets td.preset-actions small { white-space: normal; }
+.merge-presets form.rename input { flex: 1; min-width: 12em; margin: 0; }
+.merge-presets .badge.scope.project { background: #c8922233; }
+.merge-presets .badge.scope.organization { background: #3b82f622; }
+.merge-presets details { margin: 0.6em 0; }
+.merge-presets details.new-list-preset { margin-top: 1em; padding-top: 0.8em; border-top: 1px solid #8882; }
+.merge-presets details summary { cursor: pointer; }
+.merge-presets details.unmatched ul { max-height: 10em; overflow: auto; margin: 0.3em 0; font-size: 0.9em; }

@@ -1544,6 +1544,8 @@ async function projectSection(projectId) {
     }
     if (writers?.defaultBranch) content.push(defaultBranchPanel(base, writers));
     if (writers) content.push(writersPanel(base, writers));
+    const presets = await projectPresetsPanel(project, withFont);
+    if (presets) content.push(presets);
   }
 
   let branches = null;
@@ -1808,6 +1810,362 @@ function writersPanel(base, data) {
   return panel;
 }
 
+// --- merge presets ---------------------------------------------------------------------
+
+// R2d, session 3: the selections kept for merging (a project's, its
+// organization's, Hive's own), managed here; chosen in the merge dialog
+// (session 4). They are kept by hive-api (/api/…/merge-presets); the Fontra
+// server lists Hive's own and counts a list against the font's glyphs. A
+// preset's name and its list are people's text: shown as text only.
+
+export const PRESET_LIMITS = { fileBytes: 1_000_000, fileLines: 100_000 };
+
+const AREA_WORDS = {
+  glyphs: "glyphs",
+  fontInfo: "font info",
+  axesAndSources: "axes and sources",
+  features: "features",
+  statusDefinitions: "development status",
+  kerning: "kerning",
+  pluginData: "plug-in data",
+  glyphInfo: "glyph info",
+  other: "other files",
+};
+
+function number(n) {
+  return Number(n || 0).toLocaleString("en-US");
+}
+
+export function fileSize(bytes) {
+  if (bytes < 1000) return `${number(bytes)} bytes`;
+  if (bytes < 1_000_000) return `${number(Math.round(bytes / 1000))} KB`;
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
+
+function ruleWords(rule, files) {
+  switch (rule.type) {
+    case "glyphSet":
+      return `glyph set ${rule.name || "without a name"}`;
+    case "unicode":
+      return rule.block || (rule.ranges || "").trim();
+    case "list": {
+      const id = typeof rule.file === "object" && rule.file ? rule.file.id : rule.file;
+      const file = id ? files.find((f) => f.id === id) : null;
+      if (file) return `the list ${file.name}`;
+      if (id) return "a list";
+      return `a list of ${number((rule.text || "").split("\n").filter((l) => l.trim()).length)} lines`;
+    }
+    case "pattern":
+      return (rule.pattern || "").trim();
+    case "status":
+      return rule.labels?.length
+        ? `${rule.labels[0].toLowerCase()} sources`
+        : `sources with status ${(rule.statuses || []).join(", ")}`;
+    case "source":
+      return rule.names ? `sources ${rule.names.join(", ")}` : `sources at ${rule.axis} ${rule.value}`;
+    case "author":
+      return `changed by ${(rule.authors || []).join(", ")}`;
+    case "period":
+      return "changed in a period";
+    case "area": {
+      const words = AREA_WORDS[rule.area] || String(rule.area);
+      return rule.of === "selectedGlyphs" ? `${words} of these glyphs` : words;
+    }
+    case "everything":
+      return "everything";
+    default:
+      return String(rule.type);
+  }
+}
+
+// A preset's selection in words: "JIS 1, kerning of these glyphs; except
+// *.vert" (as the server says it in a commit, fontra_hive.mergeselect).
+export function presetWords(preset) {
+  const selection = preset.selection || {};
+  const files = preset.files || [];
+  const words = (rules) => rules.map((r) => ruleWords(r, files)).join(", ");
+  const parts = [words(selection.include || []) || "nothing"];
+  if (selection.exclude?.length) parts.push(`except ${words(selection.exclude)}`);
+  const byHand = [];
+  if (selection.add?.length) byHand.push(`${selection.add.length} added`);
+  if (selection.remove?.length) byHand.push(`${selection.remove.length} removed`);
+  if (byHand.length) parts.push(`${byHand.join(" and ")} by hand`);
+  const text = parts.join("; ");
+  return text.charAt(0).toUpperCase() + text.slice(1) + ".";
+}
+
+function shortDate(iso) {
+  if (!iso) return "";
+  return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+// A .txt file as hive-api takes it: its bytes in base64, checked here first
+// (a refusal is said before anything is sent).
+export async function readListFile(file) {
+  if (!/\.txt$/i.test(file.name)) throw new Error("A list is a .txt file.");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  if (bytes.length - bom > PRESET_LIMITS.fileBytes) throw new Error("A list is 1 MB at most.");
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return { name: file.name, content: btoa(binary) };
+}
+
+// "3,012 lines, 12 matched no glyph in this project": the Fontra server
+// counts the list against the default branch's glyphs.
+async function matchSentence(projectId, preset, fileId) {
+  const file = preset.files.find((f) => f.id === fileId);
+  const lines = `${file.name}: ${number(file.lines)} ${file.lines === 1 ? "line" : "lines"}`;
+  if (!projectId) return { text: `${lines}.`, entries: [] };
+  try {
+    const found = await hiveCall(
+      `/api/hive/projects/${encodeURIComponent(projectId)}/merge-presets/${encodeURIComponent(preset.id)}/match`
+    );
+    const match = found.files.find((f) => f.id === fileId);
+    if (!match) return { text: `${lines}.`, entries: [] };
+    const missed = match.unmatched.count;
+    return {
+      text: missed
+        ? `${lines}, ${number(missed)} matched no glyph in this project.`
+        : `${lines}, each matched a glyph in this project.`,
+      entries: match.unmatched.entries,
+    };
+  } catch (error) {
+    return { text: `${lines}.`, entries: [] };
+  }
+}
+
+function scopeLabel(preset, data, where) {
+  if (preset.scope === "hive") return "Hive";
+  if (preset.scope === where) return `This ${where}`;
+  return data.organization?.name || preset.owner;
+}
+
+// The panel of a project's settings (``projectId``) or of an organization's
+// (``projectId`` null): ``base`` is hive-api's path of its presets.
+function mergePresetsPanel({ base, projectId, data, builtins = [] }) {
+  const panel = el("div", { class: "panel merge-presets" });
+  const where = projectId ? "project" : "organization";
+  let message = null;
+  let problem = null;
+  let unmatched = [];
+  let renaming = null;
+
+  async function reload(text, entries = []) {
+    message = text;
+    problem = null;
+    unmatched = entries;
+    renaming = null;
+    try {
+      data = await get(base);
+    } catch (error) {
+      problem = error.message;
+    }
+    render();
+  }
+
+  async function act(button, work) {
+    button.disabled = true;
+    try {
+      await work();
+    } catch (error) {
+      message = null;
+      problem = error.message;
+      unmatched = [];
+      render();
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function fileButton(label, preset, file) {
+    const input = el("input", { type: "file", accept: ".txt,text/plain", hidden: true });
+    const button = el("button", { class: "secondary", onclick: () => input.click() }, [label]);
+    input.addEventListener("change", () => act(button, async () => {
+      const chosen = input.files[0];
+      if (!chosen) return;
+      const body = await readListFile(chosen);
+      let fileId = file?.id;
+      if (file) {
+        await call(`${base}/${encodeURIComponent(preset.id)}/files/${encodeURIComponent(file.id)}`, body, "PUT");
+      } else {
+        fileId = (await call(`${base}/${encodeURIComponent(preset.id)}/files`, body)).file;
+      }
+      const fresh = await get(base);
+      const updated = fresh.presets.find((p) => p.id === preset.id);
+      const said = await matchSentence(projectId, updated, fileId);
+      data = fresh;
+      message = said.text;
+      problem = null;
+      unmatched = said.entries;
+      render();
+    }));
+    return [input, button];
+  }
+
+  function actions(preset) {
+    if (!preset.canChange || (projectId && preset.scope !== "project") || (!projectId && preset.scope !== "organization")) {
+      if (preset.scope === "organization" && projectId) {
+        return [el("small", {}, [
+          data.organization?.canChange
+            ? el("a", { href: `#org/${encodeURIComponent(preset.owner)}` }, ["Change it in the organization's settings"])
+            : "Kept by the organization's owners",
+        ])];
+      }
+      return [];
+    }
+    const file = preset.files[0];
+    const remove = el("button", { class: "danger" }, ["Delete"]);
+    remove.addEventListener("click", () => {
+      if (!confirm(`Delete the preset ${preset.name}? Merges already made keep what they took; nobody can choose it any more.`)) return;
+      act(remove, async () => {
+        await call(`${base}/${encodeURIComponent(preset.id)}`, undefined, "DELETE");
+        await reload(`Deleted ${preset.name}.`);
+      });
+    });
+    return [
+      el("button", { class: "secondary", onclick: () => { renaming = preset.id; message = problem = null; render(); } }, ["Rename"]),
+      ...fileButton(file ? "Replace the list…" : "Add a list…", preset, file),
+      remove,
+    ];
+  }
+
+  function nameCell(preset) {
+    if (renaming !== preset.id) {
+      return el("td", { class: "preset-name" }, [
+        el("strong", {}, [preset.name]),
+        el("small", {}, [presetWords(preset)]),
+      ]);
+    }
+    const input = el("input", { value: preset.name, maxlength: 100, "aria-label": "New name" });
+    const save = el("button", { type: "submit" }, ["Save"]);
+    const f = el("form", { class: "row rename" }, [
+      input,
+      save,
+      el("button", { type: "button", class: "secondary", onclick: () => { renaming = null; render(); } }, ["Cancel"]),
+    ]);
+    f.addEventListener("submit", (event) => {
+      event.preventDefault();
+      act(save, async () => {
+        await call(`${base}/${encodeURIComponent(preset.id)}`, { name: input.value.trim() }, "PATCH");
+        await reload(`Renamed ${input.value.trim()}.`);
+      });
+    });
+    setTimeout(() => input.focus(), 0);
+    return el("td", { class: "preset-name" }, [f]);
+  }
+
+  function row(preset) {
+    const file = preset.files[0];
+    const changed = preset.updatedBy || preset.createdBy;
+    return el("tr", { "data-preset": preset.id, "data-scope": preset.scope }, [
+      nameCell(preset),
+      el("td", {}, [el("span", { class: `badge scope ${preset.scope}` }, [scopeLabel(preset, data, where)])]),
+      el("td", { class: "preset-file" }, file
+        ? [el("span", {}, [file.name]), el("small", {}, [
+            `${number(file.lines)} ${file.lines === 1 ? "line" : "lines"} · ${fileSize(file.size)} · ${shortDate(file.updatedAt)}`,
+          ])]
+        : [el("small", {}, [preset.scope === "hive" ? "Built into Hive" : "No list"])]),
+      el("td", { class: "preset-by" }, preset.scope === "hive"
+        ? []
+        : [el("span", {}, [changed ? changed.name : "Someone who left"]), el("small", {}, [shortDate(preset.updatedAt)])]),
+      el("td", { class: "preset-actions" }, [el("div", { class: "row" }, actions(preset))]),
+    ]);
+  }
+
+  function newListForm() {
+    const name = el("input", { required: true, maxlength: 100, placeholder: "JIS 1 approved" });
+    const file = el("input", { type: "file", accept: ".txt,text/plain", required: true });
+    return form([
+      el("div", { class: "row" }, [field("Name", name), field("List", file, "a .txt file, one entry per line, UTF-8")]),
+    ], "Create the preset", async () => {
+      if (!file.files[0]) throw new Error("Choose a .txt file.");
+      const body = await readListFile(file.files[0]);
+      const { preset } = await call(base, { name: name.value.trim(), file: body });
+      const said = await matchSentence(projectId, preset, preset.files[0].id);
+      await reload(`Created ${preset.name}. ${said.text}`, said.entries);
+    });
+  }
+
+  function render() {
+    const presets = [...data.presets, ...builtins];
+    const intro = projectId
+      ? "Selections you use again when you merge a branch: kept here, chosen in the merge dialog. " +
+        "A preset only says what to take; who may merge stays the same."
+      : "Selections every project of the organization can use when it merges a branch, chosen in the merge dialog.";
+    const readOnly = data.canChange
+      ? ""
+      : projectId
+        ? " Only the project's managers and admins change its presets."
+        : " Only the organization's owners change its presets.";
+    const children = [
+      el("h3", { style: "margin-top:0" }, ["Merge presets"]),
+      el("p", { class: "note" }, [intro, readOnly]),
+      problem ? el("div", { class: "error preset-problem" }, [problem]) : null,
+      message ? el("div", { class: "ok preset-message" }, [message]) : null,
+      unmatched.length
+        ? el("details", { class: "unmatched" }, [
+            el("summary", {}, ["Which ones"]),
+            el("ul", {}, unmatched.map((entry) => el("li", {}, [entry]))),
+          ])
+        : null,
+      presets.length
+        ? el("table", { class: "people presets" }, presets.map(row))
+        : el("p", { class: "note" }, [`No preset for this ${where} yet.`]),
+    ];
+    if (data.canChange) {
+      children.push(
+        el("details", { class: "new-list-preset" }, [
+          el("summary", {}, ["New list preset…"]),
+          el("p", { class: "note" }, [
+            "A name and a .txt list of glyphs: one entry per line (a glyph name, U+4E00, or characters), " +
+              "or a glyph set exported from Fontra. 1 MB and 100,000 lines at most.",
+          ]),
+          newListForm(),
+        ])
+      );
+    }
+    panel.replaceChildren(...children.filter(Boolean));
+  }
+
+  render();
+  return panel;
+}
+
+// The project's panel, with Hive's own presets (from the Fontra server, when
+// the project has its font); none when hive-api has no presets (an older
+// one) or the person does not merge.
+async function projectPresetsPanel(project, withFont) {
+  const base = `${hiveApiProjectPath(project.id)}/merge-presets`;
+  let data = null;
+  try {
+    data = await get(base);
+  } catch (error) {
+    return null;
+  }
+  let builtins = [];
+  if (withFont) {
+    try {
+      const listed = await hiveCall(`/api/hive/projects/${encodeURIComponent(project.id)}/merge-presets`);
+      builtins = listed.presets.filter((p) => p.scope === "hive");
+    } catch (error) {
+      builtins = [];
+    }
+  }
+  return mergePresetsPanel({ base, projectId: project.id, data, builtins });
+}
+
+async function orgPresetsPanel(login) {
+  const base = `/api/orgs/${encodeURIComponent(login)}/merge-presets`;
+  try {
+    return mergePresetsPanel({ base, projectId: null, data: await get(base) });
+  } catch (error) {
+    return null;
+  }
+}
+
 // --- organizations ---------------------------------------------------------------------
 
 async function orgsSection() {
@@ -1880,6 +2238,8 @@ async function orgSection(login) {
     ]);
   });
   content.push(el("div", { class: "panel" }, [el("h3", { style: "margin-top:0" }, ["Members"]), el("table", { class: "people" }, rows)]));
+  const presets = await orgPresetsPanel(login);
+  if (presets) content.push(presets);
 
   if (owner) {
     const { invitations } = await get(`${base}/invitations`);
