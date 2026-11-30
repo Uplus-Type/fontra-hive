@@ -1436,11 +1436,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 createdBy=meta.get("createdBy"),
                 createdByName=meta.get("createdByName"),
                 you=access.user.username if access is not None else None,
-                # Who could be on the list: the people who can edit here.
+                # Who could be on the list: the designers (managers and
+                # admins always write the branch).
                 people=[
                     {"username": m["username"], "name": m.get("name") or m["username"]}
                     for m in members
-                    if role_rank(m.get("role")) >= role_rank("designer")
+                    if m.get("role") == "designer"
                 ],
             )
         )

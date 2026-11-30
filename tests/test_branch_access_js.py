@@ -425,3 +425,20 @@ def test_the_branches_panel_has_the_lock_and_who_can_edit(browser_and_url):
     assert labels[1] == "Only Ana López and these people"
     assert page.errors == []
     page.close()
+
+
+def test_fontras_lock_stays_before_the_name_off_the_default_branch(browser_and_url):
+    from test_views_js import start_hive
+
+    page = open_page(browser_and_url, project="Mutator@bold", data=kept_branches())
+    # What Fontra writes for a read-only branch: its lock, then "Name · branch".
+    page.evaluate("""document.getElementById('fontra-project-name').innerHTML =
+             '<svg class="fontra-lock"></svg>Mutator · bold'""")
+    start_hive(page)
+    page.wait_for_function(
+        "[...document.querySelectorAll('#fontra-project-name')].pop().textContent === 'Mutator'"
+    )
+    assert page.evaluate(
+        "!![...document.querySelectorAll('#fontra-project-name')].pop().querySelector('svg.fontra-lock')"
+    )
+    page.close()

@@ -517,6 +517,11 @@ def test_who_may_change_the_list_and_whom_it_may_hold(manager):
             "main has its own setting, in the project's settings.",
         )
         assert (await refused("jeremie", None, branch="nope", method="GET"))[0] == 404
+        # Who can be ticked: the designers (managers and admins always write).
+        data = await body(await manager.branchWritersHandler(writers_request("ana")))
+        assert [p["username"] for p in data["people"]] == sorted(
+            ["ana", "fabio", "leo", "zoe"], key=lambda u: USERS["users"][u]["name"]
+        )
         # A manager and an admin may.
         for user in ("mei", "jeremie"):
             data = await body(

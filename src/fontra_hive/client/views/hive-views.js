@@ -1341,9 +1341,14 @@ export class HiveViews {
     this.branchPill.addEventListener("click", (event) => this.toggleBranchMenu(event));
     // Fontra's project name says "Name · branch" off the default branch: the
     // pill says it now.
+    // Only its text: Fontra's lock (a read-only branch) stays before it.
     const suffix = ` · ${this.project.branch}`;
     if (projectNameElement?.textContent.endsWith(suffix)) {
-      projectNameElement.textContent = projectNameElement.textContent.slice(0, -suffix.length);
+      const text = [...projectNameElement.childNodes]
+        .reverse()
+        .find((n) => n.nodeType === Node.TEXT_NODE && n.textContent.endsWith(suffix));
+      if (text) text.textContent = text.textContent.slice(0, -suffix.length);
+      else projectNameElement.textContent = projectNameElement.textContent.slice(0, -suffix.length);
     }
     this.loadBranches();
     return this.branchPill;
