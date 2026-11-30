@@ -335,19 +335,42 @@ function ruleName(rule) {
   return label.toLowerCase();
 }
 
-// The code of a glyph set's address (Fontra's redirectGlyphSetURL, for
-// GitHub: through jsDelivr, which allows the page to read it).
-function glyphSetURL(url) {
+// The address a glyph set is read from, as Fontra reads it
+// (fontra-core/src/parse-glyphset.js, redirectGlyphSetURL): a GitHub page
+// through jsDelivr, a Google sheet or doc by its export. Only http(s) and
+// data: addresses; null for anything else (a relative address, javascript:…).
+export function glyphSetURL(url) {
+  let parsed;
   try {
-    const parsed = new URL(url);
-    const items = parsed.pathname.split("/");
-    if (parsed.hostname === "github.com" && items[3] === "blob") {
-      return `https://cdn.jsdelivr.net/gh/${items[1]}/${items[2]}@${items[4]}/${items.slice(5).join("/")}`;
-    }
-    return parsed.href;
+    parsed = new URL(url);
   } catch (error) {
-    return url;
+    return null;
   }
+  if (!["https:", "http:", "data:"].includes(parsed.protocol)) return null;
+  const items = parsed.pathname.split("/");
+  if (parsed.hostname === "github.com" && items[3] === "blob") {
+    return `https://cdn.jsdelivr.net/gh/${items[1]}/${items[2]}@${items[4]}/${items.slice(5).join("/")}`;
+  }
+  for (const [kind, format] of [["spreadsheets", "csv"], ["document", "txt"]]) {
+    if (parsed.hostname === "docs.google.com" && items[1] === kind && items.at(-1) === "edit") {
+      items.pop();
+      items.push("export");
+      parsed.pathname = items.join("/");
+      parsed.searchParams.set("format", format);
+      return parsed.href;
+    }
+  }
+  return parsed.href;
+}
+
+// The options of a glyph set's entry (fontra.projectGlyphSets), for the
+// list rule that reads it (mergeselect.js, readGlyphSet).
+export function glyphSetOptions(info) {
+  const options = {};
+  for (const key of ["dataFormat", "commentChars", "hasHeader", "glyphNameColumn", "codePointColumn", "codePointIsDecimal"]) {
+    if (info[key] !== undefined && info[key] !== null) options[key] = info[key];
+  }
+  return options;
 }
 
 function base64OfText(text) {
@@ -385,6 +408,7 @@ export function mountOnly(container, ctx) {
     selection: emptySelection(),
     preset: null, // {id, version, name, scope, snapshot}
     glyphSets: new Map(), // name -> glyph names read
+    glyphSetInfos: new Map(), // name -> {url, options…}, from the server
     glyphSetProblems: new Map(),
     groupBy: "block",
     closedGroups: new Set(),
@@ -639,6 +663,13 @@ export function mountOnly(container, ctx) {
       const answer = await getJSON(`${base}/merge-presets`);
       state.presets = answer.presets || [];
       state.projectGlyphSetNames = answer.glyphSets || [];
+      // Their addresses and options, for a page without the font (the
+      // project's page): read here as Fontra reads them.
+      for (const info of answer.glyphSetInfos || []) {
+        if (info && typeof info.name === "string" && !state.glyphSetInfos.has(info.name)) {
+          state.glyphSetInfos.set(info.name, info);
+        }
+      }
     } catch (error) {
       state.presets = [];
       state.presetsProblem = error.message.replace(/^\d+ /, "");
@@ -693,6 +724,10 @@ export function mountOnly(container, ctx) {
       const query = new URLSearchParams({ from, into, units: "0", preset: id });
       const answer = await getJSON(`${base}/merge-preview?${query}`);
       const preset = answer.preset;
+      // The target's word on the glyph sets to read (address and options).
+      for (const [name, info] of Object.entries(preset.glyphSets || {})) {
+        if (info && typeof info === "object") state.glyphSetInfos.set(name, { ...info, name });
+      }
       // The server's selection, ready (lists with their text, statuses by
       // value), less the glyph sets the browser reads: put back at their
       // place, from the preset as listed, with the glyphs read here.
@@ -743,30 +778,34 @@ export function mountOnly(container, ctx) {
 
   // --- glyph sets: read in the browser, as Fontra reads them --------------------------
 
+  // The open font's glyph sets (the editor), else what the server read in
+  // the target's font (the project's page: merge-presets, the preview).
   function glyphSetInfos() {
     const list = ctx.fontController?.customData?.["fontra.projectGlyphSets"];
-    return Array.isArray(list) ? list.filter((info) => info && typeof info.name === "string") : [];
+    const infos = Array.isArray(list) ? list.filter((info) => info && typeof info.name === "string") : [];
+    const names = new Set(infos.map((info) => info.name));
+    for (const [name, info] of state.glyphSetInfos) if (!names.has(name)) infos.push(info);
+    return infos;
   }
 
   async function readGlyphSet(name) {
     if (state.glyphSets.has(name)) return state.glyphSets.get(name);
     const info = glyphSetInfos().find((i) => i.name === name);
     if (!info?.url) {
-      state.glyphSetProblems.set(
-        name,
-        ctx.fontController
-          ? `This project has no glyph set called ${name}: it is left out.`
-          : `The glyph set ${name} is read in the editor: open ${from} in Fontra to use it. It is left out here.`
-      );
+      state.glyphSetProblems.set(name, `This project has no glyph set called ${name}: it is left out.`);
       return null;
     }
     try {
-      const response = await fetch(glyphSetURL(info.url));
+      const url = glyphSetURL(info.url);
+      if (!url) throw new Error("its address is not one a page may read");
+      // Read by this page, never by the server, without the page's cookies.
+      const response = await fetch(url, { credentials: "omit" });
       if (!response.ok) throw new Error(`Error ${response.status}`);
       const text = await response.text();
-      // The same reading as a list (Fontra's two formats, mergeselect.js),
-      // on the branch's glyphs.
-      const glyphs = resolve({ include: [{ type: "list", text }] }, state.preview.catalog, state.blocks).glyphs;
+      // Read as Fontra reads it, with its options (mergeselect.js), on the
+      // branch's glyphs.
+      const rule = { type: "list", text, options: glyphSetOptions(info) };
+      const glyphs = resolve({ include: [rule] }, state.preview.catalog, state.blocks).glyphs;
       state.glyphSets.set(name, glyphs);
       return glyphs;
     } catch (error) {

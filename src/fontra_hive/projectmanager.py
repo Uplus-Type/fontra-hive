@@ -1877,12 +1877,20 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     catalog = self._catalog(store, state, result)
                 prepared = None
                 if preset is not None:
-                    glyphSets, statuses = self._presetFontData(
-                        store, store.head(target), store.head(source)
-                    )
+                    customs = self._customsAt(store, store.head(target), store.head(source))
                     prepared = mergepresets.prepare(
-                        preset, projectGlyphSets=glyphSets, statusDefinitions=statuses
+                        preset,
+                        projectGlyphSets=mergepresets.glyph_set_names(*customs),
+                        statusDefinitions=mergepresets.status_definitions(*customs),
                     )
+                    # What the target's font (else the branch's) says of
+                    # each glyph set to read: its address and options.
+                    infos = mergepresets.glyph_set_infos(*customs)
+                    prepared["glyphSets"] = {
+                        name: infos[name]
+                        for name in prepared["glyphSetsToRead"]
+                        if name in infos
+                    }
             finally:
                 store.close()
             return state, changes, domains, broughtBack, catalog, prepared
@@ -1908,6 +1916,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 selection=prepared["selection"],
                 inapplicable=prepared["inapplicable"],
                 glyphSetsToRead=prepared["glyphSetsToRead"],
+                glyphSets=prepared["glyphSets"],
             )
         capability = "merge" if target == default else "edit"
         state["default"] = default
@@ -2257,13 +2266,19 @@ class DevHiveProjectManager(CommentRoutesMixin):
     def _presetFontData(store: GitRepoStore, *heads) -> tuple[set[str], list[dict]]:
         """The project glyph sets and the status definitions of the fonts at
         these commits (the branches of a merge)."""
+        customs = DevHiveProjectManager._customsAt(store, *heads)
+        return mergepresets.glyph_set_names(*customs), mergepresets.status_definitions(*customs)
+
+    @staticmethod
+    def _customsAt(store: GitRepoStore, *heads) -> list[dict]:
+        """The ``customData`` of ``font-data.json`` at these commits."""
         customs = []
         for head in heads:
             if not head:
                 continue
             blob = store.file_sha(head, "font-data.json")
             customs.append(mergepresets.font_custom_data(store.read_blob(blob) if blob else None))
-        return mergepresets.glyph_set_names(*customs), mergepresets.status_definitions(*customs)
+        return customs
 
     async def _presetsAccess(self, request: web.Request, name: str):
         """Who may use merge presets: whoever can merge here (``merge`` or
@@ -2286,16 +2301,23 @@ class DevHiveProjectManager(CommentRoutesMixin):
         def work():
             store = GitRepoStore.open(repoPath)
             try:
-                return self._presetFontData(store, store.head(default))[0]
+                return mergepresets.glyph_set_infos(
+                    *self._customsAt(store, store.head(default))
+                )
             finally:
                 store.close()
 
-        glyphSets = await self.historyWork.run(_person(access), None, work)
+        infos = await self.historyWork.run(_person(access), None, work)
+        glyphSets = set(infos)
         return web.json_response(
             {
                 "presets": [mergepresets.summary(p, glyphSets) for p in presets],
                 "default": default,
                 "glyphSets": sorted(glyphSets),
+                # Their addresses and options, as the default branch's font
+                # says: the page of the project, without the font, reads
+                # them as Fontra does (never the server).
+                "glyphSetInfos": [infos[name] for name in sorted(glyphSets)],
             }
         )
 

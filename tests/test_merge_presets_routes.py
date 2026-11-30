@@ -331,6 +331,110 @@ def test_a_glyph_set_this_project_has_comes_with_its_glyphs(cjk):
     assert done["preset"]["name"] == "JIS 1 and kerning"
 
 
+def _glyph_sets(manager, branch, glyphSets):
+    store = store_of(manager)
+    try:
+        head = store.head(branch)
+        fontData = json.loads(store.read_file(head, "font-data.json"))
+        fontData["customData"] = {"fontra.projectGlyphSets": glyphSets}
+        store.commit(
+            {"font-data.json": merge._dump_json(fontData)},
+            branch=branch,
+            message="Glyph sets",
+            author=MEI,
+        )
+    finally:
+        store.close()
+
+
+JIS1_TSV = "char\tcode\n" + "".join(f"{chr(0x4E00 + i)}\t{0x4E00 + i:04X}\n" for i in range(10))
+
+
+def test_the_glyph_sets_addresses_and_options_as_the_target_says(cjk):
+    """For the page of the project, which has no font open (R2d, correctifs
+    2): merge-presets and the preview with a preset give each glyph set's
+    address and options, read in font-data.json of the target (then of
+    the branch), nothing more, and nothing for a glyph set it does not
+    have. The server only passes the address on: it never fetches it."""
+    # Not yet a glyph set: nothing to say, the preset's rule left out.
+    listed = call(cjk.mergePresetsHandler)
+    assert listed["glyphSets"] == [] and listed["glyphSetInfos"] == []
+    seen = preview(cjk, preset="o-jis1")
+    assert seen["preset"]["glyphSets"] == {}
+    assert seen["preset"]["inapplicable"][0]["name"] == "JIS 1"
+
+    jis1 = {
+        "name": "JIS 1",
+        "url": "data:text/plain," + JIS1_TSV.replace("\t", "%09").replace("\n", "%0A"),
+        "dataFormat": "tsv/csv",
+        "commentChars": "#",
+        "hasHeader": True,
+        "glyphNameColumn": "char",
+        "codePointColumn": "code",
+        "codePointIsDecimal": False,
+    }
+    _glyph_sets(
+        cjk,
+        "main",
+        [
+            dict(jis1, note="not sent", hasHeader=True),
+            {"name": "Latin", "url": "https://github.com/o/r/blob/main/latin.txt",
+             "dataFormat": "glyph-names", "hasHeader": "yes", "codePointColumn": True},
+            {"url": "https://example.com/no-name.txt"},
+            "not a glyph set",
+        ],
+    )
+    # The branch says other things: the target's word wins, and a glyph
+    # set only the branch has is not the default branch's.
+    _glyph_sets(
+        cjk,
+        "cjk",
+        [
+            {"name": "JIS 1", "url": "https://example.com/other.txt"},
+            {"name": "Branch only", "url": "https://example.com/branch.txt"},
+        ],
+    )
+    listed = call(cjk.mergePresetsHandler)
+    assert listed["glyphSets"] == ["JIS 1", "Latin"]
+    assert listed["glyphSetInfos"] == [
+        jis1,
+        {
+            "name": "Latin",
+            "url": "https://github.com/o/r/blob/main/latin.txt",
+            "dataFormat": "glyph-names",
+        },
+    ]
+    assert next(p for p in listed["presets"] if p["id"] == "o-jis1")["inapplicable"] == []
+
+    seen = preview(cjk, preset="o-jis1")
+    assert seen["preset"]["glyphSetsToRead"] == ["JIS 1"]
+    assert seen["preset"]["glyphSets"] == {"JIS 1": jis1}
+    assert seen["preset"]["inapplicable"] == []
+
+    # A glyph set only the branch has: read from the branch's font.
+    rewrite(
+        cjk,
+        _with_org_preset(
+            {
+                "id": "o-branch",
+                "name": "Branch set",
+                "version": 1,
+                "selection": {"version": 1, "include": [{"type": "glyphSet", "name": "Branch only"}]},
+            }
+        ),
+    )
+    seen = preview(cjk, preset="o-branch")
+    assert seen["preset"]["glyphSets"] == {
+        "Branch only": {"name": "Branch only", "url": "https://example.com/branch.txt"}
+    }
+
+
+def _with_org_preset(preset):
+    data = users()
+    data["organizations"]["org"]["mergePresets"].append(preset)
+    return data
+
+
 def test_a_preset_gives_no_right(cjk):
     # Leo, a designer, may not merge into main, preset or not.
     error = refused(

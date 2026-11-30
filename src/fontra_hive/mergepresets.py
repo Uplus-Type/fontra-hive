@@ -128,6 +128,42 @@ def glyph_set_names(*customs: dict) -> set[str]:
     return names
 
 
+# What the browser needs to read a project glyph set as Fontra reads it
+# (fontra-core/src/glyphsets-controller.js, fetchGlyphSet): its address and
+# its options. Nothing else of the entry is sent.
+GLYPH_SET_FIELDS = {
+    "url": (str,),
+    "dataFormat": (str,),
+    "commentChars": (str,),
+    "hasHeader": (bool,),
+    "glyphNameColumn": (str, int, float),
+    "codePointColumn": (str, int, float),
+    "codePointIsDecimal": (bool,),
+}
+
+
+def glyph_set_infos(*customs: dict) -> dict[str, dict]:
+    """``{name: {"name", "url", options…}}`` of the project glyph sets of
+    these fonts, the first font's entry first (the target of a merge, then
+    the branch). Only the address and the options, as stored: **the server
+    never fetches the address**, the browser does, as Fontra's overview."""
+    infos: dict[str, dict] = {}
+    for custom in customs:
+        for entry in custom.get(PROJECT_GLYPH_SETS_KEY) or []:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            if not isinstance(name, str) or name in infos:
+                continue
+            info = {"name": name}
+            for key, kinds in GLYPH_SET_FIELDS.items():
+                value = entry.get(key)
+                if isinstance(value, kinds) and (bool in kinds or not isinstance(value, bool)):
+                    info[key] = value
+            infos[name] = info
+    return infos
+
+
 def status_definitions(*customs: dict) -> list[dict]:
     found = []
     for custom in customs:

@@ -624,8 +624,10 @@ thousands of glyphs:
   list, name pattern, source status, source, author, period, an area
   beyond the glyph whole or "of the chosen glyphs", everything), and
   glyphs added or left out by hand in the grid; the project's glyph sets
-  are read in the browser as Fontra reads them, on Fontra's pages (the
-  project page cannot: it says so);
+  are read in the browser as Fontra reads them (GitHub through jsDelivr,
+  a Google sheet or doc by its export, `data:`; with their options), on
+  Fontra's pages from the open font, on the project page from the
+  addresses the server gives (the server never fetches them);
 - a **sentence** that says the selection ("312 of 1,480 changed glyphs ·
   kerning of these glyphs · no font settings") and the numbers of each
   area, with its domain, in red when it is closed to the person: a part
@@ -690,11 +692,17 @@ A preset carries a selection as it is, and gives no right: it goes through
 the same guards (`merge` or `edit`, the domains, the branch's access).
 `merge-presets` lists the presets this person may use here (whoever can
 merge), each with the glyph set rules the default branch cannot apply
-(`inapplicable`). `merge-preview` with `preset` answers it ready to resolve
+(`inapplicable`), and the default branch's glyph sets with their address
+and options (`glyphSetInfos`: `url`, `dataFormat`, `commentChars`,
+`hasHeader`, `glyphNameColumn`, `codePointColumn`, `codePointIsDecimal`,
+as `fontra.projectGlyphSets` stores them), for the project page, which has
+no font open. `merge-preview` with `preset` answers it ready to resolve
 (`preset.selection`: its lists' texts read, with `file: {id, name, version,
-sha256}`), the glyph sets the browser must read (`glyphSetsToRead`), and a
-glyph set the project does not have as inapplicable: left out, the other
-rules apply. `merge` with `preset` reads it again at the version the
+sha256}`), the glyph sets the browser must read (`glyphSetsToRead`) with
+what the target's font (else the branch's) says of each (`glyphSets`), and
+a glyph set the project does not have as inapplicable: left out, the other
+rules apply. The server only passes an address on: the page reads it, with
+its own rights and without its cookies, as Fontra's overview does. `merge` with `preset` reads it again at the version the
 preview showed, and answers 409 if it changed since ("This preset changed
 since the preview: look again."); its lists always come from the preset,
 never from the browser. The commit's `Hive-Selection` trailer names the
