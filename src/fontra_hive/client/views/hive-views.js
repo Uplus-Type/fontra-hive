@@ -168,6 +168,12 @@ export function timeAgo(seconds, now = Date.now() / 1000) {
 export function compareWithDefault(branch, defaultBranch) {
   if (branch.isDefault) return "default branch";
   const { ahead, behind } = branch;
+  // Merged in part (R2d): what it has left, in changes, not commits.
+  if (branch.partlyMerged) {
+    const behindText = behind ? ` · ${behind} behind ${defaultBranch}` : "";
+    if (!branch.left) return `merged into ${defaultBranch}${behindText}`;
+    return `partly merged · ${branch.left} change${branch.left === 1 ? "" : "s"} left${behindText}`;
+  }
   if (!ahead && !behind) return `same as ${defaultBranch}`;
   if (!ahead) return `nothing new · ${behind} behind ${defaultBranch}`;
   return behind ? `${ahead} ahead · ${behind} behind ${defaultBranch}` : `${ahead} ahead of ${defaultBranch}`;
@@ -527,6 +533,112 @@ const STYLE = `
   .hive-merge .side:hover { border-color: #46f8; }
   .hive-merge .side.chosen { border-color: #46f; background: #46f1; }
   .hive-merge canvas.thumb { width: 110px; height: 110px; display: block; }
+  .hive-merge .merge-mode { display: flex; gap: 10px; margin: -2px 0 14px; }
+  .hive-merge .merge-mode[hidden] { display: none; }
+  .hive-dialog .merge-mode label.mode-choice { flex: 1; display: flex; flex-direction: row; align-items: flex-start; gap: 8px;
+    margin: 0; padding: 8px 10px; border: 1px solid #8884; border-radius: 8px; cursor: pointer; font-size: 0.95em; }
+  .hive-dialog .merge-mode label.mode-choice input { width: auto; display: inline-block; margin: 3px 0 0; flex: none; }
+  .hive-merge .merge-mode label.mode-choice:has(input:checked) { border-color: #46f; background: #46f1; }
+  .hive-merge .merge-mode small { display: block; opacity: 0.65; font-size: 0.85em; }
+  .hive-merge [hidden] { display: none !important; }
+  .hive-dialog.hive-merge.only { width: min(1060px, calc(100vw - 32px)); top: 24px; max-height: calc(100vh - 40px); }
+  .merge-only .reading-line { display: flex; align-items: center; gap: 10px; }
+  .merge-only .reading-line .elapsed { opacity: 0.55; font-size: 0.9em; }
+  .merge-only .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #46f4; border-top-color: #46f;
+    animation: hive-spin 0.9s linear infinite; flex: none; }
+  @keyframes hive-spin { to { transform: rotate(360deg); } }
+  .merge-only .only-top { display: flex; align-items: center; gap: 12px; }
+  .hive-dialog .merge-only label.inline { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; }
+  .hive-dialog .merge-only label.inline select { width: auto; display: inline-block; margin: 0; max-width: 380px; }
+  .merge-only .save-form .row { display: flex; gap: 8px; margin-top: 8px; }
+  .merge-only .save-form .row input { flex: 1; }
+  .merge-only .rules { margin: 10px 0 4px; display: flex; flex-direction: column; gap: 6px; }
+  .merge-only .rule-part { display: flex; gap: 10px; align-items: flex-start; }
+  .merge-only .part-label { width: 4.5em; flex: none; padding-top: 5px; font-weight: 600; font-size: 0.92em; }
+  .merge-only .rule-part.exclude .part-label { opacity: 0.75; }
+  .merge-only .rule-rows { flex: 1; display: flex; flex-direction: column; gap: 5px; align-items: flex-start; }
+  .merge-only .rule { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .merge-only .rule small { opacity: 0.6; font-size: 0.85em; }
+  .merge-only .rule small.problem { opacity: 1; color: #b3261e; }
+  .merge-only .rule .rule-text { width: 16em; }
+  .merge-only .rule .rule-date { width: 10em; }
+  .merge-only .rule textarea.rule-list { width: 30em; max-width: 100%; font: inherit; font-size: 0.9em; border: none;
+    border-radius: 0.25em; padding: 5px 8px; background: var(--text-input-background-color, #eee);
+    color: var(--text-input-foreground-color, black); resize: vertical; }
+  .merge-only .rule .rule-file { font-size: 0.92em; padding: 4px 0; }
+  .merge-only button.add-rule { font: inherit; font-size: 0.85em; border: none; background: none; color: #46f;
+    cursor: pointer; padding: 3px 0; }
+  .merge-only .by-hand { margin: 2px 0 0 calc(4.5em + 10px); }
+  .merge-only .by-hand:empty { display: none; }
+  .merge-only .sentence { font-size: 1.08em; font-weight: 600; margin: 12px 0 6px; }
+  .merge-only .sentence.problem { color: #b3261e; }
+  .merge-only ul.categories { list-style: none; padding: 0; margin: 0 0 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .merge-only ul.categories li { display: flex; align-items: baseline; gap: 6px; padding: 3px 9px; border-radius: 1em;
+    border: 1px solid #8884; font-size: 0.85em; opacity: 0.7; }
+  .merge-only ul.categories li.taken { opacity: 1; border-color: #46f8; }
+  .merge-only ul.categories .domain { font-size: 0.85em; opacity: 0.6; }
+  .merge-only ul.categories li.closed { border-color: #c0392b; }
+  .merge-only ul.categories li.closed .domain { color: #c0392b; opacity: 1; font-weight: 600; }
+  .merge-only details.unmatched { font-size: 0.88em; margin: 2px 0; }
+  .merge-only details.unmatched ul { max-height: 7em; overflow: auto; columns: 10em; margin: 4px 0; }
+  .merge-only .grid-bar { display: flex; align-items: center; gap: 14px; margin: 10px 0 6px; }
+  .merge-only .grid-note { opacity: 0.6; font-size: 0.85em; }
+  .merge-only .grid { position: relative; height: 340px; overflow-y: auto; border: 1px solid #8883; border-radius: 6px;
+    outline: none; }
+  .merge-only .grid-space { position: relative; }
+  .merge-only .grid-row { position: absolute; left: 0; right: 0; box-sizing: border-box; padding: 0 4px; }
+  .merge-only .group-header { height: 32px; display: flex; align-items: center; gap: 8px; font-size: 0.92em;
+    background: var(--ui-element-background-color, white); border-bottom: 1px solid #8882; }
+  .merge-only .group-header input { width: auto; margin: 0; }
+  .merge-only .group-header .toggle { border: none; background: none; color: inherit; cursor: pointer; width: 18px; padding: 0; }
+  .merge-only .group-header .group-name { font-weight: 600; }
+  .merge-only .group-header .group-count { opacity: 0.6; font-size: 0.9em; }
+  .merge-only .grid-row.cells { display: flex; gap: 4px; padding-top: 2px; }
+  .merge-only .cell { position: relative; width: 74px; height: 86px; box-sizing: border-box; border-radius: 0.3rem;
+    background: #ECECEC; display: flex; flex-direction: column; align-items: center; cursor: pointer; overflow: hidden;
+    border: 2px solid transparent; }
+  @media (prefers-color-scheme: dark) { .merge-only .cell { background: #585858; } }
+  .merge-only .cell:hover { border-color: #46f6; }
+  .merge-only .cell.open { border-color: #46f; }
+  .merge-only .cell.taken { box-shadow: inset 0 0 0 2px #46f; }
+  .merge-only .cell.part { box-shadow: inset 0 0 0 2px #46f8; }
+  .merge-only .cell input.cell-box { position: absolute; top: 3px; left: 3px; width: auto; margin: 0; z-index: 1; }
+  .merge-only .cell canvas.cell-thumb { width: 64px; height: 58px; margin-top: 6px; display: block; }
+  .merge-only .cell .cell-name { font-size: 10px; max-width: 70px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; opacity: 0.75; }
+  .merge-only .cell.created .cell-name::before { content: "+ "; }
+  .merge-only .cell.deleted { opacity: 0.6; }
+  .merge-only .compare { margin-top: 10px; padding: 10px 12px; border: 1px solid #46f6; border-radius: 8px; }
+  .merge-only .compare-head { display: flex; align-items: baseline; gap: 10px; }
+  .merge-only .compare-head small { opacity: 0.65; flex: 1; }
+  .hive-dialog .merge-only label.inline.take { white-space: nowrap; font-size: 0.92em; }
+  .hive-dialog .merge-only label.inline.take input { width: auto; }
+  .merge-only .compare-sides { display: flex; gap: 16px; justify-content: center; margin: 8px 0; }
+  .merge-only .compare-sides figure { margin: 0; text-align: center; }
+  .merge-only .compare-sides figcaption { font-size: 0.88em; opacity: 0.75; margin-top: 4px; }
+  .merge-only canvas.compare-thumb { width: 230px; height: 230px; display: block; border-radius: 6px; background: #8881; }
+  .merge-only .compare-sources { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .merge-only .source-chip { font: inherit; font-size: 0.85em; display: flex; align-items: center; gap: 5px;
+    border: 1px solid #8885; border-radius: 1em; padding: 2px 9px; background: none; color: inherit; cursor: pointer; }
+  .merge-only .source-chip.chosen { border-color: #46f; background: #46f1; }
+  .merge-only .source-chip small { opacity: 0.65; }
+  .merge-only .source-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: #8888; }
+  .merge-only ul.deps-list { margin: 4px 0 8px; padding-left: 1.2em; line-height: 1.45; font-size: 0.95em; }
+  .merge-only .dep-blocking { color: #b3261e; font-weight: 600; }
+  .merge-only button.small { padding: 2px 12px; font-size: 0.88em; }
+  .merge-only .everywhere-row { display: flex; gap: 8px; margin: 4px 0 8px; }
+  .merge-only button.chosen { background: #46f; color: white; }
+  .merge-only .conflict-groups { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+  .merge-only .conflict-group { display: flex; align-items: center; gap: 8px; font-size: 0.92em; }
+  .merge-only .conflict-group .what { flex: 1; }
+  .merge-only .conflict-group .what small { margin-left: 8px; opacity: 0.6; }
+  .merge-only .side-pick { font: inherit; font-size: 0.88em; border: 1px solid #8885; border-radius: 1em; padding: 1px 10px;
+    background: none; color: inherit; cursor: pointer; }
+  .merge-only .side-pick.chosen { border-color: #46f; }
+  .merge-only p.why { text-align: right; margin-top: 6px; }
+  .merge-only p.why.problem { color: #b3261e; opacity: 1; }
+  .merge-only .problem { color: #b3261e; }
+  .merge-only .left-line { font-weight: 600; }
   .hive-menu .branch-row.archived { cursor: default; }
   .hive-menu .branch-row.archived:hover { background: none; color: inherit; }
   .hive-menu .branch-row.archived b { font-weight: normal; }
@@ -879,23 +991,96 @@ function outlineBoundsOf(result) {
 // drawn and a choice for each, then the merge. Shared by the pill (merge
 // into the default branch, update a branch from it) and the home page.
 // onDone(result) once merged; onMerged(result): an "Open <into>" button.
-export function openMergeDialog(projectName, { from, into, onMerged, onDone, title } = {}) {
-  const { dialog, close } = modalDialog(title || `Merge “${from}” into “${into}”`);
+//
+// At its top, R2d (session 4): Everything (this dialog, as it was) or
+// Only… (merge/mergedialog.js: a part of the branch, chosen by a preset,
+// rules or in a grid). `take`: Take from branch… (into one's own branch).
+// `defaultBranch`: the project's (the words of the choices by side).
+export function openMergeDialog(
+  projectName,
+  { from, into, onMerged, onDone, title, take = false, defaultBranch = "main", mode = "everything" } = {}
+) {
+  const { dialog, close: closeDialog } = modalDialog(title || `Merge “${from}” into “${into}”`);
   dialog.classList.add("hive-merge");
-  const body = el("div", {}, [el("p", { class: "note" }, ["Looking at the changes…"])]);
-  dialog.append(body);
+  const body = el("div", { class: "merge-everything" }, [el("p", { class: "note" }, ["Looking at the changes…"])]);
+  const onlyBody = el("div", { class: "merge-only-body", hidden: "" });
+  let only = null;
+  const close = () => {
+    only?.destroy();
+    closeDialog();
+  };
+  // The choice: radio buttons, in the dialog's words.
+  const radio = (value, label, hint) =>
+    el("label", { class: "mode-choice" }, [
+      el("input", { type: "radio", name: "hive-merge-mode", value, checked: value === mode ? "" : null }),
+      el("span", {}, [el("b", {}, [label]), el("small", {}, [hint])]),
+    ]);
+  const modes = el("div", { class: "merge-mode", role: "radiogroup", "aria-label": "What to merge" }, [
+    radio("everything", "Everything", `all that ${from} changed`),
+    radio("only", "Only…", "a part: a preset, rules, or glyphs chosen in a grid"),
+  ]);
+  dialog.append(modes, body, onlyBody);
   const base = `/api/hive/projects/${encodeURIComponent(projectName)}`;
   const drawer = versionDrawer(projectName, new Map());
+  let everythingLoaded = false;
+
+  const setMode = async (value) => {
+    for (const input of modes.querySelectorAll("input")) input.checked = input.value === value;
+    dialog.classList.toggle("only", value === "only");
+    body.hidden = value !== "everything";
+    onlyBody.hidden = value !== "only";
+    if (value === "everything" && !everythingLoaded) {
+      everythingLoaded = true;
+      load();
+    }
+    if (value === "only" && !only) {
+      const [selective, versionGlyph] = await Promise.all([
+        import(new URL("../merge/mergedialog.js", import.meta.url)),
+        import(new URL("../plugin/versionglyph.js", import.meta.url)),
+      ]);
+      only = selective.mountOnly(onlyBody, {
+        projectName,
+        from,
+        into,
+        take,
+        defaultBranch,
+        base,
+        api,
+        el,
+        drawOutline,
+        conflictLayer,
+        listNames,
+        fileLabels: FILE_LABELS,
+        versionGlyph,
+        fontController: versionGlyph.pageFontController(),
+        presetsPath: projectName.includes("/") ? `${hiveApiProjectPath(projectName)}/merge-presets` : null,
+        onMerged,
+        onDone,
+        close,
+        // Cancel while the changes are read: back to Everything.
+        onCancel: () => {
+          only?.destroy();
+          only = null;
+          onlyBody.replaceChildren();
+          setMode("everything");
+        },
+      });
+      dialog.hiveOnly = only;
+    }
+  };
+  modes.addEventListener("change", (event) => setMode(event.target.value));
 
   const load = async () => {
     body.replaceChildren(el("p", { class: "note" }, ["Looking at the changes…"]));
     let preview;
     try {
-      preview = await api(`${base}/merge-preview?${new URLSearchParams({ from, into })}`);
+      // Without the catalog of the units: Only… asks for it.
+      preview = await api(`${base}/merge-preview?${new URLSearchParams({ from, into, units: "0" })}`);
     } catch (e) {
       body.replaceChildren(el("div", { class: "error" }, [e.message.replace(/^\d+ /, "")]));
       return;
     }
+    if (preview.upToDate) modes.hidden = true;
     render(preview);
   };
 
@@ -1063,7 +1248,7 @@ export function openMergeDialog(projectName, { from, into, onMerged, onDone, tit
     );
   };
 
-  load();
+  setMode(mode);
   return dialog;
 }
 
@@ -1609,7 +1794,9 @@ export class HiveViews {
           this.branchDialog = openMergeDialog(this.project.name, {
             from: current.name,
             into,
+            defaultBranch: into,
             onMerged: () => this.gotoBranch(into),
+            onDone: () => this.loadBranches(),
           });
         },
       }, [`Merge into ${into}…`]),

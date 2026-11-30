@@ -667,6 +667,7 @@ function branchesPanel(project, data) {
               onclick: () => openMergeDialog(project.id, {
                 from: b.name,
                 into: data.default,
+                defaultBranch: data.default,
                 onDone: () => route(),
               }),
             }, ["Merge…"])

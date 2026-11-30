@@ -227,13 +227,15 @@ list), which Hive serves with its own script added (Fontra is not modified):
   as it was named (`export?ref=snapshot/<name>`: a snapshot's tag only);
 - **merging**: off the default branch, the pill's menu has *Merge into
   main…* (managers and admins) and *Update from main…* (anyone who can
-  edit). The dialog says what the merge brings (glyphs changed on each
+  edit). The dialog starts with a
+  choice: *Everything* says what the merge brings (glyphs changed on each
   side, those changed on both but in different sources, merged
   automatically, the changes beyond the glyph with their domain, and why
   the person cannot merge when a domain is kept from them) and lists the
   conflicts, each glyph drawn as it is on both
-  sides, with a choice for each: keep one side or take the other. See
-  "Merging" below;
+  sides, with a choice for each: keep one side or take the other; *Only…*
+  takes a part of the branch (see "The dialog of a partial merge" below).
+  See "Merging" below;
 - **File › Share…**: the members of the project and where their role comes
   from (owner, organization, collaborator). Managers and admins can add
   people, change or remove collaborators; in development this writes
@@ -606,6 +608,51 @@ says, for a branch merged in part into the default branch,
 `merged` (and `mergedInto`, `mergedAt`, `mergedBy` are set when the last
 part is taken). Deleting a branch answers `left` too, and keeps an archive
 only when something is left.
+
+### The dialog of a partial merge
+
+*Only…* (`client/merge/mergedialog.js`) is made for a CJK branch of
+thousands of glyphs:
+
+- the first look asks `merge-preview` for the catalog (a CJK font's first
+  look can take seconds: the dialog says "Reading 63,675 glyphs…", stays
+  open, and *Cancel* goes back to *Everything*); a 429 (a person has two
+  places in the history work) is asked again quietly;
+- a **preset** (`merge-presets`, grouped: Hive, this project, the
+  organization; what it cannot apply here said in words) or **rules**,
+  edited (*Take* and *Except*: glyph set, Unicode block or range, pasted
+  list, name pattern, source status, source, author, period, an area
+  beyond the glyph whole or "of the chosen glyphs", everything), and
+  glyphs added or left out by hand in the grid; the project's glyph sets
+  are read in the browser as Fontra reads them, on Fontra's pages (the
+  project page cannot: it says so);
+- a **sentence** that says the selection ("312 of 1,480 changed glyphs ·
+  kerning of these glyphs · no font settings") and the numbers of each
+  area, with its domain, in red when it is closed to the person: a part
+  that leaves it alone can still be merged;
+- the selection is resolved in a **worker** (`client/merge/mergeworker.js`,
+  with `mergeselect.js`): the page never waits for it;
+- the **grid** of the changed glyphs, grouped by Unicode block or glyph
+  set, a three-state box per group (a rule) and per glyph (by hand); only
+  the rows in view exist, each glyph drawn when it comes into view
+  (`drawVersionGlyph`), each version loaded once per commit and kept per
+  (commit, glyph, layer); a click shows the branch's version and the
+  target's side by side, with the sources changed and their status;
+- **what goes with it**: what travels with the selection, the components
+  changed and not chosen (*Add them?*), the glyphs of the target using a
+  component chosen, and what blocks, from `merge` with `dryRun`, asked
+  once the selection has been still for 0.7 s;
+- the **conflicts** of the units chosen: *Branch everywhere*, *Main
+  everywhere* (`resolveAll`), by group (`resolveGroups`, the group's rule)
+  or one by one, drawn;
+- the **button** says what it does ("Merge 312 glyphs and kerning into
+  main"), greyed with the reason while something is left to choose or
+  blocks; after the merge, "partly merged · 150 changes left" and *Open
+  main*; a 409 (the heads, the preset changed) gives *Look again*, which
+  keeps the selection;
+- *Save as preset…*: in the project or the organization, as the person's
+  rights allow (hive-api), glyph sets by their name, a pasted list over
+  64 KB as a linked `.txt` file.
 
 ### Merge presets
 
