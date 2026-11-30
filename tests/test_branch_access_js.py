@@ -100,6 +100,86 @@ def test_a_kept_branch_says_whose_it_is(browser_and_url):
     page.close()
 
 
+BRANCH_GETS = "calls.filter(c => c.method === 'GET' && c.path.endsWith('/branches')).length"
+TAB_BACK = "document.dispatchEvent(new Event('visibilitychange'))"
+
+
+def test_a_page_opened_read_only_says_when_it_may_write_again(browser_and_url):
+    """R2d, correctifs 1: read-only is decided when the page opens. The page
+    asks again when the tab comes back (and every minute); when the person
+    may write again, the banner says so, with Reload, and nothing reloads
+    by itself."""
+    page = open_page(
+        browser_and_url,
+        data={**kept_branches(main_refusal=PROTECTED), **designer_access()},
+    )
+    page.wait_for_selector(".hive-branch-banner")
+    page.evaluate("window.stayed = true")
+    assert page.evaluate("hive.reopenWatch.every") == 60000
+    # Still protected: asked, nothing changes.
+    asked = page.evaluate(BRANCH_GETS)
+    page.evaluate(TAB_BACK)
+    page.wait_for_function(f"{BRANCH_GETS} === {asked + 1}")
+    page.wait_for_timeout(100)
+    assert page.inner_text(".hive-branch-banner .message") == PROTECTED
+    # Back again at once: not asked twice within a few seconds.
+    page.evaluate(TAB_BACK)
+    page.wait_for_timeout(100)
+    assert page.evaluate(BRANCH_GETS) == asked + 1
+    # An admin opens main to all designers again.
+    page.evaluate(
+        """() => {
+          const main = fake.branches.branches.find((b) => b.name === "main");
+          Object.assign(main, { canEdit: true, cannotEdit: null });
+          hive.reopenWatch.last = 0;
+        }"""
+    )
+    page.evaluate(TAB_BACK)
+    page.wait_for_selector(".hive-branch-banner.reopened")
+    assert page.inner_text(".hive-branch-banner .message") == "You can edit main again."
+    assert len(page.query_selector_all(".hive-branch-banner")) == 1
+    assert page.evaluate("hive.reopenWatch") is None  # asked no more
+    page.wait_for_timeout(300)
+    assert page.evaluate("window.stayed") is True  # no reload by itself
+    page.evaluate("hive.reloadPage = () => (window.reloaded = true)")
+    page.click(".hive-branch-banner .reload")
+    assert page.evaluate("window.reloaded") is True
+    assert page.errors == []
+    page.close()
+
+
+def test_a_kept_branch_opened_to_the_person_says_so_too(browser_and_url):
+    page = open_page(
+        browser_and_url,
+        project="Mutator@bold",
+        data={**kept_branches(current_can_edit=False), **designer_access()},
+    )
+    page.wait_for_selector(".hive-branch-banner")
+    # The banner closed with its ×: the news still comes.
+    page.click(".hive-branch-banner .close")
+    page.evaluate(
+        """() => {
+          const bold = fake.branches.branches.find((b) => b.name === "bold");
+          Object.assign(bold, { canEdit: true, cannotEdit: null });
+        }"""
+    )
+    page.evaluate("hive.reopenWatch.check()")
+    page.wait_for_selector(".hive-branch-banner.reopened")
+    assert page.inner_text(".hive-branch-banner .message") == "You can edit bold again."
+    page.click(".hive-branch-banner .close")
+    assert page.query_selector(".hive-branch-banner") is None
+    assert page.errors == []
+    page.close()
+
+
+def test_no_watch_where_one_may_write(browser_and_url):
+    page = open_page(browser_and_url, data={**kept_branches(), **designer_access()})
+    page.wait_for_selector(".hive-branch span:nth-child(2)")
+    page.wait_for_timeout(200)
+    assert page.evaluate("hive.reopenWatch ?? null") is None
+    page.close()
+
+
 def test_no_banner_where_one_may_write_or_cannot_edit_anyway(browser_and_url):
     # May write: nothing to say.
     page = open_page(browser_and_url, data={**kept_branches(), **designer_access()})

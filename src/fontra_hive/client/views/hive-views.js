@@ -23,7 +23,9 @@
 //     its name);
 //   - on a branch the person may not write (the default branch the project
 //     keeps to some people, a branch kept by its maker), a banner says why,
-//     with "New branch…";
+//     with "New branch…"; when they may write it again, the banner says
+//     "You can edit main again." with "Reload" (Fontra decides read-only
+//     when the page opens);
 //   - in Font info, a History section: the changes of the panel open, in
 //     words, each with its detail (fonthistory.js) and "Restore this panel";
 //   - an edit the server refuses (a domain the project keeps to some people)
@@ -44,6 +46,11 @@ const HEARTBEAT_MS = 5000;
 // hive-api's access cookie lasts 15 minutes: renew it well before.
 const REFRESH_MS = 10 * 60 * 1000;
 const WAIT_TIMEOUT_MS = 20000;
+// A page read-only because of who may write its branch asks again whether
+// it may write: when the tab comes back (not twice within REOPEN_GAP_MS),
+// and every REOPEN_EVERY_MS while it is shown.
+const REOPEN_EVERY_MS = 60 * 1000;
+const REOPEN_GAP_MS = 5 * 1000;
 const AMBER = "#c89222";
 const AVATAR_COLORS = ["#5b7fbf", "#3f9a8a", "#b07cc6", "#c0694e", "#6d8f3a", "#8a6fd1", "#c89222"];
 
@@ -541,6 +548,7 @@ const STYLE = `
     cursor: pointer; background: #46f; color: white; white-space: nowrap; }
   .hive-branch-banner .close { background: none; color: inherit; opacity: 0.6; padding: 0 6px; font-size: 1.15em; }
   .hive-branch-banner .close:hover { opacity: 1; }
+  .hive-branch-banner.reopened { background: #e3f3e6; color: #123d1c; border-color: rgba(60, 150, 80, 0.55); }
   .hive-dialog .writers-choice label, .hive-dialog .writers-people label { display: flex; flex-direction: row;
     align-items: center; justify-content: flex-start; gap: 8px; margin: 6px 0; text-align: left; }
   .hive-dialog .writers-choice label input, .hive-dialog .writers-people label input { display: inline-block;
@@ -721,6 +729,18 @@ export function branchBanner(branch, access, onNewBranch) {
     branch.writers ? branchLock(branch) : null,
     el("span", { class: "message" }, [branch.cannotEdit]),
     el("button", { class: "new-branch", onclick: () => onNewBranch() }, ["New branch…"]),
+    el("button", { class: "close", title: "Close", "aria-label": "Close", onclick: () => banner.remove() }, ["×"]),
+  ]);
+  return banner;
+}
+
+// The banner of a page opened read-only whose branch the person may write
+// again: Reload, never a reload by itself (an edit in progress in another
+// view must not be lost).
+export function reopenedBanner(branchName, onReload) {
+  const banner = el("div", { class: "hive-branch-banner reopened", role: "status" }, [
+    el("span", { class: "message" }, [`You can edit ${branchName} again.`]),
+    el("button", { class: "reload", onclick: () => onReload() }, ["Reload"]),
     el("button", { class: "close", title: "Close", "aria-label": "Close", onclick: () => banner.remove() }, ["×"]),
   ]);
   return banner;
@@ -1399,6 +1419,55 @@ export class HiveViews {
     this.bannerShown = true;
     this.banner = banner;
     document.body.append(banner);
+    this.watchReopen(current.name);
+  }
+
+  // The page stays read-only until it is reloaded: Fontra decides when it
+  // opens. Ask /branches again when the tab comes back and every minute
+  // while it is shown; when the person may write again, say so, with Reload.
+  // The other way needs nothing: the server refuses the next edit, and
+  // installEditGuard undoes it and says why.
+  watchReopen(branchName) {
+    if (this.reopenWatch) return;
+    const watch = { branch: branchName, every: REOPEN_EVERY_MS, last: 0, checks: 0 };
+    const check = async () => {
+      if (document.visibilityState === "hidden" || Date.now() - watch.last < REOPEN_GAP_MS) return;
+      watch.last = Date.now();
+      watch.checks++;
+      let data;
+      try {
+        data = await api(this.branchesPath());
+      } catch (error) {
+        return; // offline, or the server restarting: next time
+      }
+      const branch = data?.branches?.find((b) => b.name === branchName);
+      if (branch?.canEdit === true && this.reopenWatch === watch) {
+        this.stopReopenWatch();
+        this.branches = data;
+        this.banner?.remove();
+        this.banner = reopenedBanner(branchName, () => this.reloadPage());
+        document.body.append(this.banner);
+      }
+    };
+    watch.check = check;
+    watch.onVisible = () => {
+      if (document.visibilityState === "visible") check();
+    };
+    watch.timer = setInterval(check, watch.every);
+    document.addEventListener("visibilitychange", watch.onVisible);
+    this.reopenWatch = watch;
+  }
+
+  stopReopenWatch() {
+    const watch = this.reopenWatch;
+    if (!watch) return;
+    clearInterval(watch.timer);
+    document.removeEventListener("visibilitychange", watch.onVisible);
+    this.reopenWatch = null;
+  }
+
+  reloadPage() {
+    location.reload();
   }
 
   async gotoBranch(branch) {
