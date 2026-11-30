@@ -68,14 +68,16 @@ def test_a_protected_main_says_so_with_new_branch(browser_and_url):
     page.wait_for_selector(".hive-dialog select")
     assert page.eval_on_selector(".hive-dialog select", "s => s.value") == "main"
     page.fill(".hive-dialog input", "fabio/try")
+    # The page would go to the new branch: kept here, so that reading what
+    # was sent does not race the navigation.
+    page.evaluate("hive.gotoBranch = (branch) => (window.wentTo = branch)")
     page.click(".hive-dialog button.blue")
-    page.wait_for_function(
-        "calls.some(c => c.method === 'POST' && c.path.endsWith('/branches'))"
-    )
+    page.wait_for_function("window.wentTo")
     post = page.evaluate(
         "calls.find(c => c.method === 'POST' && c.path.endsWith('/branches'))"
     )
     assert post["query"] == {"name": "fabio/try", "from": "main"}
+    assert page.evaluate("window.wentTo") == "fabio/try"
     assert page.errors == []
     page.close()
 
