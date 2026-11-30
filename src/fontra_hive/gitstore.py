@@ -369,21 +369,71 @@ class GitRepoStore:
         _attempts: int = 5,
     ) -> None:
         """Record (or forget, with None) what is known about a branch."""
+        self.update_meta(
+            {name: info},
+            message=f"{'Forget' if info is None else 'Describe'} branch {name}",
+            author=author,
+            _attempts=_attempts,
+        )
+
+    def meta_file(self, path: str) -> bytes | None:
+        """A file kept on ``refs/hive/meta`` beside ``branches.json`` (the
+        partial merges: ``partial-merges/<sha>.json``), None when absent."""
+        sha = self.repo.refs.read_ref(HIVE_META_REF)
+        if not sha:
+            return None
+        try:
+            return self.read_file(_s(sha), path)
+        except KeyError:
+            return None
+
+    def meta_head(self) -> str | None:
+        sha = self.repo.refs.read_ref(HIVE_META_REF)
+        return _s(sha) if sha else None
+
+    def update_meta(
+        self,
+        branches: Mapping[str, dict | None] | None = None,
+        files: Mapping[str, bytes | None] | None = None,
+        *,
+        message: str,
+        author: Signature = SERVER_SIGNATURE,
+        _attempts: int = 5,
+    ) -> None:
+        """One commit on ``refs/hive/meta``: the information of some
+        branches (None: forget it) and some files beside it (None:
+        removed), everything else kept. Retried when someone else wrote
+        meanwhile (compare-and-swap on the reference)."""
+        branches = dict(branches or {})
+        files = dict(files or {})
         for _ in range(_attempts):
             old = self.repo.refs.read_ref(HIVE_META_REF)
-            everything = self.branch_info()
-            if info is None:
-                if name not in everything:
+            entries = self.list_tree(_s(old)) if old else {}
+            if branches:
+                everything = self.branch_info()
+                changed = False
+                for name, info in branches.items():
+                    if info is None:
+                        changed = everything.pop(name, None) is not None or changed
+                    else:
+                        everything[name] = info
+                        changed = True
+                if not changed and not files:
                     return
-                everything.pop(name)
-            else:
-                everything[name] = info
-            blob = Blob.from_string(
-                _b(json.dumps(everything, indent=1, sort_keys=True) + "\n")
-            )
+                data = _b(json.dumps(everything, indent=1, sort_keys=True) + "\n")
+                files[BRANCH_INFO_FILE] = data
             store = self.repo.object_store
-            store.add_object(blob)
-            tree_id = commit_tree(store, [(_b(BRANCH_INFO_FILE), blob.id, FILE_MODE)])
+            for path, data in files.items():
+                path = _normalize_path(path)
+                if data is None:
+                    entries.pop(path, None)
+                else:
+                    blob = Blob.from_string(data)
+                    store.add_object(blob)
+                    entries[path] = _s(blob.id)
+            tree_id = commit_tree(
+                store, [(_b(p), _b(sha), FILE_MODE) for p, sha in sorted(entries.items())]
+            )
             now = int(time.time())
             c = Commit()
             c.tree = tree_id
@@ -392,12 +442,11 @@ class GitRepoStore:
             c.author_time = c.commit_time = now
             c.author_timezone = c.commit_timezone = 0
             c.encoding = b"UTF-8"
-            c.message = _b(
-                f"{'Forget' if info is None else 'Describe'} branch {name}\n"
-            )
+            c.message = _b(one_line(message) + "\n")
             store.add_object(c)
             if swap_ref(self.repo.refs, HIVE_META_REF, old, c.id):
                 return
+            files.pop(BRANCH_INFO_FILE, None)
         raise RefMovedError("refs/hive/meta", None, None)
 
     def tags(self) -> list[str]:

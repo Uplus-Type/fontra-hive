@@ -443,9 +443,12 @@ GET    /api/hive/projects/<name>/branches
 POST   /api/hive/projects/<name>/branches?name=bold&from=<branch|snapshot/<name>|sha>
 DELETE /api/hive/projects/<name>/branches?branch=bold
 POST   /api/hive/projects/<name>/branches/restore?tag=archive/bold[&name=bold-again]
-GET    /api/hive/projects/<name>/merge-preview?from=bold[&into=main]
+GET    /api/hive/projects/<name>/merge-preview?from=bold[&into=main][&units=0]
 POST   /api/hive/projects/<name>/merge?from=bold[&into=main][&fromHead=…&intoHead=…]
-       {"resolutions": {"glyphs/A^1.json": "theirs", "font-data.json": "ours"}}
+       {"resolutions": {"glyphs/A^1.json": "theirs", "font-data.json": "ours"},
+        "resolveAll": "ours", "resolveGroups": [{"rule": {…}, "side": "theirs"}],
+        "selection": {"version": 1, "include": […], "exclude": […], "add": […], "remove": […]},
+        "dryRun": false}
 POST /api/hive/projects/<name>/restore?branch=main&glyph=A&ref=<sha|tag>
 POST /api/hive/projects/<name>/restore-font?branch=main&ref=<sha|tag>[&parts=features,kerning]
 GET  /api/hive/projects/<name>/snapshots?branch=main
@@ -521,6 +524,77 @@ main had them before: merging brings them back."); the manager who merges
 decides.
 Pending edits of both branches are committed
 first; an open target picks the merge up as an external change.
+Conflicts can also be settled together: `resolveAll` (one side for every
+conflict), `resolveGroups` (one side for the glyphs a rule of the selection
+names, the first group that names a glyph wins); a path in `resolutions`
+wins over both.
+
+### Merging a part of a branch
+
+*Merge only…* (into the default branch, `merge`) and *Take from branch…*
+(into another, `edit` and the right to write it) take a part of what a
+branch changed. The units are those `merge.py` merges by
+(`fontra_hive/mergeunits.py`): a glyph's own keys, each of its sources (with
+its layer and the layers named after it), a row of `glyph-info.csv`, a
+kerning pair or group, a key of `font-data.json` (its custom data key by
+key), `features.txt` and other files whole. A **selection**
+(`fontra_hive/mergeselect.py`, versioned JSON a preset can carry) is rules
+(a project glyph set, whose names the browser sends: the server never
+fetches a glyph set's address; a Unicode block or ranges; a list pasted or
+from a `.txt` file, one entry per line: `# comment`, `U+4E00`,
+`U+4E00..U+62FF`, a glyph name, or characters, each giving its glyph by the
+cmap, 1 MB and 100,000 lines at most, what matched nothing counted and
+named; a name pattern with `*` and `?`; a source status, which takes the
+sources with that status, not the whole glyph; a source by name or by axis
+value; an author; a period; an area of `fontdiff`, the kerning and the glyph
+info also "of the selected glyphs"; everything), then exclusions, then
+glyphs or units added and removed by hand. The browser resolves the same
+rules with `client/merge/mergeselect.js` on the catalog `merge-preview`
+sends (`catalog`: each unit the branch would bring, with the glyph's code
+points, sources and their status, components, authors and date of its
+last change on the branch, how many glyphs of the target use it; computed
+in the history's executor, kept per pair of heads, compressed;
+`units=0` leaves it out); a test checks that both agree. `POST /merge`
+receives the selection, not a list of units, and resolves it itself on
+`fromHead` and `intoHead`.
+
+What travels together is added (a glyph made, deleted or renamed: its
+file, its row of `glyph-info.csv`, so its `glyphMap` entry, and its other
+name; the background images a glyph uses) or signalled (`signalled`: glyphs
+using components the branch changed that are not taken, glyphs of the
+target using a component taken and how many, `features.txt` naming glyphs
+the target will not have). What would not hold together refuses the merge
+(409, `{"blocking": …}`): glyph sources for a font source or an axis the
+target would not have, the kerning with values for a source it would not
+have (the restoration's guards). Only the units taken can be in conflict.
+`dryRun` answers all of it and writes nothing; an empty selection is
+refused (409), a selection that cannot be read too (422), a domain the
+person may not write (403).
+
+A partial merge is a commit with **one parent** (two would tell git the
+whole branch is in), titled `Merge 312 glyphs from bold into main
+(partial)`, with the changes beyond the glyph and the selection in words in
+its body, and the trailers `Hive-Partial-Merge`, `Hive-Merge-Head`,
+`Hive-Merge-Base`, `Hive-Selection` (the preset's name, or `custom`),
+`Hive-Font` and `Hive-Glyphs` (up to 200 glyphs; beyond, none, and the
+glyph's history compares trees). Every unit taken, file by file, the
+selection and the fingerprint of each list go to `refs/hive/meta`, in
+`partial-merges/<sha>.json`; the branch's information lists its partial
+merges (`partialMerges`).
+
+At the next merge between the same two branches, either way, a unit taken
+has the version taken for its base (`merge.UnitMerge`, `partialmerge.py`):
+unchanged on the branch since, the target keeps its own (even retouched);
+changed again, a three-way merge against the version taken. So nothing left
+out is lost, nothing taken comes back, and no conflict is false. *Update
+from main* after a partial merge passes without conflict on the units
+taken, and the merge base moves on: from then on, the partial merges no
+longer count. A whole merge later is the usual two-parent merge. `branches`
+says, for a branch merged in part into the default branch,
+`partlyMerged` and `left` (units, not commits); with nothing left it is
+`merged` (and `mergedInto`, `mergedAt`, `mergedBy` are set when the last
+part is taken). Deleting a branch answers `left` too, and keeps an archive
+only when something is left.
 
 The panel polls `head` every 1.5 s (a few bytes) and reloads the list only
 when the branch moved. Per-glyph history is answered from the `Hive-Glyphs:`

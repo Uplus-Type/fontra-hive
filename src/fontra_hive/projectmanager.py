@@ -48,6 +48,8 @@ from fontra.core.protocols import ProjectManager
 from . import fontdiff
 from . import fontrestore
 from . import merge as merging
+from . import mergeselect
+from . import partialmerge
 from . import runner
 from .access import (
     ROLES,
@@ -1522,6 +1524,28 @@ class DevHiveProjectManager(CommentRoutesMixin):
             ]
         finally:
             store.close()
+        # A branch merged in part into the default branch: what it has left
+        # (units, not commits), in the history's executor.
+        partly = [
+            b["name"]
+            for b in branches
+            if not b["isDefault"] and _partlyMergedInto(info.get(b["name"]), default)
+        ]
+        left = {}
+        if partly:
+            left = await self.historyWork.run(
+                _person(access),
+                ("units-left", str(repoPath), default, tuple(partly)),
+                self._unitsLeftOf,
+                repoPath,
+                partly,
+                default,
+            )
+        for b in branches:
+            b["partlyMerged"] = b["name"] in left
+            b["left"] = left.get(b["name"])
+            if b["name"] in left and left[b["name"]] == 0:
+                b["merged"] = True
         branches.sort(key=lambda b: (not b["isDefault"], -b["time"], b["name"]))
         can = (lambda cap: access.can(cap)) if access is not None else (lambda _: True)
         return web.json_response(
@@ -1539,6 +1563,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 },
             }
         )
+
+    def _unitsLeftOf(self, repoPath, branches: list[str], default: str) -> dict[str, int]:
+        store = GitRepoStore.open(repoPath)
+        try:
+            return {b: self._unitsLeft(store, b, default) for b in branches}
+        finally:
+            store.close()
 
     async def createBranchHandler(self, request: web.Request) -> web.Response:
         """A new branch ``name``, starting at ``from`` (a branch, a snapshot
@@ -1627,6 +1658,14 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 defaultHead is not None
                 and self._aheadBehind(store, head, defaultHead)[0] == 0
             )
+            # Merged in part: what is left, in units (nothing left: merged).
+            left = None
+            if not merged and defaultHead is not None and _partlyMergedInto(meta, default):
+                left = await self.historyWork.run(
+                    _person(access), None, self._unitsLeftOf, repoPath, [branch], default
+                )
+                left = left[branch]
+                merged = left == 0
             archived = None
             if not merged:
                 archived = store.archive_branch(
@@ -1639,10 +1678,24 @@ class DevHiveProjectManager(CommentRoutesMixin):
         finally:
             store.close()
         return web.json_response(
-            {"deleted": branch, "head": head, "merged": merged, "archived": archived}
+            {
+                "deleted": branch,
+                "head": head,
+                "merged": merged,
+                "archived": archived,
+                "left": left,
+            }
         )
 
     # --- merging ------------------------------------------------------------------
+
+    def _cache(self, name: str, maxBytes: int, maxEntries: int) -> "SizedCache":
+        """A cache made on first use (also for a manager built without
+        __init__; setdefault is atomic: two threads get the same one)."""
+        cache = self.__dict__.get(name)
+        if cache is None:
+            cache = self.__dict__.setdefault(name, SizedCache(maxBytes, maxEntries))
+        return cache
 
     def _mergeState(
         self,
@@ -1650,9 +1703,17 @@ class DevHiveProjectManager(CommentRoutesMixin):
         source: str,
         target: str,
         resolutions: dict | None = None,
+        *,
+        units=None,
+        prefer=None,
+        prepared=None,
     ):
         """What merging ``source`` into ``target`` would do: the JSON the
-        preview answers, and the merge itself (None: nothing to merge)."""
+        preview answers, and the merge itself (None: nothing to merge).
+        ``units``: only these units of the branch (a partial merge; None:
+        everything). A unit an earlier partial merge took has the version
+        taken for its base (partialmerge, merge.UnitMerge). The merge
+        carries ``unitMerge`` and ``partialMerges`` (those that count)."""
         if source == target:
             raise web.HTTPBadRequest(text="A branch cannot be merged into itself.")
         branches = store.branches()
@@ -1674,18 +1735,26 @@ class DevHiveProjectManager(CommentRoutesMixin):
             "behind": behind,
             "upToDate": ahead == 0,
             "fastForward": ahead > 0 and behind == 0,
+            "partialMerges": [],
         }
         if ahead == 0:
             state.update(changes={"from": [], "into": [], "files": []}, merged=[])
             state["conflicts"] = []
             return state, None
-        result = merging.merge_trees(
-            store.list_tree(base) if base else {},
-            store.list_tree(ours),
-            store.list_tree(theirs),
-            store.read_blob,
-            resolutions,
-        )
+        if prepared is not None:  # (UnitMerge, partial merges), made already
+            um, kept = prepared
+        else:
+            um, kept = partialmerge.unit_merge(store, source, target, theirs, ours, base)
+        # A partial merge that counts makes the next merge one of units.
+        if kept:
+            state["fastForward"] = False
+        state["partialMerges"] = [
+            {k: r.get(k) for k in ("commit", "from", "into", "head", "at", "by")}
+            for r in kept
+        ]
+        result = um.merge(units=units, resolutions=resolutions, prefer=prefer)
+        result.unitMerge = um
+        result.partialMerges = kept
 
         def glyphs(paths):
             return [
@@ -1706,16 +1775,77 @@ class DevHiveProjectManager(CommentRoutesMixin):
         state["conflicts"] = [c.to_json() for c in result.conflicts]
         return state, result
 
+    def _catalogJSON(self, store: GitRepoStore, state: dict, result) -> bytes:
+        """The catalog of what the branch would bring, unit by unit
+        (partialmerge.build_catalog), as JSON: kept per pair of heads and
+        partial merges that count."""
+        return self._catalog(store, state, result)[0]
+
+    def _catalog(self, store: GitRepoStore, state: dict, result) -> tuple[bytes, int]:
+        """``(catalog as JSON, how many units)``."""
+        cache = self._cache("_catalogCache", CATALOG_BYTES, CATALOG_ENTRIES)
+        key = (
+            str(store.path),
+            state["fromHead"],
+            state["intoHead"],
+            partialmerge.records_key(result.partialMerges),
+        )
+        found = cache.get(key)
+        if found is None:
+            catalog = partialmerge.build_catalog(
+                store, result.unitMerge, state["fromHead"], state["intoHead"]
+            )
+            data = json.dumps(catalog, ensure_ascii=False, separators=(",", ":")).encode(
+                "utf-8"
+            )
+            found = (data, len(catalog["units"]))
+            cache[key] = found
+        return found
+
+    def _unitsLeft(self, store: GitRepoStore, source: str, target: str) -> int:
+        """How many units ``source`` would still bring to ``target`` (what a
+        partly merged branch has left), kept per pair of heads."""
+        theirs, ours = store.head(source), store.head(target)
+        if theirs is None or ours is None:
+            return 0
+        base = store.merge_base(ours, theirs)
+        kept = partialmerge.applicable(
+            store,
+            partialmerge.records(store, source, target),
+            {source: theirs, target: ours},
+            base,
+        )
+        key = (str(store.path), theirs, ours, partialmerge.records_key(kept))
+        cache = self._cache("_unitsLeftCache", 1024 * 1024, 4096)
+        left = cache.get(key)
+        if left is None:
+            catalog = self._cache("_catalogCache", CATALOG_BYTES, CATALOG_ENTRIES).get(key)
+            if catalog is not None:
+                left = catalog[1]
+            elif self._aheadBehind(store, theirs, ours)[0] == 0:
+                left = 0
+            else:
+                um, _ = partialmerge.unit_merge(store, source, target, theirs, ours, base)
+                left = len(um.changed())
+            cache[key] = left
+        return left
+
     async def mergePreviewHandler(self, request: web.Request) -> web.Response:
         """What merging ``from`` into ``into`` (the default branch if not
         given) would do: the glyphs changed on each side, those merged
         automatically (changed on both sides, in different sources), the
-        conflicts; and whether the requester may do it."""
+        conflicts; and whether the requester may do it.
+
+        ``catalog``: each unit the branch would bring, with what the
+        browser needs to apply a selection's rules (mergeselect.js), unless
+        ``units=0``; ``left``: how many; ``partialMerges``: the partial
+        merges between the two branches that count. Compressed."""
         name = request.match_info["name"]
         repoPath, access = await self._project(request, name, "read")
         default = await self._defaultBranch(request, name)
         source = request.query.get("from") or ""
         target = request.query.get("into") or default
+        withCatalog = request.query.get("units") != "0"
 
         def work():
             store = GitRepoStore.open(repoPath)
@@ -1723,13 +1853,19 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 state, result = self._mergeState(store, source, target)
                 changes, domains = self._mergeDomains(store, state, result, default)
                 broughtBack = self._broughtBack(store, state, result, default, domains)
+                catalog = None
+                if result is not None and withCatalog:
+                    catalog = self._catalog(store, state, result)
             finally:
                 store.close()
-            return state, changes, domains, broughtBack
+            return state, changes, domains, broughtBack, catalog
 
-        state, changes, domains, broughtBack = await self.historyWork.run(
-            _person(access), ("merge-preview", str(repoPath), source, target, default), work
+        state, changes, domains, broughtBack, catalog = await self.historyWork.run(
+            _person(access),
+            ("merge-preview", str(repoPath), source, target, default, withCatalog),
+            work,
         )
+        state = dict(state)
         capability = "merge" if target == default else "edit"
         state["default"] = default
         # What the merge changes beyond the glyph, each change with its
@@ -1765,7 +1901,18 @@ class DevHiveProjectManager(CommentRoutesMixin):
             state["cannotMerge"] = kept
         elif closed:
             state["cannotMerge"] = refusal(closed[0])
-        return web.json_response(state)
+        state["partlyMerged"] = bool(state.get("partialMerges"))
+        if catalog is None:
+            if withCatalog:
+                state["left"] = 0
+            body = json.dumps(state).encode("utf-8")
+        else:
+            # The catalog is JSON already (kept so): put in as it is.
+            data, state["left"] = catalog
+            body = json.dumps(state).encode("utf-8")[:-1] + b',"catalog":' + data + b"}"
+        response = web.Response(body=body, content_type="application/json")
+        response.enable_compression()
+        return response
 
     def _mergeDomains(self, store: GitRepoStore, state: dict, result, default: str):
         """What a merge changes beyond the glyph in the branch merged into,
@@ -1784,29 +1931,165 @@ class DevHiveProjectManager(CommentRoutesMixin):
         origins = fontdiff.default_branch_origins(store, state["intoHead"], defaultHead)
         return fontdiff.domains_written(before, after, reference, origins)
 
-    def _mergeWork(self, repoPath, source, target, default, resolutions, access):
+    def _mergeWork(self, repoPath, source, target, default, resolutions, access, choices=None):
         """For :meth:`mergeHandler`, in the history's executor (its own
         store: the font handlers' stay on the event loop). Beyond the glyph,
         on any branch, only the domains the person may write (managers and
         admins have them all): checked on the three files beyond the glyph,
-        before the trees are merged, so that a refusal costs little."""
+        before the trees are merged, so that a refusal costs little.
+
+        ``choices``: ``{"selection", "resolveAll", "resolveGroups"}``. With
+        a selection, a partial merge (:meth:`_partialMergeWork`)."""
+        choices = choices or {}
         store = GitRepoStore.open(repoPath)
         try:
+            if choices.get("selection") is not None:
+                return self._partialMergeWork(
+                    store, source, target, default, resolutions, access, choices
+                )
+            prefer = None
+            if choices.get("resolveAll") or choices.get("resolveGroups"):
+                prefer = self._groupedResolutions(store, source, target, choices)
             if access is not None:
                 _, domains = self._mergeDomainsEarly(
-                    store, source, target, default, resolutions
+                    store, source, target, default, resolutions, prefer
                 )
                 closed = [d for d in domains if not access.can(d)]
                 if closed:
                     raise web.HTTPForbidden(text=refusal(closed[0]))
-            return self._mergeState(store, source, target, resolutions)
+            state, result = self._mergeState(
+                store, source, target, resolutions, prefer=prefer
+            )
+            return {"state": state, "result": result}
         finally:
             store.close()
 
-    def _mergeDomainsEarly(self, store, source, target, default, resolutions):
+    def _groupedResolutions(self, store, source, target, choices, catalog=None):
+        """``prefer(path, kind, glyph)`` for :func:`merge.merge_trees`: the
+        side of the first group (``resolveGroups``: ``[{"rule", "side"}]``,
+        a rule of mergeselect) the glyph is in, else ``resolveAll``."""
+        everything = choices.get("resolveAll")
+        groups = []
+        for group in choices.get("resolveGroups") or []:
+            if catalog is None:
+                theirs, ours = store.head(source), store.head(target)
+                if theirs is None or ours is None:
+                    break
+                state = {"fromHead": theirs, "intoHead": ours}
+                um, kept = partialmerge.unit_merge(
+                    store, source, target, theirs, ours, store.merge_base(ours, theirs)
+                )
+                result = SimpleNamespace(unitMerge=um, partialMerges=kept)
+                catalog = json.loads(self._catalogJSON(store, state, result))
+            try:
+                names = mergeselect.resolve({"include": [group["rule"]]}, catalog)["glyphs"]
+            except mergeselect.SelectionError as error:
+                raise web.HTTPUnprocessableEntity(text=str(error))
+            groups.append((set(names), group["side"]))
+
+        def prefer(path, kind, glyph):
+            for names, side in groups:
+                if glyph is not None and glyph in names:
+                    return side
+            return everything
+
+        return prefer
+
+    def _partialMergeWork(self, store, source, target, default, resolutions, access, choices):
+        """Merging a part of ``source`` (``choices["selection"]``, resolved
+        here on the branches' heads): the units taken (with what travels
+        with them), the merge of these only, the domains it writes, what
+        would not hold together, the commit's message. Nothing written."""
+        theirs, ours = store.head(source), store.head(target)
+        if source == target:
+            raise web.HTTPBadRequest(text="A branch cannot be merged into itself.")
+        for branch, head in ((source, theirs), (target, ours)):
+            if head is None or branch not in store.branches():
+                raise web.HTTPNotFound(text=f"No branch {branch!r}.")
+        if self._aheadBehind(store, theirs, ours)[0] == 0:
+            raise web.HTTPConflict(
+                text=f"Nothing to merge: {target} has everything {source} has."
+            )
+        base = store.merge_base(ours, theirs)
+        um, kept = partialmerge.unit_merge(store, source, target, theirs, ours, base)
+        probe = SimpleNamespace(unitMerge=um, partialMerges=kept)
+        catalog = json.loads(
+            self._catalogJSON(store, {"fromHead": theirs, "intoHead": ours}, probe)
+        )
+        selection = choices["selection"]
+        try:
+            chosen = mergeselect.resolve(selection, catalog)
+            needed = mergeselect.dependencies(chosen["units"], catalog)
+            words = mergeselect.describe(selection)
+        except mergeselect.SelectionError as error:
+            raise web.HTTPUnprocessableEntity(text=str(error))
+        units = [tuple(u) for u in chosen["units"]] + [tuple(u) for u in needed["added"]]
+        prefer = None
+        if choices.get("resolveAll") or choices.get("resolveGroups"):
+            prefer = self._groupedResolutions(store, source, target, choices, catalog)
+        state, result = self._mergeState(
+            store,
+            source,
+            target,
+            resolutions,
+            units=set(units),
+            prefer=prefer,
+            prepared=(um, kept),
+        )
+        plan = {
+            "state": state,
+            "result": result,
+            "selection": selection,
+            "units": units,
+            "chosen": chosen,
+            "dependencies": needed,
+            "selectionWords": words,
+            "counts": mergeselect.counts(units, catalog),
+            "left": len(catalog["units"]),
+            "closed": [],
+            "blocking": None,
+        }
+        if result is None or result.conflicts or not units:
+            return plan
+        changes, domains = self._mergeDomains(store, state, result, default)
+        plan["beyondTheGlyph"] = changes
+        if access is not None:
+            plan["closed"] = [d for d in domains if not access.can(d)]
+        plan["blocking"] = partialmerge.blocking(um, result.changes, target, ours, theirs)
+        before = {p: um.read_path(um.ours, p) for p in fontdiff.FONT_FILES}
+        after = {
+            p: result.changes[p] if p in result.changes else before[p]
+            for p in fontdiff.FONT_FILES
+        }
+        changedGlyphs = [
+            one_line(fileNameToString(p[len("glyphs/") : -len(".json")]))
+            for p in sorted(result.changes)
+            if p.startswith("glyphs/") and p.endswith(".json")
+        ]
+        plan["changedGlyphs"] = changedGlyphs
+        plan["message"], _ = partialmerge.commit_message(
+            source=source,
+            target=target,
+            theirs=theirs,
+            base=base,
+            selection=selection,
+            units=units,
+            before=before,
+            after=after,
+            changedGlyphs=changedGlyphs,
+            resolved=result.resolved,
+        )
+        paths: dict[str, list] = {}
+        for unit in units:
+            paths.setdefault(partialmerge.unit_path(unit), []).append(unit)
+        plan["paths"] = paths
+        return plan
+
+    def _mergeDomainsEarly(self, store, source, target, default, resolutions, prefer=None):
         """:meth:`_mergeDomains` without merging the whole trees: each path
         merges on its own (merge.merge_trees), so the files beyond the glyph
-        merged alone give the same result for them."""
+        merged alone give the same result for them (with the base of the
+        units earlier partial merges took)."""
         if source == target:
             return [], []
         theirs, ours = store.head(source), store.head(target)
@@ -1822,9 +2105,20 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     found[path] = blob
             return found
 
-        result = merging.merge_trees(
-            files(base) if base else {}, files(ours), files(theirs), store.read_blob, resolutions
+        kept = partialmerge.applicable(
+            store,
+            partialmerge.records(store, source, target),
+            {source: theirs, target: ours},
+            base,
         )
+        values = {
+            path: v
+            for path, v in partialmerge.base_values(store, kept).items()
+            if path in fontdiff.BEYOND_THE_GLYPH_FILES
+        }
+        result = merging.UnitMerge(
+            files(base) if base else {}, files(ours), files(theirs), store.read_blob, values
+        ).merge(resolutions=resolutions, prefer=prefer)
         return self._mergeDomains(store, {"intoHead": ours}, result, default)
 
     @staticmethod
@@ -1855,14 +2149,27 @@ class DevHiveProjectManager(CommentRoutesMixin):
     async def mergeHandler(self, request: web.Request) -> web.Response:
         """Merge ``from`` into ``into``: managers and admins into the default
         branch, anyone who can edit into another one (bringing a branch up to
-        date). JSON body: ``{"resolutions": {path: "ours" | "theirs"}}`` for
-        the conflicts of the preview. ``fromHead`` / ``intoHead``: the heads
-        the preview was made with; the merge is refused if either moved.
+        date, *Take from branch…*). JSON body:
 
-        Into the default branch, always a merge commit (one line in its
-        history: "Merge X into main"); into another branch, a fast-forward
-        when that branch has nothing of its own. Pending edits of both are
-        committed first; an open ``into`` reloads what changed."""
+        - ``resolutions``: ``{path: "ours" | "theirs"}`` for the conflicts
+          of the preview; ``resolveAll``: one side for every conflict;
+          ``resolveGroups``: ``[{"rule": a rule of mergeselect, "side"}]``,
+          one side for the glyphs of a group (the first group wins; a path
+          in ``resolutions`` wins over both);
+        - ``selection``: only a part of the branch (mergeselect): a commit
+          with one parent, what was taken kept on ``refs/hive/meta``
+          (partialmerge); absent, the whole branch, as always;
+        - ``dryRun``: with a selection, say what the merge would take and
+          whether it could be done, write nothing.
+
+        ``fromHead`` / ``intoHead``: the heads the preview was made with;
+        the merge is refused if either moved.
+
+        Into the default branch, a merge of the whole branch is always a
+        merge commit (one line in its history: "Merge X into main"); into
+        another branch, a fast-forward when that branch has nothing of its
+        own. Pending edits of both are committed first; an open ``into``
+        reloads what changed."""
         name = request.match_info["name"]
         repoPath, access = await self._project(request, name, "read")
         if self.readOnly:
@@ -1881,19 +2188,23 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 )
             )
         if target != default:
-            # Into another branch (Update from main…): who may write it. Into
-            # the default branch, "merge" decides alone.
+            # Into another branch (Update from main…, Take from branch…):
+            # who may write it. Into the default branch, "merge" decides alone.
             await self._refuseBranchWrite(request, name, repoPath, target, access)
         try:
             body = await request.json()
         except Exception:
             body = {}
-        resolutions = body.get("resolutions") if isinstance(body, dict) else None
+        body = body if isinstance(body, dict) else {}
+        resolutions = body.get("resolutions")
         resolutions = {
             str(path): side
-            for path, side in (resolutions or {}).items()
+            for path, side in (resolutions if isinstance(resolutions, dict) else {}).items()
             if side in ("ours", "theirs")
         }
+        choices = _mergeChoices(body)
+        partial = choices.get("selection") is not None
+        dryRun = partial and bool(body.get("dryRun"))
 
         handlers = {
             branch: self.fontHandlers.get(self._handlerKey(repoPath, branch))
@@ -1906,11 +2217,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
             else GitRepoStore.open(repoPath)
         )
         try:
-            for backend in backends.values():
-                backend.flush()  # what people see is what gets merged
+            if not dryRun:
+                for backend in backends.values():
+                    backend.flush()  # what people see is what gets merged
             # Off the event loop, in the history's executor: the domains
             # first (three files: a refusal costs little), then the merge.
-            state, result = await self.historyWork.run(
+            plan = await self.historyWork.run(
                 _person(access),
                 None,
                 self._mergeWork,
@@ -1920,7 +2232,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 default,
                 resolutions,
                 access,
+                choices,
             )
+            state, result = plan["state"], plan["result"]
             for key, stateKey in (("fromHead", "fromHead"), ("intoHead", "intoHead")):
                 expected = request.query.get(key)
                 if expected and expected != state[stateKey]:
@@ -1930,6 +2244,29 @@ class DevHiveProjectManager(CommentRoutesMixin):
             if result is None:
                 raise web.HTTPConflict(
                     text=f"Nothing to merge: {target} has everything {source} has."
+                )
+            if partial:
+                answer = _partialAnswer(plan, source, target)
+                if dryRun:
+                    return web.json_response(answer)
+                if not plan["units"]:
+                    raise web.HTTPConflict(
+                        text=f"Nothing is selected among the changes of {source}."
+                    )
+                if result.conflicts:
+                    raise web.HTTPConflict(
+                        text=json.dumps({"conflicts": state["conflicts"]}),
+                        content_type="application/json",
+                    )
+                if plan["closed"]:
+                    raise web.HTTPForbidden(text=refusal(plan["closed"][0]))
+                if plan["blocking"]:
+                    raise web.HTTPConflict(
+                        text=json.dumps({"blocking": plan["blocking"]}),
+                        content_type="application/json",
+                    )
+                return await self._commitPartialMerge(
+                    store, plan, answer, source, target, default, access, backends
                 )
             if result.conflicts:
                 raise web.HTTPConflict(
@@ -1954,7 +2291,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 resolvedNote = ""
                 if result.resolved:
                     resolvedNote = "\nConflicts resolved: " + ", ".join(
-                        one_line(f"{c.glyph or c.path} ({resolutions[c.path]})")
+                        one_line(f"{c.glyph or c.path} ({c.side})")
                         for c in result.resolved
                     )
                 message = (
@@ -1999,9 +2336,69 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 "head": head,
                 "fastForward": state["fastForward"] and target != default,
                 "glyphs": changed,
-                "resolved": [c.to_json() for c in result.resolved],
+                "resolved": [dict(c.to_json(), side=c.side) for c in result.resolved],
             }
         )
+
+    async def _commitPartialMerge(
+        self, store, plan, answer, source, target, default, access, backends
+    ) -> web.Response:
+        """The commit of a partial merge (one parent), then what was taken,
+        on ``refs/hive/meta``: ``partial-merges/<sha>.json`` and the
+        branch's ``partialMerges``. When nothing of the branch is left, it
+        is merged (``mergedInto``)."""
+        state, result = plan["state"], plan["result"]
+        author = _author(access, self.author)
+        try:
+            head = store.commit(
+                result.changes,
+                branch=target,
+                message=plan["message"],
+                author=author,
+                expected_head=state["intoHead"],
+            )
+        except RefMovedError:
+            raise web.HTTPConflict(text=f"{target} changed meanwhile: look again.")
+        now = int(time.time())
+        by = access.user.username if access is not None else None
+        record = partialmerge.record(
+            commit=head,
+            source=source,
+            target=target,
+            theirs=state["fromHead"],
+            base=state["base"],
+            at=now,
+            by=by,
+            selection=plan["selection"],
+            units=plan["units"],
+            added=[tuple(u) for u in plan["dependencies"]["added"]],
+            paths=plan["paths"],
+        )
+        # What the branch still has: what it had, less what was taken.
+        taken = {tuple(u) for u in plan["units"]}
+        left = max(0, plan["left"] - len(taken))
+        info = dict(store.branch_info().get(source) or {})
+        info["partialMerges"] = list(info.get("partialMerges") or []) + [
+            {
+                "commit": head,
+                "into": target,
+                "head": state["fromHead"],
+                "at": now,
+                "by": by,
+                "units": len(taken),
+            }
+        ]
+        if left == 0 and target == default:
+            info.update(mergedInto=target, mergedAt=now, mergedBy=by)
+        store.update_meta(
+            {source: info},
+            {partialmerge.record_path(head): record},
+            message=f"Partial merge of {source} into {target}",
+            author=author,
+        )
+        if target in backends:
+            await backends[target].check_external_changes()
+        return web.json_response(dict(answer, head=head, left=left, merged=left == 0))
 
     async def restoreBranchHandler(self, request: web.Request) -> web.Response:
         """Bring back a deleted branch (``tag``: its ``archive/…`` tag), under
@@ -2584,6 +2981,10 @@ AHEAD_BEHIND_ENTRIES = 5000
 SNAPSHOTS_BYTES = 8 * 1024 * 1024
 SNAPSHOTS_ENTRIES = 256
 AHEAD_BEHIND_BYTES = 4 * 1024 * 1024
+# The catalogs of the merge previews (each unit a branch would bring), kept
+# as JSON per pair of heads: a CJK branch's is a few MB.
+CATALOG_BYTES = 64 * 1024 * 1024
+CATALOG_ENTRIES = 64
 
 
 def approx_size(value, depth: int = 0) -> int:
@@ -2643,6 +3044,73 @@ class SizedCache:
             ):
                 _, (_, dropped) = self._data.popitem(last=False)
                 self.size -= dropped
+
+
+def _partlyMergedInto(meta, target: str) -> bool:
+    """Whether a branch's information lists a partial merge into ``target``."""
+    return isinstance(meta, dict) and any(
+        isinstance(r, dict) and r.get("into") == target
+        for r in meta.get("partialMerges") or []
+    )
+
+
+def _mergeChoices(body: dict) -> dict:
+    """The choices of a merge's body beyond ``resolutions`` (422 when they
+    cannot be read): ``selection``, ``resolveAll``, ``resolveGroups``."""
+    choices: dict = {}
+    selection = body.get("selection")
+    if selection is not None:
+        if not isinstance(selection, dict):
+            raise web.HTTPUnprocessableEntity(text="A selection is an object.")
+        choices["selection"] = selection
+    side = body.get("resolveAll")
+    if side is not None:
+        if side not in ("ours", "theirs"):
+            raise web.HTTPUnprocessableEntity(text='resolveAll: "ours" or "theirs".')
+        choices["resolveAll"] = side
+    groups = body.get("resolveGroups")
+    if groups is not None:
+        if not isinstance(groups, list) or not all(
+            isinstance(g, dict)
+            and isinstance(g.get("rule"), dict)
+            and g.get("side") in ("ours", "theirs")
+            for g in groups
+        ):
+            raise web.HTTPUnprocessableEntity(
+                text='resolveGroups: [{"rule": {...}, "side": "ours" | "theirs"}].'
+            )
+        choices["resolveGroups"] = groups
+    return choices
+
+
+def _partialAnswer(plan: dict, source: str, target: str) -> dict:
+    """What a partial merge takes, or would take (``dryRun``)."""
+    state, result = plan["state"], plan["result"]
+    needed = plan["dependencies"]
+    closed = plan["closed"]
+    return {
+        "from": source,
+        "into": target,
+        "partial": True,
+        "fromHead": state["fromHead"],
+        "intoHead": state["intoHead"],
+        "units": len(plan["units"]),
+        "counts": plan["counts"],
+        "selection": plan["selectionWords"],
+        "added": needed["added"],
+        "signalled": needed["signalled"],
+        "unmatched": plan["chosen"]["unmatched"],
+        "conflicts": state["conflicts"],
+        "resolved": [dict(c.to_json(), side=c.side) for c in result.resolved]
+        if result is not None
+        else [],
+        "closedDomains": closed,
+        "cannotMerge": refusal(closed[0]) if closed else None,
+        "blocking": plan["blocking"],
+        "glyphs": plan.get("changedGlyphs", []),
+        "title": plan["message"].split("\n", 1)[0] if plan.get("message") else None,
+        "left": plan["left"],
+    }
 
 
 def _refuseFollowsRemote(branch: str) -> None:
