@@ -17,7 +17,12 @@
 //     how each compares with the default branch; switch branch (the same
 //     view on the other branch), make a new branch, delete one, bring back
 //     a deleted one; merge a branch into the default one, or bring it up to
-//     date from it (a dialog with the conflicts drawn side by side);
+//     date from it (a dialog with the conflicts drawn side by side); keep a
+//     branch to some people ("Who can edit this branch…", a lock before
+//     its name);
+//   - on a branch the person may not write (the default branch the project
+//     keeps to some people, a branch kept by its maker), a banner says why,
+//     with "New branch…";
 //   - in Font info, a History section: the changes of the panel open, in
 //     words, each with its detail (fonthistory.js) and "Restore this panel";
 //   - an edit the server refuses (a domain the project keeps to some people)
@@ -93,6 +98,31 @@ const BRANCH_ICON =
   'stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.7"/>' +
   '<circle cx="4.5" cy="12.5" r="1.7"/><circle cx="11.5" cy="5" r="1.7"/>' +
   '<path d="M4.5 5.2v5.6M11.5 6.7c0 2.8-2.4 3.4-5.6 4.4"/></g></svg>';
+
+// Tabler's "lock" (MIT): before a branch kept to some people.
+export const LOCK_ICON =
+  '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" ' +
+  'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 ' +
+  '2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6z"/><path d="M11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0"/>' +
+  '<path d="M8 11v-4a4 4 0 1 1 8 0v4"/></svg>';
+
+// Who a branch is kept to, in words ("Ana López, Fabio Rossi"; null: open).
+export function branchWritersText(branch) {
+  if (!branch?.writers) return null;
+  return branch.writers.map((w) => w.name || w.username).join(", ");
+}
+
+// The lock before a kept branch's name (null: an open branch).
+export function branchLock(branch) {
+  const who = branchWritersText(branch);
+  if (!who) return null;
+  const lock = document.createElement("span");
+  lock.className = "hive-lock";
+  lock.title = `Only ${who} can edit this branch`;
+  lock.setAttribute("aria-label", lock.title);
+  lock.innerHTML = LOCK_ICON;
+  return lock;
+}
 
 // The same characters and rules as the server (gitstore.branch_name_error),
 // for an answer while typing; the server has the last word.
@@ -499,6 +529,24 @@ const STYLE = `
   .hive-dialog label input, .hive-dialog label select { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; }
   .hive-dialog .footer { gap: 8px; }
   .hive-dialog button.plain { background: #8882; color: inherit; }
+  .hive-lock { display: inline-flex; vertical-align: -1px; margin-right: 4px; opacity: 0.75; }
+  .hive-menu .branch-row .text b .hive-lock { margin-right: 3px; }
+  .hive-branch-banner { position: fixed; top: 44px; left: 50%; transform: translateX(-50%); z-index: 250;
+    display: flex; align-items: center; gap: 12px; padding: 6px 8px 6px 14px; border-radius: 0.6em;
+    background: #fbf1dc; color: #3d2c06; border: 1px solid rgba(200, 146, 34, 0.55);
+    box-shadow: 1px 2px 8px #0002; font-family: fontra-ui-regular, sans-serif; font-size: 0.92em;
+    max-width: calc(100vw - 40px); }
+  .hive-branch-banner button { font: inherit; border: none; border-radius: 1.2em; padding: 4px 14px;
+    cursor: pointer; background: #46f; color: white; white-space: nowrap; }
+  .hive-branch-banner .close { background: none; color: inherit; opacity: 0.6; padding: 0 6px; font-size: 1.15em; }
+  .hive-branch-banner .close:hover { opacity: 1; }
+  .hive-dialog .writers-choice label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .hive-dialog .writers-choice label input { display: inline; width: auto; margin: 0; }
+  .hive-dialog .writers-people { margin: 6px 0 0 24px; max-height: 240px; overflow: auto; }
+  .hive-dialog .writers-people label { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+  .hive-dialog .writers-people label input { display: inline; width: auto; margin: 0; }
+  .hive-dialog .writers-people small { opacity: 0.6; }
+  .hive-dialog .writers-people[hidden] { display: none; }
 `;
 
 // A small dialog of ours (Fontra's dialogs are not reachable from here).
@@ -575,6 +623,106 @@ export function openRestoreBranchDialog(projectName, archived, { defaultBranch =
   );
   name.focus();
   return dialog;
+}
+
+// "Who can edit this branch…": everyone who can edit the project, or its
+// maker and the people chosen. Its maker, managers and admins (the server
+// decides). onSaved(answer) once saved. Shared by the pill and the home page.
+export async function openBranchWritersDialog(projectName, branchName, { onSaved } = {}) {
+  const path = `/api/hive/projects/${encodeURIComponent(projectName)}/branches/writers`;
+  const query = new URLSearchParams({ branch: branchName });
+  const { dialog, close } = modalDialog(`Who can edit “${branchName}”?`);
+  const error = el("div", { class: "error" });
+  let data;
+  try {
+    data = await api(`${path}?${query}`);
+  } catch (e) {
+    dialog.append(error, el("div", { class: "footer" }, [el("button", { class: "pill plain", onclick: close }, ["Close"])]));
+    error.textContent = e.message.replace(/^\d+ /, "");
+    return dialog;
+  }
+  const maker = data.createdBy;
+  const makerName = data.createdByName || maker;
+  const chosen = new Set((data.writers || []).map((w) => w.username).filter((u) => u !== maker));
+  const kept = !!data.writers;
+  const people = el("div", { class: "writers-people", hidden: !kept },
+    data.people.filter((p) => p.username !== maker).length
+      ? data.people.filter((p) => p.username !== maker).map((p) => el("label", {}, [
+          el("input", {
+            type: "checkbox",
+            value: p.username,
+            checked: chosen.has(p.username),
+            disabled: !data.canChangeWriters,
+            onchange: (event) => (event.target.checked ? chosen.add(p.username) : chosen.delete(p.username)),
+          }),
+          p.name,
+          el("small", {}, [p.username]),
+        ]))
+      : [el("p", { class: "note" }, ["Nobody else on this project can edit yet."])]
+  );
+  let who = kept ? "listed" : "all";
+  const radio = (value, label) => el("label", {}, [
+    el("input", {
+      type: "radio",
+      name: "branch-writers",
+      value,
+      checked: who === value,
+      disabled: !data.canChangeWriters,
+      onchange: () => {
+        who = value;
+        people.hidden = value !== "listed";
+      },
+    }),
+    label,
+  ]);
+  const onlyLabel = maker && maker === data.you ? "Only me and these people"
+    : maker ? `Only ${makerName} and these people` : "Only these people";
+  const save = el("button", { class: "pill blue", disabled: data.canChangeWriters ? null : "" }, ["Save"]);
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    error.textContent = "";
+    try {
+      const answer = await api(`${path}?${query}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ writers: who === "listed" ? [...chosen].sort() : null }),
+      });
+      close();
+      onSaved?.(answer);
+    } catch (e) {
+      error.textContent = e.message.replace(/^\d+ /, "");
+      save.disabled = false;
+    }
+  });
+  dialog.append(
+    el("div", { class: "writers-choice" }, [
+      radio("all", "Everyone who can edit this project"),
+      radio("listed", onlyLabel),
+    ]),
+    people,
+    el("p", { class: "note" }, [
+      "Everyone on the project can still open and read it. Managers and admins can always edit it.",
+      data.canChangeWriters ? "" : " Only whoever made the branch, managers and admins change this.",
+    ]),
+    error,
+    el("div", { class: "footer" }, [el("button", { class: "pill plain", onclick: close }, ["Cancel"]), save])
+  );
+  return dialog;
+}
+
+// The banner of a branch the person may not write, though their role can
+// edit: the server's sentence, and "New branch…" (null: nothing to say).
+export function branchBanner(branch, access, onNewBranch) {
+  if (!branch || branch.canEdit !== false || !branch.cannotEdit) return null;
+  if (!access?.capabilities?.includes("edit")) return null; // "Read only" says it already
+  if (/^read-only|cannot edit$|follows the remote/.test(branch.cannotEdit)) return null;
+  const banner = el("div", { class: "hive-branch-banner", role: "status" }, [
+    branch.writers ? branchLock(branch) : null,
+    el("span", { class: "message" }, [branch.cannotEdit]),
+    el("button", { class: "new-branch", onclick: () => onNewBranch() }, ["New branch…"]),
+    el("button", { class: "close", title: "Close", "aria-label": "Close", onclick: () => banner.remove() }, ["×"]),
+  ]);
+  return banner;
 }
 
 // --- merging -------------------------------------------------------------------------
@@ -1211,7 +1359,19 @@ export class HiveViews {
     if (!this.project.identifier.includes("@")) this.project.branch = this.branches.default;
     this.branchLabel.textContent = this.project.branch;
     this.branchPill.classList.toggle("off-default", this.project.branch !== this.branches.default);
+    this.showBranchBanner();
     return this.branches;
+  }
+
+  // Once per page: the branch open is one the person may not write.
+  showBranchBanner() {
+    if (this.bannerShown || this.source === "try") return;
+    const current = this.branches?.branches?.find((b) => b.name === this.project.branch);
+    const banner = branchBanner(current, this.access, () => this.openNewBranch({ from: current.name }));
+    if (!banner) return;
+    this.bannerShown = true;
+    this.banner = banner;
+    document.body.append(banner);
   }
 
   async gotoBranch(branch) {
@@ -1272,7 +1432,7 @@ export class HiveViews {
       }, [
         el("span", { class: "check" }, [current ? "✓" : ""]),
         el("span", { class: "text" }, [
-          el("b", {}, [b.name]),
+          el("b", {}, [branchLock(b), b.name]),
           el("small", {}, [`${compareWithDefault(b, data.default)} · ${timeAgo(b.time)}${who}`]),
         ]),
         faces,
@@ -1358,8 +1518,8 @@ export class HiveViews {
         },
       }, [`Merge into ${into}…`]),
       el("a", {
-        class: data.can.create && current.behind ? "" : "disabled",
-        title: current.behind ? "" : `Nothing new on ${into}`,
+        class: data.can.create && current.behind && current.canEdit !== false ? "" : "disabled",
+        title: current.canEdit === false ? current.cannotEdit || "" : current.behind ? "" : `Nothing new on ${into}`,
         onclick: () => {
           this.closeMenu();
           this.branchDialog = openMergeDialog(this.project.name, {
@@ -1369,6 +1529,14 @@ export class HiveViews {
           });
         },
       }, [`Update from ${into}…` + (current.behind ? ` (${current.behind} new)` : "")]),
+      current.canChangeWriters
+        ? el("a", {
+            onclick: () => {
+              this.closeMenu();
+              openBranchWritersDialog(this.project.name, current.name, { onSaved: () => this.loadBranches() });
+            },
+          }, ["Who can edit this branch…"])
+        : null,
       el("hr"),
     ];
     return items;
@@ -1378,7 +1546,7 @@ export class HiveViews {
     return modalDialog(title);
   }
 
-  async openNewBranch() {
+  async openNewBranch({ from: start = null } = {}) {
     const data = this.branches;
     const { dialog, close } = this.dialog("New branch");
     this.branchDialog = dialog;
@@ -1390,6 +1558,7 @@ export class HiveViews {
         ? el("option", { value: data.default }, [`${data.default}, as it is now`])
         : null,
     ]);
+    if (start) from.value = start; // the banner's: from the branch open
     const error = el("div", { class: "error" });
     const create = el("button", { class: "pill blue", disabled: "" }, ["Create"]);
     const submit = async () => {
@@ -1867,7 +2036,10 @@ export function openShareDialog(projectName, { onClose, free = false, billingUrl
       dialog.append(el("p", { class: "note" }, ["Managers and admins can invite people and change roles."]));
     }
     if (data.writers) {
+      // Who edits the default branch directly (an older hive-api: not said).
+      const main = data.writers.defaultBranch;
       dialog.append(el("p", { class: "note writers-line" }, [
+        main ? `${writersSummary([main])}. ` : null,
         "Beyond the glyph: ",
         writersSummary(data.writers.domains),
         ". ",

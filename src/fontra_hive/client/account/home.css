@@ -219,3 +219,5 @@ button.busy { display: inline-flex; align-items: center; gap: 0.5em; }
 .writers .writers-people { display: flex; flex-wrap: wrap; gap: 0.3em 1.4em; margin: 0.7em 0 0 1.6em; }
 .writers .writers-people[hidden] { display: none; }
 .writers .writers-people small { opacity: 0.6; }
+/* A branch kept to some people (R2d): the lock before its name. */
+.hive-lock { display: inline-flex; vertical-align: -1px; margin-right: 4px; opacity: 0.75; }

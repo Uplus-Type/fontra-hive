@@ -15,11 +15,13 @@
 import { call } from "./account.js";
 import {
   avatar,
+  branchLock,
   branchNameProblem,
   compareWithDefault,
   exportDownload,
   hiveApiProjectPath,
   mayRestore,
+  openBranchWritersDialog,
   openMergeDialog,
   openRestoreBranchDialog,
   openShareDialog,
@@ -643,10 +645,19 @@ function branchesPanel(project, data) {
     const madeBy = b.createdByName ? ` · made by ${b.createdByName}` : "";
     return el("tr", { "data-branch": b.name }, [
       el("td", {}, [
-        el("b", {}, [b.name]),
+        el("b", {}, [branchLock(b), b.name]),
         el("small", {}, [
           `${compareWithDefault(b, data.default)} · changed ${timeAgo(b.time)} by ${b.author}${madeBy}`,
         ]),
+      ]),
+      el("td", {}, [
+        b.canChangeWriters
+          ? el("button", {
+              class: "secondary",
+              title: b.writers ? `Only ${b.writers.map((w) => w.name).join(", ")} can edit it` : "",
+              onclick: () => openBranchWritersDialog(project.id, b.name, { onSaved: () => route() }),
+            }, ["Who can edit…"])
+          : null,
       ]),
       el("td", {}, [
         !b.isDefault && data.can.merge && b.ahead
@@ -1531,6 +1542,7 @@ async function projectSection(projectId) {
     } catch (error) {
       writers = null;
     }
+    if (writers?.defaultBranch) content.push(defaultBranchPanel(base, writers));
     if (writers) content.push(writersPanel(base, writers));
   }
 
@@ -1686,80 +1698,111 @@ export function writersPayload(state) {
   return body;
 }
 
+// One setting's fieldset: the three choices, and the designers to tick for
+// "these people". ``state[setting.id]`` follows the form.
+function writersFieldset(setting, data, state, { legend = null, hint = "" } = {}) {
+  state[setting.id] = { who: setting.who, people: new Set(setting.people.map((p) => p.username)) };
+  const people = el("div", { class: "writers-people", hidden: setting.who !== "listed" },
+    data.designers.length
+      ? data.designers.map((p) => el("label", { class: "check" }, [
+          el("input", {
+            type: "checkbox",
+            value: p.username,
+            checked: state[setting.id].people.has(p.username),
+            disabled: !data.canChange,
+            onchange: (event) => {
+              const chosen = state[setting.id].people;
+              if (event.target.checked) chosen.add(p.username);
+              else chosen.delete(p.username);
+            },
+          }),
+          p.name,
+          el("small", {}, [p.username]),
+        ]))
+      : [el("p", { class: "note" }, ["No designer on this project yet."])]
+  );
+  return el("fieldset", { class: "writers-domain", "data-domain": setting.id }, [
+    legend ? el("legend", {}, [legend]) : null,
+    hint ? el("p", { class: "note" }, [hint]) : null,
+    el("div", { class: "choices" }, WRITERS_CHOICES.map(([value, label]) =>
+      el("label", {}, [
+        el("input", {
+          type: "radio",
+          name: `writers-${setting.id}`,
+          value,
+          checked: setting.who === value,
+          disabled: !data.canChange,
+          onchange: () => {
+            state[setting.id].who = value;
+            people.hidden = value !== "listed";
+          },
+        }),
+        label,
+      ])
+    )),
+    people,
+  ]);
+}
+
+// A settings panel: its fieldsets, Save (admins), and what the server said.
+function settingsPanel(panel, base, data, message, { title, note, fieldsets, render }) {
+  const error = el("div", { class: "error" });
+  const ok = el("div", { class: "ok" }, [message || ""]);
+  const save = data.canChange
+    ? el("button", {
+        onclick: async (event) => {
+          event.target.disabled = true;
+          error.textContent = ok.textContent = "";
+          try {
+            render(await call(`${base}/writers`, writersPayload(fieldsets.state), "PUT"), "Saved.");
+          } catch (e) {
+            error.textContent = e.message;
+            event.target.disabled = false;
+          }
+        },
+      }, ["Save"])
+    : null;
+  panel.replaceChildren(
+    el("h3", { style: "margin-top:0" }, [title]),
+    el("p", { class: "note" }, [note, data.canChange ? "" : " Only the project's admins change these settings."]),
+    ...fieldsets.elements,
+    error,
+    ok,
+    save ? el("div", { class: "row" }, [save]) : null,
+  );
+}
+
+// Who can edit the default branch directly: the others work on branches.
+function defaultBranchPanel(base, data) {
+  const panel = el("div", { class: "panel writers default-branch" });
+  const render = (data, message) => {
+    const main = data.defaultBranch;
+    const state = {};
+    settingsPanel(panel, base, data, message, {
+      title: `Who can edit ${main.branch} directly`,
+      note: `The others work on a branch, which managers and admins merge into ${main.branch}. ` +
+        "Managers and admins can always edit it.",
+      fieldsets: { state, elements: [writersFieldset(main, data, state)] },
+      render,
+    });
+  };
+  render(data);
+  return panel;
+}
+
 function writersPanel(base, data) {
   const panel = el("div", { class: "panel writers" });
   const render = (data, message) => {
     const state = {};
-    const fieldsets = data.domains.map((domain) => {
-      state[domain.id] = { who: domain.who, people: new Set(domain.people.map((p) => p.username)) };
-      const people = el("div", { class: "writers-people", hidden: domain.who !== "listed" },
-        data.designers.length
-          ? data.designers.map((p) => el("label", { class: "check" }, [
-              el("input", {
-                type: "checkbox",
-                value: p.username,
-                checked: state[domain.id].people.has(p.username),
-                disabled: !data.canChange,
-                onchange: (event) => {
-                  const chosen = state[domain.id].people;
-                  if (event.target.checked) chosen.add(p.username);
-                  else chosen.delete(p.username);
-                },
-              }),
-              p.name,
-              el("small", {}, [p.username]),
-            ]))
-          : [el("p", { class: "note" }, ["No designer on this project yet."])]
-      );
-      return el("fieldset", { class: "writers-domain", "data-domain": domain.id }, [
-        el("legend", {}, [domain.label]),
-        el("p", { class: "note" }, [DOMAIN_HINTS[domain.id] || ""]),
-        el("div", { class: "choices" }, WRITERS_CHOICES.map(([value, label]) =>
-          el("label", {}, [
-            el("input", {
-              type: "radio",
-              name: `writers-${domain.id}`,
-              value,
-              checked: domain.who === value,
-              disabled: !data.canChange,
-              onchange: () => {
-                state[domain.id].who = value;
-                people.hidden = value !== "listed";
-              },
-            }),
-            label,
-          ])
-        )),
-        people,
-      ]);
-    });
-    const error = el("div", { class: "error" });
-    const ok = el("div", { class: "ok" }, [message || ""]);
-    const save = data.canChange
-      ? el("button", {
-          onclick: async (event) => {
-            event.target.disabled = true;
-            error.textContent = ok.textContent = "";
-            try {
-              render(await call(`${base}/writers`, writersPayload(state), "PUT"), "Saved.");
-            } catch (e) {
-              error.textContent = e.message;
-              event.target.disabled = false;
-            }
-          },
-        }, ["Save"])
-      : null;
-    panel.replaceChildren(
-      el("h3", { style: "margin-top:0" }, ["Who can change what goes beyond the glyph"]),
-      el("p", { class: "note" }, [
-        "The glyphs stay open to every designer. Managers and admins can always change everything.",
-        data.canChange ? "" : " Only the project's admins change these settings.",
-      ]),
-      ...fieldsets,
-      error,
-      ok,
-      save ? el("div", { class: "row" }, [save]) : null,
+    const elements = data.domains.map((domain) =>
+      writersFieldset(domain, data, state, { legend: domain.label, hint: DOMAIN_HINTS[domain.id] || "" })
     );
+    settingsPanel(panel, base, data, message, {
+      title: "Who can change what goes beyond the glyph",
+      note: "The glyphs stay open to every designer. Managers and admins can always change everything.",
+      fieldsets: { state, elements },
+      render,
+    });
   };
   render(data);
   return panel;
