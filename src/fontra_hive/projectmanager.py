@@ -51,6 +51,7 @@ from . import merge as merging
 from . import mergeselect
 from . import partialmerge
 from . import runner
+from . import versionglyph
 from .access import (
     ROLES,
     Access,
@@ -782,6 +783,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
             web.get("/api/hive/projects/{name}/log", self.logHandler),
             web.get("/api/hive/projects/{name}/font-diff", self.fontDiffHandler),
             web.get("/api/hive/projects/{name}/glyph", self.glyphHandler),
+            web.get("/api/hive/projects/{name}/font-axes", self.fontAxesHandler),
+            web.get(
+                "/api/hive/projects/{name}/glyph-outline", self.glyphOutlineHandler
+            ),
             web.get("/api/hive/projects/{name}/head", self.headHandler),
             web.post("/api/hive/projects/{name}/restore", self.restoreHandler),
             web.post(
@@ -2955,6 +2960,86 @@ class DevHiveProjectManager(CommentRoutesMixin):
             store.close()
         return web.Response(body=data, content_type="application/json")
 
+    async def fontAxesHandler(self, request: web.Request) -> web.Response:
+        """The axes and sources of the font at a ref (``font-data.json``):
+        what the browser needs to draw a glyph of that version with the
+        axes of that version (client/plugin/versionglyph.js)."""
+        repoPath, _ = await self._project(request, request.match_info["name"], "read")
+        ref = request.query.get("ref", DEFAULT_BRANCH)
+        store = GitRepoStore.open(repoPath)
+        try:
+            try:
+                sha = store.resolve_commit(ref)
+            except (KeyError, ValueError):
+                raise web.HTTPNotFound()
+            data = versionglyph.font_axes(store, sha)
+        finally:
+            store.close()
+        return web.json_response(data)
+
+    async def glyphOutlineHandler(self, request: web.Request) -> web.Response:
+        """One glyph at a ref, drawn by Fontra's own instancer, components
+        decomposed at their locations (:mod:`fontra_hive.versionglyph`): for
+        the pages without Fontra's client. ``layer``: that layer as it is;
+        else ``location``, a JSON object of source coordinates."""
+        repoPath, access = await self._project(request, request.match_info["name"], "read")
+        glyphName = request.query.get("glyph")
+        if not glyphName:
+            raise web.HTTPNotFound()
+        ref = request.query.get("ref", DEFAULT_BRANCH)
+        layerName = request.query.get("layer") or None
+        location = None
+        if request.query.get("location"):
+            try:
+                location = json.loads(request.query["location"])
+                if not isinstance(location, dict) or not all(
+                    isinstance(k, str)
+                    and isinstance(v, (int, float))
+                    and not isinstance(v, bool)
+                    for k, v in location.items()
+                ):
+                    raise ValueError
+            except ValueError:
+                raise web.HTTPUnprocessableEntity(
+                    text="location: a JSON object of axis names and numbers"
+                )
+        try:
+            result = await self.historyWork.run(
+                _person(access),
+                (
+                    "glyph-outline",
+                    str(repoPath),
+                    ref,
+                    glyphName,
+                    layerName,
+                    json.dumps(location, sort_keys=True),
+                ),
+                self._glyphOutline,
+                repoPath,
+                ref,
+                glyphName,
+                layerName,
+                location,
+                timeout=GLYPH_OUTLINE_SECONDS,
+            )
+        except TooLong:
+            raise web.HTTPServiceUnavailable(text="This glyph takes too long to draw.")
+        if result is None:
+            raise web.HTTPNotFound()
+        return web.json_response(result)
+
+    def _glyphOutline(self, repoPath, ref, glyphName, layerName, location):
+        """The body of :meth:`glyphOutlineHandler`, run in a thread."""
+        store = GitRepoStore.open(repoPath)
+        try:
+            try:
+                sha = store.resolve_commit(ref)
+            except (KeyError, ValueError):
+                return None
+            return versionglyph.glyph_outline(store, sha, glyphName, layerName, location)
+        finally:
+            store.close()
+
     async def getMetaInfo(
         self, projectIdentifier: str, authorizationToken: str
     ) -> dict[str, Any]:
@@ -2991,6 +3076,9 @@ MAX_DIFF_GLYPHS = 2000
 # How long a font-diff may take before the answer says so (the features'
 # detail is bounded by fontdiff.MAX_DIFF_CELLS: this is the safety net).
 FONT_DIFF_SECONDS = 20
+# How long drawing a glyph for a page without Fontra may take (route
+# glyph-outline).
+GLYPH_OUTLINE_SECONDS = 20
 # What the history keeps in memory between requests (descriptions of
 # changes, source names): in bytes (an estimate), and in entries.
 MAX_CACHE_BYTES = 64 * 1024 * 1024

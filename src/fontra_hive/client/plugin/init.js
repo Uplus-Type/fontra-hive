@@ -36,6 +36,13 @@
 
 import { initComments } from "./comments.js";
 import {
+  appendContour,
+  drawVersionGlyph,
+  loadVersionGlyphs,
+  matchLayerName,
+  pickLayerName,
+} from "./versionglyph.js";
+import {
   FILTERS,
   SUMMARY_STYLES,
   filterLabel,
@@ -47,12 +54,12 @@ import {
 const POLL_INTERVAL_MS = 1500; // how often the branch head is checked (a tiny request)
 const CONFIRM_TIMEOUT_MS = 5000; // how long "Confirm restore?" stays armed
 const PREVIEW_LAYER_ID = "hive.history.preview";
-const MAX_COMPONENT_DEPTH = 8;
 const HOVER_DELAY_MS = 120; // hover this long before a version not yet loaded is fetched
 const HOVER_ALPHA = 0.45; // a hovered version is drawn like a pinned one, paler
 const PRELOAD_COUNT = 8; // versions loaded in the background after the list is shown
 const MAX_CACHED_PREVIEWS = 60;
 const MAX_CACHED_GLYPHS = 600;
+const MAX_CACHED_OUTLINES = 40; // positions drawn, per version shown
 const FILTER_KEY = "hive.fontHistoryFilter"; // the font history's filter, per browser
 
 const STYLES = `
@@ -498,110 +505,6 @@ function sourcesLine(sources) {
   return sources.length ? `\nSources changed: ${sources.join(", ")}` : "";
 }
 
-// ---------------------------------------------------------------------------
-// Glyph JSON (the .fontra glyph file) → Path2D, in glyph coordinates.
-//
-// The file stores "unpacked" contours: points {x, y, type?, smooth?} where
-// type is undefined (on-curve), "cubic" or "quad" (off-curve), and isClosed.
-
-function midpoint(a, b) {
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-}
-
-function appendContour(path, contour) {
-  let points = contour.points || [];
-  if (!points.length) return;
-  const isClosed = !!contour.isClosed;
-  const firstOnCurve = points.findIndex((p) => !p.type);
-  let start;
-  if (firstOnCurve === -1) {
-    // TrueType-style contour made of quadratic off-curves only.
-    if (!isClosed || points.some((p) => p.type !== "quad")) return;
-    start = midpoint(points[points.length - 1], points[0]);
-  } else {
-    if (isClosed) {
-      points = [...points.slice(firstOnCurve), ...points.slice(0, firstOnCurve)];
-    }
-    start = points[0];
-    points = points.slice(1);
-  }
-  path.moveTo(start.x, start.y);
-  let offCurves = [];
-  const segmentTo = (p) => {
-    if (!offCurves.length) {
-      path.lineTo(p.x, p.y);
-    } else if (offCurves.length === 2 && offCurves.every((c) => c.type === "cubic")) {
-      const [c1, c2] = offCurves;
-      path.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, p.x, p.y);
-    } else if (offCurves.every((c) => c.type === "quad")) {
-      for (let i = 0; i < offCurves.length; i++) {
-        const c = offCurves[i];
-        const end = i === offCurves.length - 1 ? p : midpoint(c, offCurves[i + 1]);
-        path.quadraticCurveTo(c.x, c.y, end.x, end.y);
-      }
-    } else {
-      // Unusual off-curve run (e.g. a single cubic control): approximate.
-      for (const c of offCurves) path.lineTo(c.x, c.y);
-      path.lineTo(p.x, p.y);
-    }
-    offCurves = [];
-  };
-  for (const p of points) {
-    if (p.type) offCurves.push(p);
-    else segmentTo(p);
-  }
-  if (isClosed) {
-    segmentTo(start);
-    path.closePath();
-  } else if (offCurves.length) {
-    segmentTo(offCurves.pop());
-  }
-}
-
-function transformFromDecomposed(t) {
-  // Same composition as Fontra's decomposedToTransform(), as a DOMMatrix.
-  const d = {
-    translateX: 0, translateY: 0, rotation: 0, scaleX: 1, scaleY: 1,
-    skewX: 0, skewY: 0, tCenterX: 0, tCenterY: 0, ...(t || {}),
-  };
-  const rad = Math.PI / 180;
-  let m = new DOMMatrix();
-  m = m.translate(d.translateX + d.tCenterX, d.translateY + d.tCenterY);
-  m = m.rotate(d.rotation); // degrees
-  m = m.scale(d.scaleX, d.scaleY);
-  m = m.multiply(new DOMMatrix([1, Math.tan(d.skewY * rad), Math.tan(d.skewX * rad), 1, 0, 0]));
-  m = m.translate(-d.tCenterX, -d.tCenterY);
-  return m;
-}
-
-// Which layer of a stored glyph to show for a wanted layer name: the same
-// layer if the version has it, else the layer of its default source (empty
-// location), else the first source's layer, else the first layer.
-function pickLayerName(glyphJSON, wantedLayerName) {
-  const layers = glyphJSON.layers || {};
-  if (wantedLayerName && layers[wantedLayerName]) return wantedLayerName;
-  const sources = glyphJSON.sources || [];
-  const isDefault = (s) => !s.location || Object.keys(s.location).length === 0;
-  const source = sources.find((s) => isDefault(s) && layers[s.layerName])
-    || sources.find((s) => layers[s.layerName]);
-  if (source) return source.layerName;
-  const names = Object.keys(layers);
-  return names.length ? names[0] : null;
-}
-
-// The layer of a stored glyph that stands for a source shown in the editor:
-// `key` is a layer name, or (a source without a layer of its own) a font
-// source identifier, matched through the glyph sources' locationBase. Unlike
-// pickLayerName() there is no fallback: null when the version lacks it.
-function matchLayerName(glyphJSON, key) {
-  const layers = glyphJSON.layers || {};
-  if (layers[key]) return key;
-  const source = (glyphJSON.sources || []).find(
-    (s) => (s.locationBase === key || s.layerName === key) && layers[s.layerName]
-  );
-  return source ? source.layerName : null;
-}
-
 // The arguments of a visualization layer's draw(), whichever way Fontra
 // passes them: one object (current) or positional (before fontra/fontra#2785).
 function drawArguments(args) {
@@ -611,39 +514,6 @@ function drawArguments(args) {
   }
   const [context, positionedGlyph, parameters, model, controller] = args;
   return { context, positionedGlyph, parameters, model, controller };
-}
-
-// Path of one layer, components included (resolved against the same version,
-// through `getGlyph(name)` which must answer synchronously from a cache).
-function buildLayerPath(glyphJSON, layerName, getGlyph, depth = 0) {
-  const path = new Path2D();
-  const layerGlyph = glyphJSON.layers?.[layerName]?.glyph;
-  if (!layerGlyph) return path;
-  for (const contour of layerGlyph.path?.contours || []) {
-    appendContour(path, contour);
-  }
-  if (depth < MAX_COMPONENT_DEPTH) {
-    for (const component of layerGlyph.components || []) {
-      const baseGlyph = getGlyph(component.name);
-      if (!baseGlyph) continue;
-      const baseLayer = pickLayerName(baseGlyph, layerName);
-      if (!baseLayer) continue;
-      const basePath = buildLayerPath(baseGlyph, baseLayer, getGlyph, depth + 1);
-      path.addPath(basePath, transformFromDecomposed(component.transformation));
-    }
-  }
-  return path;
-}
-
-// Names of all glyphs referenced as components, recursively, in any layer.
-function componentNames(glyphJSON) {
-  const names = new Set();
-  for (const layer of Object.values(glyphJSON.layers || {})) {
-    for (const component of layer.glyph?.components || []) {
-      names.add(component.name);
-    }
-  }
-  return names;
 }
 
 // ---------------------------------------------------------------------------
@@ -673,6 +543,7 @@ class HiveHistoryPanel extends HTMLElement {
     this.hoverTimer = null;
     this.previews = new Map(); // `${sha}\n${glyphName}` → preview (kept, bounded)
     this.glyphRequests = new Map(); // `${sha}\n${glyphName}` → Promise<glyph JSON | null>
+    this.fontDataRequests = new Map(); // sha → Promise<{axes, sources} | null>
     this.preloadGeneration = 0;
     this.armedRestore = null; // {sha, timer}
     this.snapshotForm = null; // {info, error, busy} while the form is open
@@ -1318,6 +1189,7 @@ class HiveHistoryPanel extends HTMLElement {
     if (!p.ready) text += " — loading…";
     else if (p.error) text += ` — ${p.error}`;
     else if (p.shownLayer) text += ` — layer “${p.shownLayer}”`;
+    else if (p.shown) text += " — at the canvas's position";
     if (p.ready && p.layerNote) text += ` (${p.layerNote})`;
     const others = p.ready && !p.error && p.otherLayers ? p.otherLayers.split("\n") : [];
     if (others.length) text += ` + ${others.length} other source${others.length === 1 ? "" : "s"}`;
@@ -1711,7 +1583,8 @@ class HiveHistoryPanel extends HTMLElement {
         const { context, positionedGlyph, parameters } = drawArguments(args);
         if (!context || !positionedGlyph) return;
         const primaryLayerName = positionedGlyph.glyph?.layerName;
-        const path = this.previewPathFor(primaryLayerName);
+        const location = this.canvasLocation(positionedGlyph.glyphName);
+        const path = this.previewPathFor(primaryLayerName, location);
         if (!path) return;
         context.save();
         // A hovered version is drawn like a pinned one, only paler.
@@ -1724,7 +1597,7 @@ class HiveHistoryPanel extends HTMLElement {
         // The other sources shown with it (several sources edited at once,
         // or background sources): the old version of each, outline only,
         // like Fontra draws them.
-        for (const other of this.previewOtherPaths(primaryLayerName)) {
+        for (const other of this.previewOtherPaths()) {
           context.stroke(other);
         }
         context.restore();
@@ -1816,7 +1689,9 @@ class HiveHistoryPanel extends HTMLElement {
       sha,
       glyphName,
       glyphs: new Map(),
-      paths: new Map(),
+      fontData: null,
+      outlines: new Map(), // position → {result, error} (drawVersionGlyph)
+      shown: null, // the drawing last shown on the canvas
       ready: false,
       error: null,
       shownLayer: null,
@@ -1832,7 +1707,11 @@ class HiveHistoryPanel extends HTMLElement {
 
   async loadPreview(preview) {
     try {
-      await this.loadVersion(preview.sha, preview.glyphName, preview.glyphs);
+      const [, fontData] = await Promise.all([
+        this.loadVersion(preview.sha, preview.glyphName, preview.glyphs),
+        this.fetchFontData(preview.sha),
+      ]);
+      preview.fontData = fontData;
       if (!preview.glyphs.get(preview.glyphName)) {
         throw new Error(`${preview.glyphName} does not exist in this version`);
       }
@@ -1851,20 +1730,28 @@ class HiveHistoryPanel extends HTMLElement {
   // The glyph and, recursively, its components at one version, into `glyphs`
   // (name → JSON, or null when absent), so drawing needs no further request.
   async loadVersion(sha, glyphName, glyphs) {
-    glyphs.set(glyphName, await this.fetchGlyph(sha, glyphName));
-    const main = glyphs.get(glyphName);
-    if (!main) return;
-    const queue = [...componentNames(main)];
-    let depth = 0;
-    while (queue.length && depth < MAX_COMPONENT_DEPTH) {
-      const batch = queue.splice(0, queue.length).filter((n) => !glyphs.has(n));
-      const loaded = await Promise.all(batch.map((n) => this.fetchGlyph(sha, n)));
-      batch.forEach((n, i) => {
-        glyphs.set(n, loaded[i]);
-        if (loaded[i]) queue.push(...componentNames(loaded[i]));
-      });
-      depth++;
+    await loadVersionGlyphs(glyphName, (name) => this.fetchGlyph(sha, name), glyphs);
+  }
+
+  // The axes and sources of the font at a version (route font-axes), once
+  // per version; null when the server cannot say (today's are used then).
+  fetchFontData(sha) {
+    let request = this.fontDataRequests.get(sha);
+    if (!request) {
+      request = (async () => {
+        try {
+          const response = await fetch(this.apiURL("font-axes", { ref: sha }));
+          return response.ok ? await response.json() : null;
+        } catch (error) {
+          return null;
+        }
+      })();
+      this.fontDataRequests.set(sha, request);
+      while (this.fontDataRequests.size > MAX_CACHED_PREVIEWS) {
+        this.fontDataRequests.delete(this.fontDataRequests.keys().next().value);
+      }
     }
+    return request;
   }
 
   // Glyph JSON at a version, one request per (sha, glyph) however many
@@ -1907,40 +1794,104 @@ class HiveHistoryPanel extends HTMLElement {
     }
   }
 
-  // Called from the draw callback: must be synchronous and cheap.
-  previewPathFor(wantedLayerName) {
+  // The version drawn as Fontra draws it (versionglyph.js), at a position
+  // and for a layer: computed once, then kept with the preview.
+  // `location` null: the layer as it is, at its source's position.
+  outline(p, layerName, location) {
+    const key = JSON.stringify([layerName ?? null, location && Object.entries(location).sort()]);
+    let entry = p.outlines.get(key);
+    if (entry) {
+      p.outlines.delete(key); // most recently used goes last
+      p.outlines.set(key, entry);
+      return entry;
+    }
+    entry = { result: null, error: null };
+    entry.done = drawVersionGlyph({
+      glyphName: p.glyphName,
+      glyphs: p.glyphs,
+      fontData: p.fontData,
+      location,
+      layerName,
+      fontController: this.editor.fontController,
+      fetchOutline: async (params) => {
+        const response = await fetch(this.apiURL("glyph-outline", { ...params, ref: p.sha }));
+        return response.ok ? await response.json() : null;
+      },
+    }).then(
+      (result) => (entry.result = result),
+      (error) => (entry.error = error.message || String(error))
+    ).then(() => {
+      if (p === this.activePreview) this.requestCanvasUpdate();
+    });
+    p.outlines.set(key, entry);
+    while (p.outlines.size > MAX_CACHED_OUTLINES) {
+      p.outlines.delete(p.outlines.keys().next().value);
+    }
+    return entry;
+  }
+
+  // Where the canvas is for a glyph (Fontra's source coordinates: the font's
+  // position and the glyph's own axes), or null when it cannot say.
+  canvasLocation(glyphName) {
+    const model = this.editor.sceneModel || this.editor.sceneController?.sceneModel;
+    try {
+      return model?.getLocationForGlyph?.(glyphName) ?? null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // The drawing of the preview for the canvas: the layer being edited
+  // (`wantedLayerName`, what Fontra draws there) at the canvas's position.
+  // Waits for nothing: the previous drawing stays while the new one is
+  // computed. Called from the draw callback: synchronous and cheap.
+  previewPathFor(wantedLayerName, location = null) {
     const p = this.activePreview;
+    if (!p?.ready || p.error) return null;
+    if (this.isExternalPin(p) && this.externalPin.layerName) {
+      // A comment's source: that layer as it is, wherever the canvas is.
+      wantedLayerName = this.externalPin.layerName;
+      location = null;
+    }
+    const entry = this.outline(p, wantedLayerName || null, location);
+    if (entry.result || entry.error) {
+      const shown = entry.result;
+      if (p.shown !== shown || p.drawError !== entry.error) {
+        p.shown = shown;
+        p.drawError = entry.error;
+        p.shownLayer = shown?.layerName ?? null;
+        const notes = [...(shown?.notes || [])];
+        if (entry.error) notes.push(entry.error);
+        p.layerNote = notes.length ? notes.join("; ") : null;
+        // The status line is DOM; update it outside the draw call.
+        setTimeout(() => this.renderStatus(), 0);
+      }
+    }
+    return p.shown?.path ?? null;
+  }
+
+  // The same, awaited (for whoever needs the drawing itself).
+  async previewOutline(wantedLayerName, location = null) {
+    const p = this.activePreview;
+    if (!p) return null;
+    await p.loaded;
+    if (p.error) return null;
     if (this.isExternalPin(p) && this.externalPin.layerName) {
       wantedLayerName = this.externalPin.layerName;
+      location = null;
     }
-    if (!p?.ready || p.error) return null;
-    const main = p.glyphs.get(p.glyphName);
-    if (!main) return null;
-    const layerName = pickLayerName(main, wantedLayerName);
-    if (!layerName) return null;
-    let path = p.paths.get(layerName);
-    if (!path) {
-      path = buildLayerPath(main, layerName, (name) => p.glyphs.get(name));
-      p.paths.set(layerName, path);
-    }
-    if (p.shownLayer !== layerName) {
-      p.shownLayer = layerName;
-      p.layerNote = !wantedLayerName
-        ? "default layer; the current position is interpolated"
-        : wantedLayerName !== layerName
-          ? `this version has no layer “${wantedLayerName}”`
-          : null;
-      // The status line is DOM; update it outside the draw call.
-      setTimeout(() => this.renderStatus(), 0);
-    }
-    return path;
+    const entry = this.outline(p, wantedLayerName || null, location);
+    await entry.done;
+    this.previewPathFor(wantedLayerName, location);
+    return entry.result;
   }
 
   // Paths of the old version for the other sources shown on the canvas
   // (sceneSettings.editingLayers and backgroundLayers, keyed by layer name
-  // or, for a source without its own layer, by font source identifier).
+  // or, for a source without its own layer, by font source identifier):
+  // each layer as it is, at its source's position, as Fontra draws them.
   // Sources the old version does not have are skipped. Synchronous, cached.
-  previewOtherPaths(primaryLayerName) {
+  previewOtherPaths() {
     const p = this.activePreview;
     if (!p?.ready || p.error) return [];
     const main = p.glyphs.get(p.glyphName);
@@ -1950,7 +1901,7 @@ class HiveHistoryPanel extends HTMLElement {
       ...Object.keys(settings.editingLayers || {}),
       ...Object.keys(settings.backgroundLayers || {}),
     ];
-    const primary = pickLayerName(main, primaryLayerName);
+    const primary = p.shown?.layerName ?? null;
     const names = [];
     for (const key of keys) {
       const layerName = matchLayerName(main, key);
@@ -1958,14 +1909,9 @@ class HiveHistoryPanel extends HTMLElement {
         names.push(layerName);
       }
     }
-    const paths = names.map((layerName) => {
-      let path = p.paths.get(layerName);
-      if (!path) {
-        path = buildLayerPath(main, layerName, (name) => p.glyphs.get(name));
-        p.paths.set(layerName, path);
-      }
-      return path;
-    });
+    const paths = names
+      .map((layerName) => this.outline(p, layerName, null).result?.path)
+      .filter(Boolean);
     const summary = names.join("\n");
     if (p.otherLayers !== summary) {
       p.otherLayers = summary;
@@ -2002,7 +1948,7 @@ if (!customElements.get("hive-history-panel")) {
 }
 
 // Exported for tests (tests/test_plugin_js.py renders them in a headless browser).
-export { appendContour, buildLayerPath, matchLayerName, pickLayerName, transformFromDecomposed };
+export { appendContour, matchLayerName, pickLayerName };
 
 export function init(editor, pluginPath) {
   // Which file the editor actually loaded (handy when a browser cache is suspected).

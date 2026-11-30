@@ -1,0 +1,137 @@
+{
+"name": "t",
+"sources": [
+{
+"name": "Regular",
+"layerName": "regular",
+"locationBase": "regular",
+"location": {}
+},
+{
+"name": "Bold",
+"layerName": "bold",
+"locationBase": "bold",
+"location": {}
+}
+],
+"layers": {
+"regular": {
+"glyph": {
+"path": {
+"contours": []
+},
+"components": [
+{
+"name": "stem",
+"transformation": {
+"translateX": 40,
+"translateY": 0,
+"rotation": 0,
+"scaleX": 1,
+"scaleY": 1,
+"skewX": 0,
+"skewY": 0,
+"tCenterX": 0,
+"tCenterY": 0
+},
+"location": {
+"height": 700
+}
+},
+{
+"name": "bar",
+"transformation": {
+"translateX": 0,
+"translateY": 450,
+"rotation": 0,
+"scaleX": 1,
+"scaleY": 1,
+"skewX": 0,
+"skewY": 0,
+"tCenterX": 0,
+"tCenterY": 0
+},
+"location": {
+"length": 380
+}
+},
+{
+"name": "hook",
+"transformation": {
+"translateX": 120,
+"translateY": 0,
+"rotation": 0,
+"scaleX": 0.8,
+"scaleY": 0.8,
+"skewX": 0,
+"skewY": 0,
+"tCenterX": 0,
+"tCenterY": 0
+},
+"location": {}
+}
+],
+"xAdvance": 420
+}
+},
+"bold": {
+"glyph": {
+"path": {
+"contours": []
+},
+"components": [
+{
+"name": "stem",
+"transformation": {
+"translateX": 30,
+"translateY": 0,
+"rotation": 0,
+"scaleX": 1,
+"scaleY": 1,
+"skewX": 0,
+"skewY": 0,
+"tCenterX": 0,
+"tCenterY": 0
+},
+"location": {
+"height": 650
+}
+},
+{
+"name": "bar",
+"transformation": {
+"translateX": 0,
+"translateY": 430,
+"rotation": 0,
+"scaleX": 1,
+"scaleY": 1,
+"skewX": 0,
+"skewY": 0,
+"tCenterX": 0,
+"tCenterY": 0
+},
+"location": {
+"length": 460
+}
+},
+{
+"name": "hook",
+"transformation": {
+"translateX": 230,
+"translateY": 0,
+"rotation": 0,
+"scaleX": 0.8,
+"scaleY": 0.8,
+"skewX": 0,
+"skewY": 0,
+"tCenterX": 0,
+"tCenterY": 0
+},
+"location": {}
+}
+],
+"xAdvance": 540
+}
+}
+}
+}

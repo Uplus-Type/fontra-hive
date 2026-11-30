@@ -17,7 +17,8 @@
 //     how each compares with the default branch; switch branch (the same
 //     view on the other branch), make a new branch, delete one, bring back
 //     a deleted one; merge a branch into the default one, or bring it up to
-//     date from it (a dialog with the conflicts drawn side by side); keep a
+//     date from it (a dialog with the conflicts drawn side by side, as
+//     Fontra draws them: plugin/versionglyph.js); keep a
 //     branch to some people ("Who can edit this branch…", a lock before
 //     its name);
 //   - on a branch the person may not write (the default branch the project
@@ -753,31 +754,53 @@ const FILE_LABELS = {
   "features.txt": "OpenType features",
 };
 
-// A glyph at a commit, with the glyphs it uses as components (recursively).
-async function loadGlyphWithComponents(projectName, glyphName, ref, cache, depth = 0) {
-  const key = `${ref}/${glyphName}`;
-  if (cache.has(key)) return cache.get(key);
-  let glyph = null;
-  try {
-    const query = new URLSearchParams({ glyph: glyphName, ref });
-    glyph = await api(`/api/hive/projects/${encodeURIComponent(projectName)}/glyph?${query}`);
-  } catch (error) {
-    glyph = null;
-  }
-  cache.set(key, glyph);
-  if (glyph && depth < 8) {
-    const names = new Set();
-    for (const layer of Object.values(glyph.layers || {})) {
-      for (const component of layer.glyph?.components || []) names.add(component.name);
+// The drawing of the glyphs at a commit (client/plugin/versionglyph.js):
+// the same as the history panel's, with Fontra's classes on Fontra's pages,
+// by the server elsewhere (the project list). One per dialog: `cache` keeps,
+// per commit, the glyphs loaded and the font's axes.
+function versionDrawer(projectName, cache) {
+  const base = `/api/hive/projects/${encodeURIComponent(projectName)}`;
+  let module = null;
+  const json = async (route, params) => {
+    try {
+      return await api(`${base}/${route}?${new URLSearchParams(params)}`);
+    } catch (error) {
+      return null;
     }
-    for (const name of names) await loadGlyphWithComponents(projectName, name, ref, cache, depth + 1);
-  }
-  return glyph;
+  };
+  return async (glyphName, ref, layerName) => {
+    module = module || (await import(new URL("../plugin/versionglyph.js", import.meta.url)));
+    let version = cache.get(ref);
+    if (!version) {
+      version = { glyphs: new Map(), fontData: null };
+      const fontController = module.pageFontController();
+      version.fontData = fontController ? json("font-axes", { ref }) : Promise.resolve(null);
+      cache.set(ref, version);
+    }
+    await module.loadVersionGlyphs(glyphName, (name) => json("glyph", { glyph: name, ref }), version.glyphs);
+    const glyph = version.glyphs.get(glyphName);
+    const layer = glyph ? conflictLayer(glyph, null, module.pickLayerName) : null;
+    return {
+      glyph,
+      module,
+      draw: async (wantedLayer) =>
+        glyph
+          ? await module.drawVersionGlyph({
+              glyphName,
+              glyphs: version.glyphs,
+              fontData: await version.fontData,
+              layerName: wantedLayer || layer,
+              fetchOutline: (params) => json("glyph-outline", { ...params, ref }),
+            })
+          : null,
+    };
+  };
 }
 
-// Draw one layer of a glyph in a canvas, fitted: its outline's bounds and its
-// advance width, with a baseline.
-function drawGlyph(canvas, glyph, layerName, ref, cache, plugin) {
+// Draw a glyph as it was (versionDrawer's drawing) in a canvas, fitted: its
+// outline's bounds and its advance width, with a baseline. What could not
+// be drawn as it was is said in the canvas's title.
+function drawOutline(canvas, result, emptyText) {
   const context = canvas.getContext("2d");
   const ratio = window.devicePixelRatio || 1;
   const width = canvas.clientWidth || 150;
@@ -786,37 +809,19 @@ function drawGlyph(canvas, glyph, layerName, ref, cache, plugin) {
   canvas.height = height * ratio;
   context.scale(ratio, ratio);
   const color = getComputedStyle(canvas).color || "black";
-  if (!glyph || !layerName) {
+  canvas.hiveOutline = result; // for the tests
+  if (!result) {
     context.fillStyle = color;
     context.globalAlpha = 0.5;
     context.font = "13px fontra-ui-regular, sans-serif";
     context.textAlign = "center";
-    context.fillText(glyph ? "no such layer" : "deleted", width / 2, height / 2);
+    context.fillText(emptyText, width / 2, height / 2);
     return;
   }
-  const getGlyph = (name) => cache.get(`${ref}/${name}`);
-  // Bounds: the points of the layer and of its components, transformed.
-  let xMin = 0, xMax = glyph.layers[layerName]?.glyph?.xAdvance || 500, yMin = -200, yMax = 800;
-  const visit = (g, name, matrix, depth) => {
-    const layerGlyph = g?.layers?.[name]?.glyph;
-    if (!layerGlyph) return;
-    for (const contour of layerGlyph.path?.contours || []) {
-      for (const point of contour.points || []) {
-        const q = matrix.transformPoint(new DOMPoint(point.x, point.y));
-        xMin = Math.min(xMin, q.x); xMax = Math.max(xMax, q.x);
-        yMin = Math.min(yMin, q.y); yMax = Math.max(yMax, q.y);
-      }
-    }
-    if (depth > 8) return;
-    for (const component of layerGlyph.components || []) {
-      const base = getGlyph(component.name);
-      const baseLayer = base && plugin.pickLayerName(base, name);
-      if (baseLayer) {
-        visit(base, baseLayer, matrix.multiply(plugin.transformFromDecomposed(component.transformation)), depth + 1);
-      }
-    }
-  };
-  visit(glyph, layerName, new DOMMatrix(), 0);
+  canvas.title = result.notes.length ? `Drawn as it was, except: ${result.notes.join("; ")}.` : "";
+  let { xMin, xMax, yMin, yMax } = outlineBoundsOf(result);
+  yMin = Math.min(yMin, -200);
+  yMax = Math.max(yMax, 800);
   const margin = 8;
   const scale = Math.min((width - 2 * margin) / (xMax - xMin || 1), (height - 2 * margin) / (yMax - yMin || 1));
   context.translate((width - (xMax - xMin) * scale) / 2 - xMin * scale, (height + (yMax - yMin) * scale) / 2 + yMin * scale);
@@ -830,7 +835,24 @@ function drawGlyph(canvas, glyph, layerName, ref, cache, plugin) {
   context.stroke();
   context.globalAlpha = 1;
   context.fillStyle = color;
-  context.fill(plugin.buildLayerPath(glyph, layerName, getGlyph));
+  context.fill(result.path);
+}
+
+function outlineBoundsOf(result) {
+  let xMin = 0;
+  let xMax = result.xAdvance || 500;
+  let yMin = Infinity;
+  let yMax = -Infinity;
+  for (const contour of result.contours || []) {
+    for (const point of contour.points || []) {
+      xMin = Math.min(xMin, point.x);
+      xMax = Math.max(xMax, point.x);
+      yMin = Math.min(yMin, point.y);
+      yMax = Math.max(yMax, point.y);
+    }
+  }
+  if (yMin === Infinity) [yMin, yMax] = [0, 0];
+  return { xMin, xMax, yMin, yMax };
 }
 
 // "Merge X into Y": what the merge brings, the conflicts with both versions
@@ -843,8 +865,7 @@ export function openMergeDialog(projectName, { from, into, onMerged, onDone, tit
   const body = el("div", {}, [el("p", { class: "note" }, ["Looking at the changes…"])]);
   dialog.append(body);
   const base = `/api/hive/projects/${encodeURIComponent(projectName)}`;
-  const cache = new Map();
-  let plugin = null;
+  const drawer = versionDrawer(projectName, new Map());
 
   const load = async () => {
     body.replaceChildren(el("p", { class: "note" }, ["Looking at the changes…"]));
@@ -939,10 +960,11 @@ export function openMergeDialog(projectName, { from, into, onMerged, onDone, tit
           if (canvas) {
             const glyphName = conflict.glyph;
             (async () => {
-              plugin = plugin || (await import(new URL("../plugin/init.js", import.meta.url)));
-              const glyph = glyphName ? await loadGlyphWithComponents(projectName, glyphName, ref, cache) : null;
-              drawGlyph(canvas, glyph, conflictLayer(glyph, conflict.parts, plugin.pickLayerName), ref, cache, plugin);
-            })().catch(() => {});
+              const version = glyphName ? await drawer(glyphName, ref) : null;
+              if (!version?.glyph) return drawOutline(canvas, null, "deleted");
+              const layerName = conflictLayer(version.glyph, conflict.parts, version.module.pickLayerName);
+              drawOutline(canvas, await version.draw(layerName), "no such layer");
+            })().catch((error) => console.warn("Fontra Hive: a conflict could not be drawn", error));
           }
           return button;
         };

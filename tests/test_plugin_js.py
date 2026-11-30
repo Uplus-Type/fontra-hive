@@ -112,6 +112,19 @@ async () => {
       const data = state.glyphs[q.ref];
       return data && q.glyph === "A" ? json(data) : new Response("", { status: 404 });
     }
+    // The server's drawing (versionglyph.py), for a page without Fontra's
+    // classes, as this fake editor is: the layer asked for as it is, else
+    // the default source's.
+    if (route === "glyph-outline") {
+      const data = state.glyphs[q.ref];
+      if (!data || q.glyph !== "A") return new Response("", { status: 404 });
+      const isDefault = (s) => !s.locationBase && !Object.keys(s.location || {}).length;
+      const layerName = data.layers[q.layer] ? q.layer
+        : (data.sources.find(isDefault) || data.sources[0]).layerName;
+      return json({ glyph: "A", layerName, sourceName: null, xAdvance: 500,
+        contours: data.layers[layerName]?.glyph?.path?.contours || [],
+        missing: [], errors: [] });
+    }
     return new Response("", { status: 404 });
   };
   const sceneSettings = { selectedGlyphName: "A", editingLayers: {}, backgroundLayers: {} };
@@ -138,7 +151,21 @@ async () => {
   window.rowFor = (c) => window.panel.shadowRoot.querySelector(`[data-sha="${sha(c)}"]`);
   window.restoreButton = () => window.panel.statusElement.querySelector("button.restore");
   window.statusText = () => window.panel.shadowRoot.querySelector(".status").textContent;
-  window.drawCall = (positional = false) => {
+  // Draws, waits for the drawings that draw started (computed once, then
+  // kept), and draws again: what the canvas shows a moment later.
+  window.drawCall = async (positional = false) => {
+    if (!window.drawOnce(positional)) return null;
+    const p = window.panel.activePreview;
+    if (p) {
+      await p.loaded;
+      window.drawOnce(positional);
+      await Promise.all([...p.outlines.values()].map((e) => e.done));
+      window.drawOnce(positional);
+      await Promise.all([...p.outlines.values()].map((e) => e.done));
+    }
+    return window.drawOnce(positional);
+  };
+  window.drawOnce = (positional = false) => {
     const def = editor.visualizationLayers.definitions[0];
     const selected = def.selectionFunc({ glyphsBySelectionMode: {
       editing: [{ glyphName: sceneSettings.selectedGlyphName }] } });
@@ -182,15 +209,15 @@ def test_pure_helpers_render_paths(page):
               { points: [{ x: 10, y: 10 }, { x: 90, y: 10 }, { x: 50, y: 90 }], isClosed: true },
             ] } } }, bold: {} },
           };
-          const path = m.buildLayerPath(glyph, "reg", () => null);
+          const path = new Path2D();
+          for (const contour of glyph.layers.reg.glyph.path.contours) m.appendContour(path, contour);
           return {
             picked: m.pickLayerName(glyph, "missing"),
             inside: ctx.isPointInPath(path, 50, 30),
             outside: ctx.isPointInPath(path, 5, 80),
-            moved: m.transformFromDecomposed({ translateX: 5 }).e,
           };
         }""")
-    assert result == {"picked": "reg", "inside": True, "outside": False, "moved": 5}
+    assert result == {"picked": "reg", "inside": True, "outside": False}
 
 
 def test_rows_are_grouped_under_snapshots(page):
@@ -717,13 +744,14 @@ def test_a_commented_version_is_drawn_on_the_comments_source(page):
     )
     page.evaluate("wait(100)")
     # The canvas shows another source ("Bold"): the comment's layer is drawn.
+    assert page.evaluate("panel.previewOutline('Bold').then((r) => !!r.path)")
     assert page.evaluate("!!panel.previewPathFor('Bold')")
     assert page.evaluate("panel.pinned.shownLayer") == "default"
     assert page.evaluate("panel.pinned.layerNote") is None
     # A row clicked afterwards follows the canvas again.
     page.evaluate("rowFor('2').click()")
     page.evaluate("wait(100)")
-    page.evaluate("panel.previewPathFor('Bold')")
+    page.evaluate("panel.previewOutline('Bold')")
     assert "no layer" in page.evaluate("panel.pinned.layerNote")
 
 

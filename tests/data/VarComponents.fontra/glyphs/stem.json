@@ -1,0 +1,167 @@
+{
+"name": "stem",
+"axes": [
+{
+"name": "height",
+"minValue": 300,
+"defaultValue": 500,
+"maxValue": 800
+}
+],
+"sources": [
+{
+"name": "Regular",
+"layerName": "regular",
+"locationBase": "regular",
+"location": {}
+},
+{
+"name": "Bold",
+"layerName": "bold",
+"locationBase": "bold",
+"location": {}
+},
+{
+"name": "Regular tall",
+"layerName": "regular-tall",
+"locationBase": "regular",
+"location": {
+"height": 800
+}
+},
+{
+"name": "Bold tall",
+"layerName": "bold-tall",
+"locationBase": "bold",
+"location": {
+"height": 800
+}
+}
+],
+"layers": {
+"regular": {
+"glyph": {
+"path": {
+"contours": [
+{
+"points": [
+{
+"x": 0,
+"y": 0
+},
+{
+"x": 80,
+"y": 0
+},
+{
+"x": 80,
+"y": 500
+},
+{
+"x": 0,
+"y": 500
+}
+],
+"isClosed": true
+}
+]
+},
+"components": [],
+"xAdvance": 80
+}
+},
+"bold": {
+"glyph": {
+"path": {
+"contours": [
+{
+"points": [
+{
+"x": 0,
+"y": 0
+},
+{
+"x": 200,
+"y": 0
+},
+{
+"x": 200,
+"y": 500
+},
+{
+"x": 0,
+"y": 500
+}
+],
+"isClosed": true
+}
+]
+},
+"components": [],
+"xAdvance": 200
+}
+},
+"regular-tall": {
+"glyph": {
+"path": {
+"contours": [
+{
+"points": [
+{
+"x": 0,
+"y": 0
+},
+{
+"x": 80,
+"y": 0
+},
+{
+"x": 80,
+"y": 800
+},
+{
+"x": 0,
+"y": 800
+}
+],
+"isClosed": true
+}
+]
+},
+"components": [],
+"xAdvance": 80
+}
+},
+"bold-tall": {
+"glyph": {
+"path": {
+"contours": [
+{
+"points": [
+{
+"x": 0,
+"y": 0
+},
+{
+"x": 200,
+"y": 0
+},
+{
+"x": 200,
+"y": 800
+},
+{
+"x": 0,
+"y": 800
+}
+],
+"isClosed": true
+}
+]
+},
+"components": [],
+"xAdvance": 200
+}
+}
+}
+}

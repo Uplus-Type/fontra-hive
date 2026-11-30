@@ -328,14 +328,23 @@ and is served by the Fontra server itself under `/hive/plugin/`.
   comes back to the pinned one). A version not yet loaded is fetched after
   120 ms of hover, so sweeping over the list costs nothing; loaded versions
   (the eight most recent ones are fetched in the background when the list
-  is shown) appear at once. The layer shown is the
-  one being edited when the old version has it, otherwise its default
-  source layer (the preview bar under the list says which; that bar has a
-  fixed place and height, so hovering never moves the rows); components are resolved
-  against the same version. Other sources shown with the glyph (several
-  sources edited at once, or background sources) get the old version's
-  outline too, when that version has them. The overlay is a visualization
-  layer added at runtime, below the editing nodes.
+  is shown) appear at once. The old version is drawn as Fontra draws it
+  (`client/plugin/versionglyph.js`), with Fontra's own classes called on
+  that version's data: at the canvas's position (the source shown, or
+  between sources), the layer being edited as it is when the old version
+  has it; each component is its base glyph *of the same version*,
+  instantiated at the parent's position completed by the component's own
+  axes, then transformed, recursively; the font's axes and sources are
+  those of that version (route `font-axes`). What cannot be drawn as it
+  was (a layer or a base glyph the version lacks, a position outside its
+  axes) is said in the preview bar, which has a fixed place and height, so
+  hovering never moves the rows. Other sources shown with the glyph
+  (several sources edited at once, or background sources) get the old
+  version's outline too, when that version has them. The overlay is a
+  visualization layer added at runtime, below the editing nodes. A merge's
+  conflicts are drawn by the same function; on Hive's project list, where
+  Fontra's client is not loaded, the server draws them with Fontra's Python
+  classes (route `glyph-outline`, `versionglyph.py`).
 - **Restore this version.** With a version pinned, "Restore" in the
   preview bar (click twice: the button asks to confirm) makes the server commit that
   glyph file again on top of the branch. Nothing is rewritten or deleted:
@@ -439,6 +448,8 @@ Routes used by the panel (also handy from the command line):
 GET  /api/hive/projects/<name>/head?branch=main
 GET  /api/hive/projects/<name>/log?branch=main&glyph=A&limit=50
 GET  /api/hive/projects/<name>/glyph?glyph=A&ref=<sha|branch|tag>
+GET  /api/hive/projects/<name>/font-axes?ref=<sha|branch|tag>
+GET  /api/hive/projects/<name>/glyph-outline?glyph=A&ref=…[&layer=bold][&location={"weight":140}]
 GET    /api/hive/projects/<name>/branches
 POST   /api/hive/projects/<name>/branches?name=bold&from=<branch|snapshot/<name>|sha>
 DELETE /api/hive/projects/<name>/branches?branch=bold
