@@ -35,6 +35,8 @@ from dulwich.object_store import iter_tree_contents
 from dulwich.objects import Blob, Commit, Tag
 from dulwich.repo import Repo
 
+from .yielding import pause
+
 DEFAULT_BRANCH = "main"
 FILE_MODE = 0o100644
 DIR_MODE = stat.S_IFDIR
@@ -600,6 +602,7 @@ class GitRepoStore:
         store = self.repo.object_store
         tree = self.repo[self.repo[_b(commit_sha)].tree]
         for entry in iter_tree_contents(store, tree.id):
+            pause()  # a CJK font: tens of thousands (yielding)
             result[_s(entry.path)] = _s(entry.sha)
         return result
 

@@ -13,7 +13,10 @@ diff, the merge preview and the merge's domain check):
 - identical requests in progress (same key) share one computation;
 - a time limit, when one is given, counted from the start of the
   computation, never from the moment the request entered the queue: a
-  request that only waited is never told it takes too long.
+  request that only waited is never told it takes too long;
+- the computations running are counted (:mod:`fontra_hive.yielding`): a
+  long one (a merge preview of a CJK branch) rests now and then while
+  another runs, so that a short one is not made to wait.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Hashable
 
 from aiohttp import web
+
+from . import yielding
 
 # One person never holds every thread: one is always left to the others.
 THREADS = 3
@@ -101,7 +106,12 @@ class HistoryWork:
 
         def call():
             loop.call_soon_threadsafe(_set, started, time.monotonic())
-            return function(*args)
+            # Counted while it runs: the long ones make room (yielding.pause).
+            yielding.working(1)
+            try:
+                return function(*args)
+            finally:
+                yielding.working(-1)
 
         work = loop.run_in_executor(self.executor, call)
         if timeout is None:

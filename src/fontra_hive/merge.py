@@ -34,6 +34,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
+from .yielding import pause
+
 MISSING = object()  # a key or file that is not there
 
 GLYPH_INFO_FILE = "glyph-info.csv"
@@ -395,6 +397,7 @@ def merge_trees(
     resolutions = dict(resolutions or {})
     result = MergeResult()
     for path in sorted(set(base) | set(ours) | set(theirs)):
+        pause()
         b, o, t = base.get(path), ours.get(path), theirs.get(path)
         if o == t or t == b:
             if o != b:
@@ -573,6 +576,7 @@ class UnitMerge:
     def paths(self):
         """The files the branch changed and the target does not hold."""
         for path in sorted(set(self.base) | set(self.theirs)):
+            pause()
             b, o, t = self.base.get(path), self.ours.get(path), self.theirs.get(path)
             if t != b and t != o:
                 yield path
