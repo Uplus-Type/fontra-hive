@@ -1,0 +1,305 @@
+"""A selection of a branch's changes (fontra_hive.mergeselect): each rule
+alone and together, the exclusions, by hand, what matched nothing, what
+travels together. On a catalog written by hand (tests/data), the one the
+browser's port is checked against (test_merge_select_js.py)."""
+
+import json
+
+import pytest
+
+from conftest import DATA_DIR
+from fontra_hive import mergeselect
+from fontra_hive.mergeselect import SelectionError, dependencies, describe, resolve
+
+CATALOG = json.loads((DATA_DIR / "merge-select-catalog.json").read_text(encoding="utf-8"))
+CASES = json.loads((DATA_DIR / "merge-select-cases.json").read_text(encoding="utf-8"))
+
+
+def units(selection):
+    return [tuple(u) for u in resolve(selection, CATALOG)["units"]]
+
+
+def glyphs_of(selection):
+    """The glyphs with a unit taken."""
+    return sorted({u[1] for u in units(selection) if u[0] in ("glyph", "source")})
+
+
+def case(name):
+    return next(c["selection"] for c in CASES if c["name"] == name)
+
+
+ALL = [tuple(u["key"]) for u in CATALOG["units"]]
+
+
+def test_everything_and_nothing():
+    assert units(case("everything")) == ALL
+    assert units(case("nothing")) == []
+    assert units({"include": []}) == []
+
+
+def test_a_glyph_set_and_the_names_it_does_not_find():
+    result = resolve(case("glyph set"), CATALOG)
+    assert glyphs_of(case("glyph set")) == ["A", "uni4E00", "uni6C35"]
+    assert result["unmatched"] == [
+        {"count": 1, "entries": ["uni9999"], "part": "include", "index": 0}
+    ]
+
+
+def test_a_unicode_block_and_ranges():
+    assert glyphs_of(case("block")) == ["uni4E00", "uni4E01", "uni4E01.new", "uni6C35", "uni6C38"]
+    # Glyphs the branch did not change are in the selection, not in the units.
+    assert "uni6771" in resolve(case("block"), CATALOG)["glyphs"]
+    assert glyphs_of(case("ranges")) == ["uni1F600", "uni4E00"]
+    with pytest.raises(SelectionError):
+        resolve({"include": [{"type": "unicode", "block": "Klingon"}]}, CATALOG)
+    with pytest.raises(SelectionError):
+        resolve({"include": [{"type": "unicode", "ranges": "4E00"}]}, CATALOG)
+
+
+def test_a_list_pasted():
+    result = resolve(case("list"), CATALOG)
+    assert glyphs_of(case("list")) == ["A", "B", "uni1F600", "uni4E00", "uni6C35", "uni6C38"]
+    # "永東國": a glyph per character, by the cmap.
+    assert {"uni6771", "uni570B"} <= set(result["glyphs"])
+    # Comments and blank lines are not entries; what matched nothing is
+    # counted and named, never left out silently.
+    assert result["unmatched"] == [
+        {"count": 2, "entries": ["nothing-here", "U+0000"], "part": "include", "index": 0}
+    ]
+    # Fontra's glyph sets: a name and its code point on one line.
+    assert resolve(case("list with names and code points"), CATALOG)["glyphs"] == [
+        "A",
+        "a",
+        "uni4E01.new",
+    ]
+
+
+def test_the_limits_of_a_list():
+    with pytest.raises(SelectionError, match="1 MB"):
+        mergeselect.list_lines("A\n" * 600_000)
+    with pytest.raises(SelectionError, match="100,000"):
+        mergeselect.list_lines("\n" * 100_000)
+    assert mergeselect.list_lines("A\n" * 50_000)[-1] == (50_000, "A")
+
+
+def test_a_pattern():
+    assert glyphs_of(case("pattern")) == ["A.vert", "uni4E00", "uni4E01", "uni4E01.new"]
+    assert glyphs_of(case("pattern question mark")) == ["A", "B"]
+    with pytest.raises(SelectionError):
+        resolve({"include": [{"type": "pattern", "pattern": " "}]}, CATALOG)
+
+
+def test_a_status_takes_sources_not_glyphs():
+    assert units(case("status")) == [
+        ("source", "A", "Light/foreground"),
+        ("source", "A.vert", "Light/foreground"),
+        ("source", "B", "Light/foreground"),
+        ("source", "B", "Bold/foreground"),
+        ("source", "uni1F600", "Light/foreground"),
+    ]
+    # Not A's own keys, nor its Bold (status 1).
+    assert ("glyph", "A") not in units(case("status"))
+    assert units(case("status as text")) == [
+        ("source", "uni6C35", "Light/foreground"),
+        ("source", "uni6C38", "Light/foreground"),
+    ]
+
+
+def test_a_source_by_name_or_by_axis():
+    assert units(case("source by name")) == [
+        ("source", "A", "Bold/foreground"),
+        ("source", "B", "Bold/foreground"),
+        ("source", "B", "B-local"),
+    ]
+    assert units(case("source by axis")) == [
+        ("source", "A", "Bold/foreground"),
+        ("source", "B", "Bold/foreground"),
+    ]
+    assert units(case("source by local axis")) == [("source", "B", "B-local")]
+
+
+def test_an_author_and_a_period():
+    assert glyphs_of(case("author")) == ["A", "B"]
+    assert glyphs_of(case("period")) == ["B", "uni4E01", "uni4E01.new", "uni6C35", "uni6C38"]
+
+
+def test_the_kerning_whole_or_of_the_glyphs_chosen():
+    assert units(case("kerning whole")) == [u for u in ALL if u[0] in ("pair", "group")]
+    # Both sides in the selection, a group when all its glyphs are.
+    assert [u for u in units(case("kerning of selected glyphs")) if u[0] in ("pair", "group")] == [
+        ("pair", "kern", "A", "V"),
+        ("pair", "kern", "@O", "A"),
+        ("pair", "kern", "@O", "V"),
+        ("group", "kern", "1", "O"),
+    ]
+    assert [
+        u for u in units(case("kerning of selected glyphs, a group not whole")) if u[0] == "pair"
+    ] == [("pair", "kern", "A", "V")]
+    # A glyph excluded takes its pairs out with it.
+    assert [
+        u
+        for u in units(case("kerning of selected glyphs, then excluded"))
+        if u[0] in ("pair", "group")
+    ] == [("pair", "kern", "@O", "A"), ("group", "kern", "1", "O")]
+
+
+def test_the_glyph_info_of_the_glyphs_chosen():
+    assert [u for u in units(case("glyph info of selected glyphs")) if u[0] == "info"] == [
+        ("info", "uni4E00"),
+        ("info", "uni4E01"),
+        ("info", "uni4E01.new"),
+    ]
+    with pytest.raises(SelectionError):
+        resolve(
+            {"include": [{"type": "area", "area": "fontInfo", "of": "selectedGlyphs"}]}, CATALOG
+        )
+
+
+def test_exclusions_and_areas():
+    taken = units(case("everything except font settings"))
+    assert [u for u in taken if u[0] == "fontData"] == [
+        ("fontData", "customData", "fontra.projectGlyphSets")
+    ]
+    assert ("file", "features.txt") not in taken
+    assert ("file", "notes/readme.txt") in taken
+    assert glyphs_of(case("glyphs except a pattern")) == ["A", "A.vert", "B"]
+    assert units(case("approved sources except A")) == [
+        ("source", "A.vert", "Light/foreground"),
+        ("source", "B", "Light/foreground"),
+        ("source", "B", "Bold/foreground"),
+        ("source", "uni1F600", "Light/foreground"),
+    ]
+    assert units(case("font info and plug-in data")) == [
+        ("fontData", "fontInfo"),
+        ("fontData", "customData", "fontra.projectGlyphSets"),
+        ("file", "notes/readme.txt"),
+    ]
+
+
+def test_by_hand():
+    assert units(case("by hand")) == [
+        ("glyph", "A"),
+        ("source", "A", "Light/foreground"),
+        ("source", "B", "Light/foreground"),
+        ("source", "B", "Bold/foreground"),
+        ("source", "B", "B-local"),
+        ("pair", "kern", "A", "V"),
+    ]
+    assert units(case("removed beats added")) == [
+        ("source", "B", "Light/foreground"),
+        ("source", "B", "Bold/foreground"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        [],
+        {"version": 2},
+        {"include": "everything"},
+        {"include": [{"type": "magic"}]},
+        {"include": [{"type": "area", "area": "kerning", "of": "everything"}]},
+        {"include": [{"type": "glyphSet", "name": "JIS 1"}]},
+        {"add": [3]},
+        {"include": [{"type": "list", "text": 3}]},
+    ],
+)
+def test_what_is_not_a_selection(selection):
+    with pytest.raises(SelectionError):
+        resolve(selection, CATALOG)
+
+
+def test_a_catalog_from_another_version():
+    with pytest.raises(SelectionError):
+        resolve({"include": [{"type": "everything"}]}, dict(CATALOG, version=2))
+
+
+def deps(*keys):
+    return dependencies([list(k) for k in keys], CATALOG)
+
+
+def test_a_glyph_made_travels_whole_with_its_row():
+    found = deps(("source", "uni4E00", "Light/foreground"))
+    assert sorted(map(tuple, found["added"])) == [("glyph", "uni4E00"), ("info", "uni4E00")]
+    # Its row alone brings the glyph too.
+    assert sorted(map(tuple, deps(("info", "uni4E00"))["added"])) == [
+        ("glyph", "uni4E00"),
+        ("source", "uni4E00", "Light/foreground"),
+    ]
+
+
+def test_a_renamed_glyph_travels_with_its_other_name():
+    found = deps(("glyph", "uni4E01"))
+    assert sorted(map(tuple, found["added"])) == [
+        ("glyph", "uni4E01.new"),
+        ("info", "uni4E01"),
+        ("info", "uni4E01.new"),
+        ("source", "uni4E01", "Light/foreground"),
+        ("source", "uni4E01.new", "Light/foreground"),
+    ]
+
+
+def test_a_glyph_with_its_background_image():
+    assert deps(("source", "B", "Light/foreground"))["added"] == [
+        ["file", "background-images/img-b.png"]
+    ]
+    assert deps(("source", "A", "Light/foreground"))["added"] == []
+
+
+def test_what_is_signalled():
+    found = deps(("source", "uni4E00", "Light/foreground"))["signalled"]
+    assert found["components"] == {
+        "glyphs": ["uni4E00"],
+        "components": ["uni6C35", "uni6C38"],
+    }
+    found = deps(
+        ("source", "uni6C35", "Light/foreground"), ("source", "uni6C38", "Light/foreground")
+    )
+    assert found["signalled"]["usedOnTarget"] == [
+        {"glyph": "uni6C35", "count": 486},
+        {"glyph": "uni6C38", "count": 12},
+    ]
+    assert found["signalled"]["components"] == {"glyphs": [], "components": []}
+    # features.txt naming glyphs the target will not have.
+    assert deps(("file", "features.txt"))["signalled"]["features"] == [
+        "uni4E00",
+        "uni4E01.new",
+        "uni570B",
+    ]
+    assert deps(("file", "features.txt"), ("glyph", "uni4E00"))["signalled"]["features"] == [
+        "uni4E01.new",
+        "uni570B",
+    ]
+
+
+def test_counts():
+    taken = units(case("status"))
+    assert mergeselect.counts([list(u) for u in taken], CATALOG) == {
+        "glyphs": 4,
+        "changedGlyphs": 9,
+        "areas": {"glyphs": 5},
+    }
+
+
+def test_in_words():
+    assert describe(case("everything except font settings")) == (
+        "everything; except font info, axes and sources, features, development status"
+    )
+    assert describe(case("kerning of selected glyphs")) == (
+        "a list of 4 lines, kerning of these glyphs"
+    )
+    assert describe(case("by hand")) == "A*; 2 added and 2 removed by hand"
+    assert describe({}) == "nothing"
+
+
+def test_the_lists_fingerprints():
+    found = mergeselect.list_fingerprints(case("list"))
+    assert found[0]["part"] == "include" and found[0]["entries"] == 7
+    assert len(found[0]["sha256"]) == 64
+
+
+def test_the_unicode_blocks_are_fonttools():
+    unicodedata = pytest.importorskip("fontTools.unicodedata")
+    for first, last, name in mergeselect.unicode_blocks():
+        assert unicodedata.block(chr(first)) == name
+        assert unicodedata.block(chr(last)) == name

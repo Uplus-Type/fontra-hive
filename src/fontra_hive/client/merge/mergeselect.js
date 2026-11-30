@@ -1,0 +1,516 @@
+// What a selective merge takes, in the browser: the same resolution of a
+// selection's rules as the server's (fontra_hive/mergeselect.py), on the
+// catalog `merge-preview` sends. A test (tests/test_merge_select_js.py)
+// checks that the two agree on the same data. Keep them in step: a change
+// here is a change there.
+//
+// The Unicode blocks come from ./unicode-blocks.json, the server's table:
+// loadUnicodeBlocks() fetches it once; resolve() takes it as an argument.
+//
+// Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
+
+export const SELECTION_VERSION = 1;
+export const CATALOG_VERSION = 1;
+export const MAX_LIST_BYTES = 1_000_000;
+export const MAX_LIST_LINES = 100_000;
+export const MAX_UNMATCHED_SAID = 50;
+export const GLYPH_RULES = ["glyphSet", "unicode", "list", "pattern", "author", "period"];
+export const UNIT_RULES = ["status", "source", "area", "everything"];
+export const RULES = [...GLYPH_RULES, ...UNIT_RULES];
+export const SELECTED_GLYPHS = "selectedGlyphs";
+const OF_SELECTED_GLYPHS_AREAS = ["kerning", "glyphInfo"];
+
+export class SelectionError extends Error {}
+
+let blocksPromise = null;
+
+export function loadUnicodeBlocks() {
+  if (!blocksPromise) {
+    const url = new URL("./unicode-blocks.json", import.meta.url);
+    blocksPromise = fetch(url).then((response) => response.json());
+  }
+  return blocksPromise;
+}
+
+// --- text: the same as the server's -------------------------------------------------
+
+const SPACE = new Set([" ", "\t", "\r", " ", "　", "﻿"]);
+const SEPARATORS = /[ \t 　,;]+/u;
+const INLINE_COMMENT = /[ \t 　]#.*$/u;
+const CODE_POINT = /^[Uu]\+([0-9A-Fa-f]{1,6})(?:\.\.[Uu]\+([0-9A-Fa-f]{1,6}))?$/;
+const NUMBER = /^-?[0-9]+(\.[0-9]+)?$/;
+const MAX_CODE_POINT = 0x10ffff;
+
+function strip(text) {
+  const chars = [...text];
+  let start = 0;
+  let end = chars.length;
+  while (start < end && SPACE.has(chars[start])) start++;
+  while (end > start && SPACE.has(chars[end - 1])) end--;
+  return chars.slice(start, end).join("");
+}
+
+// Python's order: by code point (JavaScript's own sort is by UTF-16 unit).
+export function compareNames(a, b) {
+  const x = [...a];
+  const y = [...b];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i].codePointAt(0) - y[i].codePointAt(0);
+    if (d) return d;
+  }
+  return x.length - y.length;
+}
+
+function sorted(names) {
+  return [...names].sort(compareNames);
+}
+
+export function parseCodePoints(token) {
+  const match = CODE_POINT.exec(token);
+  if (!match) return null;
+  const first = parseInt(match[1], 16);
+  const last = match[2] ? parseInt(match[2], 16) : first;
+  if (first > last || last > MAX_CODE_POINT) return null;
+  return [first, last];
+}
+
+export function parseRanges(text) {
+  const ranges = [];
+  for (const token of strip(text || "").split(SEPARATORS)) {
+    if (!token) continue;
+    const found = parseCodePoints(token);
+    if (!found) throw new SelectionError(`Not a code point or a range: ${token}`);
+    ranges.push(found);
+  }
+  return ranges;
+}
+
+export function listLines(text) {
+  if (typeof text !== "string") throw new SelectionError("A list is text.");
+  if (new TextEncoder().encode(text).length > MAX_LIST_BYTES) {
+    throw new SelectionError("A list is 1 MB at most.");
+  }
+  const lines = text.split("\n");
+  if (lines.length > MAX_LIST_LINES) {
+    throw new SelectionError("A list is 100,000 lines at most.");
+  }
+  const entries = [];
+  lines.forEach((raw, i) => {
+    let line = strip(raw);
+    if (!line || line.startsWith("#")) return;
+    line = strip(line.replace(INLINE_COMMENT, ""));
+    if (line) entries.push([i + 1, line]);
+  });
+  return entries;
+}
+
+function glob(pattern) {
+  let source = "";
+  for (const ch of pattern) {
+    source += ch === "*" ? ".*" : ch === "?" ? "." : ch.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
+  }
+  return new RegExp(`^(?:${source})$`, "su");
+}
+
+function number(value) {
+  if (typeof value === "number") return value;
+  if (typeof value === "string" && NUMBER.test(value)) return Number(value);
+  return null;
+}
+
+const keyOf = (unit) => JSON.stringify(unit);
+
+// --- the catalog ------------------------------------------------------------------------
+
+class Font {
+  constructor(catalog) {
+    if (!catalog || catalog.version !== CATALOG_VERSION) {
+      throw new SelectionError("This preview is from another version of Hive: look again.");
+    }
+    this.glyphMap = catalog.glyphMap || {};
+    this.glyphs = catalog.glyphs || {};
+    this.units = (catalog.units || []).map((u) => [u.key, u]);
+    this.groups = catalog.groups || {};
+    this.fontSources = catalog.fontSources || {};
+    this.featureGlyphs = catalog.featureGlyphs || [];
+    this.names = sorted(new Set([...Object.keys(this.glyphMap), ...Object.keys(this.glyphs)]));
+    this.byGlyph = new Map();
+    for (const [key, record] of this.units) {
+      if (record.glyph != null) {
+        if (!this.byGlyph.has(record.glyph)) this.byGlyph.set(record.glyph, []);
+        this.byGlyph.get(record.glyph).push(key);
+      }
+    }
+    this._cmap = null;
+  }
+
+  get cmap() {
+    if (!this._cmap) {
+      this._cmap = new Map();
+      for (const name of sorted(Object.keys(this.glyphMap))) {
+        for (const cp of this.glyphMap[name] || []) {
+          if (!this._cmap.has(cp)) this._cmap.set(cp, name);
+        }
+      }
+    }
+    return this._cmap;
+  }
+
+  has(name) {
+    return Object.prototype.hasOwnProperty.call(this.glyphMap, name);
+  }
+
+  isChanged(name) {
+    return Object.prototype.hasOwnProperty.call(this.glyphs, name);
+  }
+
+  codePoints(name) {
+    if (this.has(name)) return this.glyphMap[name] || [];
+    return (this.glyphs[name] || {}).codePoints || [];
+  }
+}
+
+// --- one rule ---------------------------------------------------------------------------
+
+function matchList(rule, font) {
+  const names = new Set();
+  const unmatched = [];
+  let count = 0;
+  for (const [, line] of listLines(rule.text ?? "")) {
+    const found = [];
+    if (font.has(line)) {
+      found.push(line);
+    } else {
+      for (const token of line.split(SEPARATORS)) {
+        if (!token) continue;
+        const cps = parseCodePoints(token);
+        if (cps) {
+          for (let cp = cps[0]; cp <= cps[1]; cp++) {
+            if (font.cmap.has(cp)) found.push(font.cmap.get(cp));
+          }
+        } else if (font.has(token)) {
+          found.push(token);
+        } else {
+          for (const ch of token) {
+            const cp = ch.codePointAt(0);
+            if (font.cmap.has(cp)) found.push(font.cmap.get(cp));
+          }
+        }
+      }
+    }
+    if (found.length) {
+      found.forEach((n) => names.add(n));
+    } else {
+      count++;
+      if (unmatched.length < MAX_UNMATCHED_SAID) unmatched.push(line);
+    }
+  }
+  return [names, { count, entries: unmatched }];
+}
+
+function glyphRule(rule, font, blocks) {
+  const kind = rule.type;
+  if (kind === "glyphSet") {
+    const listed = rule.glyphs;
+    if (!Array.isArray(listed) || !listed.every((n) => typeof n === "string")) {
+      throw new SelectionError("A glyph set comes with its glyph names.");
+    }
+    const names = new Set(listed.filter((n) => font.has(n) || font.isChanged(n)));
+    const missing = listed.filter((n) => !names.has(n));
+    return [names, { count: missing.length, entries: missing.slice(0, MAX_UNMATCHED_SAID) }];
+  }
+  if (kind === "unicode") {
+    let ranges;
+    if (rule.block != null) {
+      ranges = (blocks || []).filter((b) => b[2] === rule.block).map((b) => [b[0], b[1]]);
+      if (!ranges.length) throw new SelectionError(`No Unicode block called ${rule.block}.`);
+    } else {
+      ranges = parseRanges(rule.ranges || "");
+    }
+    const names = new Set(
+      font.names.filter((name) =>
+        font.codePoints(name).some((cp) => ranges.some(([lo, hi]) => lo <= cp && cp <= hi))
+      )
+    );
+    return [names, null];
+  }
+  if (kind === "list") return matchList(rule, font);
+  if (kind === "pattern") {
+    const patterns = strip(rule.pattern || "")
+      .split(SEPARATORS)
+      .filter((p) => p)
+      .map(glob);
+    if (!patterns.length) throw new SelectionError("A pattern, such as uni4E* or *.vert.");
+    return [new Set(font.names.filter((n) => patterns.some((p) => p.test(n)))), null];
+  }
+  if (kind === "author") {
+    const wanted = new Set(
+      (rule.authors || []).filter((a) => typeof a === "string").map((a) => a.toLowerCase())
+    );
+    const names = new Set();
+    for (const [name, glyph] of Object.entries(font.glyphs)) {
+      if ((glyph.authors || []).some((a) => wanted.has(a.toLowerCase()))) names.add(name);
+    }
+    return [names, null];
+  }
+  if (kind === "period") {
+    const since = number(rule.since);
+    const until = number(rule.until);
+    const names = new Set();
+    for (const [name, glyph] of Object.entries(font.glyphs)) {
+      const time = glyph.time;
+      if (time == null) continue;
+      if (since != null && time < since) continue;
+      if (until != null && time > until) continue;
+      names.add(name);
+    }
+    return [names, null];
+  }
+  throw new SelectionError(`No rule called ${JSON.stringify(kind)}.`);
+}
+
+function sourceMatches(rule, glyph, key, font) {
+  const source = (glyph.sources || {})[key] || {};
+  if (rule.type === "status") {
+    const wanted = new Set((rule.statuses || []).map(number).filter((s) => s != null));
+    const status = number(source.status);
+    return status != null && wanted.has(status);
+  }
+  const base = source.locationBase;
+  const fontSource = base ? font.fontSources[base] || {} : {};
+  if (rule.names != null) {
+    const names = new Set((rule.names || []).filter((n) => typeof n === "string"));
+    return [source.name, base, fontSource.name].some((n) => typeof n === "string" && names.has(n));
+  }
+  const axis = rule.axis;
+  const value = number(rule.value);
+  const location = { ...(fontSource.location || {}), ...(source.location || {}) };
+  if (value == null || !Object.prototype.hasOwnProperty.call(location, axis)) return false;
+  return number(location[axis]) === value;
+}
+
+function unitRule(rule, key, record, font) {
+  const kind = rule.type;
+  if (kind === "everything") return true;
+  if (kind === "area") return record.area === rule.area;
+  if (kind === "status" || kind === "source") {
+    if (key[0] !== "source") return false;
+    return sourceMatches(rule, font.glyphs[key[1]] || {}, key[2], font);
+  }
+  return false;
+}
+
+function sideIn(font, kernType, side, name, glyphs) {
+  const groups = (font.groups[kernType] || {})[side] || {};
+  const has = (n) => Object.prototype.hasOwnProperty.call(groups, n);
+  let group = null;
+  if (name.startsWith("@") && has(name.slice(1))) group = groups[name.slice(1)];
+  else if (has(name) && !font.has(name)) group = groups[name];
+  if (group !== null) return group.length > 0 && group.every((m) => glyphs.has(m));
+  return glyphs.has(name);
+}
+
+function ofSelected(rule, key, record, font, glyphs) {
+  const area = rule.area;
+  if (record.area !== area) return false;
+  if (area === "glyphInfo") return key[0] === "info" && glyphs.has(key[1]);
+  if (key[0] === "pair") {
+    return sideIn(font, key[1], "1", key[2], glyphs) && sideIn(font, key[1], "2", key[3], glyphs);
+  }
+  if (key[0] === "group") {
+    const members = ((font.groups[key[1]] || {})[key[2]] || {})[key[3]] || [];
+    return members.length > 0 && members.every((m) => glyphs.has(m));
+  }
+  return false;
+}
+
+function check(selection) {
+  if (!selection || typeof selection !== "object" || Array.isArray(selection)) {
+    throw new SelectionError("A selection is an object.");
+  }
+  if ((selection.version ?? SELECTION_VERSION) !== SELECTION_VERSION) {
+    throw new SelectionError("This selection is from another version of Hive.");
+  }
+  for (const part of ["include", "exclude", "add", "remove"]) {
+    if (!Array.isArray(selection[part] ?? [])) throw new SelectionError(`${part}: a list.`);
+  }
+  for (const part of ["include", "exclude"]) {
+    for (const rule of selection[part] ?? []) {
+      if (!rule || typeof rule !== "object" || !RULES.includes(rule.type)) {
+        throw new SelectionError(`No rule called ${JSON.stringify(rule?.type ?? rule)}.`);
+      }
+      if (rule.type === "area" && rule.of != null && rule.of !== SELECTED_GLYPHS) {
+        throw new SelectionError("An area is taken whole, or for the selected glyphs.");
+      }
+      if (rule.of === SELECTED_GLYPHS && !OF_SELECTED_GLYPHS_AREAS.includes(rule.area)) {
+        throw new SelectionError("Only the kerning and the glyph info go with the selected glyphs.");
+      }
+    }
+  }
+  return selection;
+}
+
+function byHandOf(entries) {
+  const names = new Set();
+  const units = new Set();
+  for (const entry of entries) {
+    if (typeof entry === "string") names.add(entry);
+    else if (Array.isArray(entry)) units.add(keyOf(entry));
+    else throw new SelectionError("By hand: glyph names or units.");
+  }
+  return [names, units];
+}
+
+// --- the selection ----------------------------------------------------------------------
+
+export function resolve(selection, catalog, blocks) {
+  selection = check(selection);
+  const font = new Font(catalog);
+  const unmatched = [];
+
+  function sides(part) {
+    const glyphNames = new Set();
+    const unitRules = [];
+    const ofSel = [];
+    (selection[part] ?? []).forEach((rule, index) => {
+      if (GLYPH_RULES.includes(rule.type)) {
+        const [names, missing] = glyphRule(rule, font, blocks);
+        names.forEach((n) => glyphNames.add(n));
+        if (missing && missing.count) unmatched.push({ ...missing, part, index });
+      } else if (rule.of === SELECTED_GLYPHS) {
+        ofSel.push(rule);
+      } else {
+        unitRules.push(rule);
+      }
+    });
+    return [glyphNames, unitRules, ofSel];
+  }
+
+  const [incGlyphs, incRules, incOf] = sides("include");
+  const [excGlyphs, excRules, excOf] = sides("exclude");
+  const [addGlyphs, addUnits] = byHandOf(selection.add ?? []);
+  const [removeGlyphs, removeUnits] = byHandOf(selection.remove ?? []);
+
+  const inGlyphs = (set, key, record) =>
+    record.glyph != null && set.has(record.glyph) && key[0] !== "info";
+  const byHand = (key, record, names, units) =>
+    units.has(keyOf(key)) || inGlyphs(names, key, record);
+  const chosen = (inc, exc, key, record) => {
+    if (byHand(key, record, removeGlyphs, removeUnits)) return false;
+    return (inc && !exc) || byHand(key, record, addGlyphs, addUnits);
+  };
+
+  const passes = font.units.map(([key, record]) => [
+    key,
+    record,
+    inGlyphs(incGlyphs, key, record) || incRules.some((r) => unitRule(r, key, record, font)),
+    inGlyphs(excGlyphs, key, record) || excRules.some((r) => unitRule(r, key, record, font)),
+  ]);
+  const glyphs = new Set();
+  for (const n of incGlyphs) if (!excGlyphs.has(n)) glyphs.add(n);
+  for (const n of addGlyphs) glyphs.add(n);
+  for (const n of removeGlyphs) glyphs.delete(n);
+  for (const [key, record, inc, exc] of passes) {
+    if ((key[0] === "glyph" || key[0] === "source") && chosen(inc, exc, key, record)) {
+      glyphs.add(key[1]);
+    }
+  }
+
+  const taken = [];
+  for (let [key, record, inc, exc] of passes) {
+    if (incOf.length && !inc) inc = incOf.some((r) => ofSelected(r, key, record, font, glyphs));
+    if (excOf.length && !exc) exc = excOf.some((r) => ofSelected(r, key, record, font, glyphs));
+    if (chosen(inc, exc, key, record)) taken.push(key);
+  }
+  return { units: taken, glyphs: sorted(glyphs), unmatched };
+}
+
+// --- what travels together ---------------------------------------------------------------
+
+export function dependencies(units, catalog) {
+  const font = new Font(catalog);
+  const chosen = new Set(units.map(keyOf));
+  const known = new Set(font.units.map(([key]) => keyOf(key)));
+  const added = [];
+  const add = (key) => {
+    const k = keyOf(key);
+    if (known.has(k) && !chosen.has(k)) {
+      chosen.add(k);
+      added.push(key);
+    }
+  };
+  const glyphUnits = (name) => font.byGlyph.get(name) || [];
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [name, glyph] of Object.entries(font.glyphs)) {
+      const whole = glyph.change === "created" || glyph.change === "deleted";
+      const mine = glyphUnits(name);
+      if (!mine.some((k) => chosen.has(keyOf(k)))) continue;
+      const before = chosen.size;
+      if (whole) mine.forEach(add);
+      if (glyph.renamed) glyphUnits(glyph.renamed).forEach(add);
+      for (const path of glyph.images || []) add(["file", path]);
+      changed = changed || chosen.size !== before;
+    }
+  }
+
+  const chosenKeys = [...chosen].map((k) => JSON.parse(k));
+  const selectedGlyphs = new Set(
+    chosenKeys.filter((k) => k[0] === "glyph" || k[0] === "source").map((k) => k[1])
+  );
+  const changedGlyphs = new Set(
+    Object.keys(font.glyphs).filter((name) =>
+      glyphUnits(name).some((k) => k[0] === "glyph" || k[0] === "source")
+    )
+  );
+  const usingComponents = [];
+  const components = new Set();
+  for (const name of sorted(selectedGlyphs)) {
+    const left = ((font.glyphs[name] || {}).components || []).filter(
+      (c) => changedGlyphs.has(c) && !selectedGlyphs.has(c)
+    );
+    if (left.length) {
+      usingComponents.push(name);
+      left.forEach((c) => components.add(c));
+    }
+  }
+  const usedOnTarget = [...selectedGlyphs]
+    .filter((name) => (font.glyphs[name] || {}).usedBy)
+    .map((name) => ({ glyph: name, count: font.glyphs[name].usedBy }))
+    .sort((a, b) => b.count - a.count || compareNames(a.glyph, b.glyph));
+  let features = [];
+  if (chosen.has(keyOf(["file", "features.txt"]))) {
+    const created = new Set(
+      chosenKeys
+        .filter((k) => k[0] === "glyph" && (font.glyphs[k[1]] || {}).change === "created")
+        .map((k) => k[1])
+    );
+    features = sorted(font.featureGlyphs.filter((n) => !created.has(n)));
+  }
+  return {
+    added,
+    signalled: {
+      components: { glyphs: usingComponents, components: sorted(components) },
+      usedOnTarget,
+      features,
+    },
+  };
+}
+
+export function counts(units, catalog) {
+  const font = new Font(catalog);
+  const chosen = new Set(units.map(keyOf));
+  const areas = {};
+  const glyphs = new Set();
+  const changedGlyphs = new Set();
+  for (const [key, record] of font.units) {
+    if (key[0] === "glyph" || key[0] === "source") changedGlyphs.add(key[1]);
+    if (chosen.has(keyOf(key))) {
+      areas[record.area] = (areas[record.area] || 0) + 1;
+      if (key[0] === "glyph" || key[0] === "source") glyphs.add(key[1]);
+    }
+  }
+  return { glyphs: glyphs.size, changedGlyphs: changedGlyphs.size, areas };
+}

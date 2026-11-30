@@ -1,0 +1,168 @@
+{
+ "version": 1,
+ "glyphMap": {
+  "A": [65],
+  "A.vert": [],
+  "B": [66],
+  "O": [79],
+  "Q": [81],
+  "V": [86],
+  "a": [97],
+  "uni4E00": [19968],
+  "uni4E01.new": [19969],
+  "uni4E01": [19969],
+  "uni6C35": [27701],
+  "uni6C38": [27704],
+  "uni6771": [26481],
+  "uni570B": [22283],
+  "uni1F600": [128512],
+  "kana": [12354]
+ },
+ "glyphs": {
+  "A": {
+   "codePoints": [65],
+   "change": "changed",
+   "sources": {
+    "Light/foreground": {"name": "Light", "status": 4, "locationBase": "s-light", "location": {}},
+    "Bold/foreground": {"name": "Bold", "status": 1, "locationBase": "s-bold", "location": {}}
+   },
+   "components": [],
+   "authors": ["Ana López"],
+   "time": 1764000000
+  },
+  "A.vert": {
+   "codePoints": [],
+   "change": "changed",
+   "sources": {
+    "Light/foreground": {"name": "Light", "status": 4, "locationBase": "s-light", "location": {}}
+   },
+   "components": ["A"],
+   "authors": ["Leo"],
+   "time": 1763000000
+  },
+  "B": {
+   "codePoints": [66],
+   "change": "changed",
+   "sources": {
+    "Light/foreground": {"name": "Light", "status": "4", "locationBase": "s-light", "location": {}},
+    "Bold/foreground": {"name": "Bold", "status": 4, "locationBase": "s-bold", "location": {}},
+    "B-local": {"name": "Black", "status": null, "location": {"wght": 900}}
+   },
+   "components": [],
+   "authors": ["Ana López", "Leo"],
+   "time": 1764500000,
+   "images": ["background-images/img-b.png"]
+  },
+  "uni4E00": {
+   "codePoints": [19968],
+   "change": "created",
+   "sources": {
+    "Light/foreground": {"name": "Light", "status": 1, "locationBase": "s-light", "location": {}}
+   },
+   "components": ["uni6C35", "uni6C38"],
+   "authors": ["Mei"],
+   "time": 1764600000
+  },
+  "uni6C35": {
+   "codePoints": [27701],
+   "change": "changed",
+   "sources": {
+    "Light/foreground": {"name": "Light", "status": 2, "locationBase": "s-light", "location": {}}
+   },
+   "components": [],
+   "authors": ["Mei"],
+   "time": 1764100000,
+   "usedBy": 486
+  },
+  "uni6C38": {
+   "codePoints": [27704],
+   "change": "changed",
+   "sources": {
+    "Light/foreground": {"name": "Light", "status": 2, "locationBase": "s-light", "location": {}}
+   },
+   "components": [],
+   "authors": ["Mei"],
+   "time": 1764100000,
+   "usedBy": 12
+  },
+  "uni4E01": {
+   "codePoints": [19969],
+   "change": "deleted",
+   "renamed": "uni4E01.new",
+   "sources": {
+    "Light/foreground": {"name": "Light", "status": null, "locationBase": "s-light", "location": {}}
+   },
+   "components": [],
+   "authors": ["Leo"],
+   "time": 1764200000
+  },
+  "uni4E01.new": {
+   "codePoints": [19969],
+   "change": "created",
+   "renamed": "uni4E01",
+   "sources": {
+    "Light/foreground": {"name": "Light", "status": null, "locationBase": "s-light", "location": {}}
+   },
+   "components": [],
+   "authors": ["Leo"],
+   "time": 1764200000
+  },
+  "a": {
+   "codePoints": [97],
+   "change": "changed"
+  },
+  "uni1F600": {
+   "codePoints": [128512],
+   "change": "changed",
+   "sources": {
+    "Light/foreground": {"name": "Light", "status": 4, "locationBase": "s-light", "location": {}}
+   },
+   "components": [],
+   "authors": ["Leo"],
+   "time": 1764700000
+  }
+ },
+ "units": [
+  {"key": ["glyph", "A"], "area": "glyphs", "glyph": "A"},
+  {"key": ["source", "A", "Light/foreground"], "area": "glyphs", "glyph": "A", "conflict": true},
+  {"key": ["source", "A", "Bold/foreground"], "area": "glyphs", "glyph": "A"},
+  {"key": ["source", "A.vert", "Light/foreground"], "area": "glyphs", "glyph": "A.vert"},
+  {"key": ["source", "B", "Light/foreground"], "area": "glyphs", "glyph": "B"},
+  {"key": ["source", "B", "Bold/foreground"], "area": "glyphs", "glyph": "B"},
+  {"key": ["source", "B", "B-local"], "area": "glyphs", "glyph": "B"},
+  {"key": ["file", "background-images/img-b.png"], "area": "glyphs"},
+  {"key": ["glyph", "uni4E00"], "area": "glyphs", "glyph": "uni4E00"},
+  {"key": ["source", "uni4E00", "Light/foreground"], "area": "glyphs", "glyph": "uni4E00"},
+  {"key": ["info", "uni4E00"], "area": "glyphInfo", "glyph": "uni4E00"},
+  {"key": ["source", "uni6C35", "Light/foreground"], "area": "glyphs", "glyph": "uni6C35"},
+  {"key": ["source", "uni6C38", "Light/foreground"], "area": "glyphs", "glyph": "uni6C38"},
+  {"key": ["glyph", "uni4E01"], "area": "glyphs", "glyph": "uni4E01"},
+  {"key": ["source", "uni4E01", "Light/foreground"], "area": "glyphs", "glyph": "uni4E01"},
+  {"key": ["info", "uni4E01"], "area": "glyphInfo", "glyph": "uni4E01"},
+  {"key": ["glyph", "uni4E01.new"], "area": "glyphs", "glyph": "uni4E01.new"},
+  {"key": ["source", "uni4E01.new", "Light/foreground"], "area": "glyphs", "glyph": "uni4E01.new"},
+  {"key": ["info", "uni4E01.new"], "area": "glyphInfo", "glyph": "uni4E01.new"},
+  {"key": ["info", "a"], "area": "glyphInfo", "glyph": "a"},
+  {"key": ["source", "uni1F600", "Light/foreground"], "area": "glyphs", "glyph": "uni1F600"},
+  {"key": ["pair", "kern", "A", "V"], "area": "kerning"},
+  {"key": ["pair", "kern", "@O", "A"], "area": "kerning"},
+  {"key": ["pair", "kern", "@O", "V"], "area": "kerning"},
+  {"key": ["pair", "vkern", "uni4E00", "uni6C35"], "area": "kerning"},
+  {"key": ["group", "kern", "1", "O"], "area": "kerning"},
+  {"key": ["fontData", "fontInfo"], "area": "fontInfo"},
+  {"key": ["fontData", "axes"], "area": "axesAndSources"},
+  {"key": ["fontData", "customData", "fontra.sourceStatusFieldDefinitions"], "area": "statusDefinitions"},
+  {"key": ["fontData", "customData", "fontra.projectGlyphSets"], "area": "pluginData"},
+  {"key": ["file", "features.txt"], "area": "features"},
+  {"key": ["file", "notes/readme.txt"], "area": "other"}
+ ],
+ "groups": {
+  "kern": {"1": {"O": ["O", "Q"]}, "2": {}},
+  "vkern": {"1": {}, "2": {}}
+ },
+ "fontSources": {
+  "s-light": {"name": "Light", "location": {"wght": 300}},
+  "s-bold": {"name": "Bold", "location": {"wght": 700}}
+ },
+ "featureGlyphs": ["uni4E00", "uni4E01.new", "uni570B"]
+}
