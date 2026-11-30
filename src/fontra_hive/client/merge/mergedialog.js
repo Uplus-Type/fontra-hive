@@ -1267,7 +1267,8 @@ export function mountOnly(container, ctx) {
   const drawQueue = [];
   let drawing = 0;
 
-  function queueDraw(canvas, glyphName, commit, layerName, emptyText = "") {
+  // `first`: drawn before the grid's cells (side by side, the conflicts).
+  function queueDraw(canvas, glyphName, commit, layerName, emptyText = "", first = false) {
     const job = { canvas, glyphName, commit, layerName, emptyText };
     canvas.hiveJob = job;
     const key = `${commit}\u0000${glyphName}\u0000${layerName || ""}`;
@@ -1275,7 +1276,8 @@ export function mountOnly(container, ctx) {
       requestAnimationFrame(() => ctx.drawOutline(canvas, drawnCache.get(key), emptyText || "not drawn"));
       return;
     }
-    drawQueue.push(job);
+    if (first) drawQueue.unshift(job);
+    else drawQueue.push(job);
     pumpDraws();
   }
 
@@ -1381,11 +1383,11 @@ export function mountOnly(container, ctx) {
         class: `source-chip${layer === layerName ? " chosen" : ""}`,
         "data-layer": layerName,
         onclick: () => openCompare(name, layerName),
-      }, [dot, el("span", {}, [source.name || layerName]), el("small", {}, [statusLabel(source.status)])]);
+      }, [dot, el("span", {}, [sourceName(source, layerName)]), el("small", {}, [statusLabel(source.status)])]);
     });
     const sideCanvas = (commit, emptyText) => {
       const canvas = el("canvas", { class: "compare-thumb" });
-      queueDraw(canvas, name, commit, layer, emptyText);
+      queueDraw(canvas, name, commit, layer, emptyText, true);
       return canvas;
     };
     const cps = (glyph.codePoints || []).map((cp) => `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`);
@@ -1770,7 +1772,7 @@ export function mountOnly(container, ctx) {
     };
     const button = (which, label, commit) => {
       const canvas = conflict.kind === "glyph" && conflict.glyph ? el("canvas", { class: "thumb" }) : null;
-      if (canvas) queueDraw(canvas, conflict.glyph, commit, layerOfConflict(conflict), "deleted");
+      if (canvas) queueDraw(canvas, conflict.glyph, commit, layerOfConflict(conflict), "deleted", true);
       return el("button", {
         class: `side${side === which ? " chosen" : ""}`,
         "data-side": which,
@@ -1780,7 +1782,7 @@ export function mountOnly(container, ctx) {
     const what = conflict.glyph ? `“${conflict.glyph}”` : ctx.fileLabels[conflict.path] || conflict.path;
     const detail = conflict.deleted
       ? `deleted on ${conflict.deleted === "ours" ? into : from}, changed on the other`
-      : (conflict.parts || []).join(", ");
+      : (conflict.parts || []).map((part) => partWords(conflict.glyph, part)).join(", ");
     return el("div", { class: "merge-conflict", "data-path": conflict.path }, [
       el("div", { class: "what" }, [el("b", {}, [what]), el("small", {}, [detail])]),
       el("div", { class: "sides" }, [
@@ -1788,6 +1790,21 @@ export function mountOnly(container, ctx) {
         button("theirs", `Take ${from}`, state.preview.fromHead),
       ]),
     ]);
+  }
+
+  // A glyph source by its name, else by its font source's (a glyph source
+  // can be unnamed: "::fontra000" is only its layer).
+  function sourceName(source, layerName) {
+    const fontSources = state.preview.catalog.fontSources || {};
+    return source?.name || fontSources[source?.locationBase]?.name || layerName;
+  }
+
+  // "layer ::fontra000" (the server's words) said by the source's name.
+  function partWords(glyphName, part) {
+    if (!part.startsWith("layer ")) return part;
+    const layerName = part.slice(6);
+    const source = state.preview.catalog.glyphs?.[glyphName]?.sources?.[layerName];
+    return source ? `source ${sourceName(source, layerName)}` : part;
   }
 
   function layerOfConflict(conflict) {

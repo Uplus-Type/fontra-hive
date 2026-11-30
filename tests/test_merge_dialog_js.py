@@ -1251,3 +1251,28 @@ def test_the_worker_and_the_page_agree(browser_and_url, cat):
     assert (part, none, whole) == (1, 0, 2)
     assert counts["areas"]["glyphInfo"] == 1  # the new glyph's row, along
     page.close()
+
+
+def test_an_unnamed_source_is_said_by_its_font_source(browser_and_url):
+    # A glyph source can be unnamed: its layer ("::fontra000") is no name.
+    cat = catalog(n=30)
+    light = cat["glyphs"]["uni4E05"]["sources"].pop("light")
+    cat["glyphs"]["uni4E05"]["sources"]["::fontra000"] = dict(light, name="")
+    for unit in cat["units"]:
+        if unit["key"] == ["source", "uni4E05", "light"]:
+            unit["key"] = ["source", "uni4E05", "::fontra000"]
+    data = fake(cat)
+    data["answers"]["POST /api/hive/projects/Mutator/merge"] = [
+        [200, dry(30, conflicts=[dict(conflict(5), parts=["layer ::fontra000"])])]
+    ]
+    page = open_page(browser_and_url, data)
+    open_dialog(page)
+    only(page)
+    page.click(".merge-only .cell[data-glyph=uni4E05]")
+    page.wait_for_selector(".merge-only .compare:not([hidden])")
+    chips = page.eval_on_selector_all(".merge-only .source-chip", "c => c.map(e => e.textContent)")
+    assert chips == ["LightValidated", "BoldChecking-1"]
+    set_rules(page, SEL([CJK]))
+    page.wait_for_selector(".merge-only .merge-conflict")
+    assert page.inner_text(".merge-only .merge-conflict .what small") == "source Light"
+    page.close()
