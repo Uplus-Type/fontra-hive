@@ -63,11 +63,14 @@ from .access import (
 )
 from .backend_git import GitFontraBackend
 from .branchaccess import (
+    UIDS,
     WRITERS,
     BranchInfoCache,
     branchRefusal,
     isDefaultBranch,
+    isMaker,
     mayChangeWriters,
+    withUids,
     writersJSON,
 )
 from .commentroutes import CommentRoutesMixin
@@ -568,7 +571,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
         if self.directory is None:
             return []
         return [
-            {"username": m["username"], "name": m["name"], "role": m["role"]}
+            {
+                "username": m["username"],
+                "name": m["name"],
+                "role": m["role"],
+                **({"uid": m["uid"]} if m.get("uid") else {}),
+            }
             for m in self.directory.members(name)
         ]
 
@@ -1452,6 +1460,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     else self._writersOf(members, listed, meta, access)
                 )
 
+                # The accounts behind the names (audit R2D-8): the people
+                # chosen now are those of the project now.
+                accounts = {m["username"]: m.get("uid") for m in members if m.get("uid")}
+
                 def mutate(info):
                     # Only the list: a partial merge finished meanwhile keeps
                     # its partialMerges, a merge its mergedInto.
@@ -1460,7 +1472,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                         info.pop(WRITERS, None)
                     else:
                         info[WRITERS] = writers
-                    return info
+                    return withUids(info, accounts, chosen=writers or ())
 
                 meta = store.update_branch_info(
                     branch,
@@ -1653,17 +1665,17 @@ class DevHiveProjectManager(CommentRoutesMixin):
             except ValueError as error:
                 raise web.HTTPConflict(text=str(error))
             user = access.user if access is not None else None
-            store.set_branch_info(
-                branch,
-                {
-                    "createdBy": user.username if user else None,
-                    "createdByName": user.name if user else None,
-                    "created": int(time.time()),
-                    "from": fromRef,
-                    "base": sha,
-                },
-                author=_author(access, self.author),
-            )
+            info = {
+                "createdBy": user.username if user else None,
+                "createdByName": user.name if user else None,
+                "created": int(time.time()),
+                "from": fromRef,
+                "base": sha,
+            }
+            if user is not None and user.uid:
+                # The maker's account, beside the username (audit R2D-8).
+                info[UIDS] = {user.username: user.uid}
+            store.set_branch_info(branch, info, author=_author(access, self.author))
             data = self._branchJSON(store, branch, default, store.branch_info())
         finally:
             if backend is None:
@@ -1698,7 +1710,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
             head = store.head(branch)
             meta = store.branch_info().get(branch) or {}
             if access is not None and not access.can("merge"):
-                if meta.get("createdBy") != access.user.username:
+                # Its maker, the same account (audit R2D-8).
+                if not isMaker(access, meta):
                     raise web.HTTPForbidden(
                         text="Only managers, admins and whoever made a branch can delete it."
                     )
@@ -2666,9 +2679,14 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 )
                 # Its own keys only (audit R2D-4): a list of writers changed
                 # meanwhile stays.
+                actor = (
+                    {access.user.username: access.user.uid}
+                    if access is not None and access.user.uid
+                    else {}
+                )
                 store.update_branch_info(
                     source,
-                    lambda info: dict(info or {}, **merged),
+                    lambda info: withUids(dict(info or {}, **merged), actor),
                     author=author,
                     message=f"Merged branch {source}",
                 )
@@ -2698,6 +2716,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 raise web.HTTPConflict(text=f"{target} changed meanwhile: look again.")
             now = int(time.time())
             by = access.user.username if access is not None else None
+            # The writer's account, to complete a branch written before the
+            # accounts were kept (audit R2D-8).
+            actor = {by: access.user.uid} if access is not None and access.user.uid else {}
             record = partialmerge.record(
                 commit=head,
                 source=source,
@@ -2732,7 +2753,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 info["partialMerges"] = list(info.get("partialMerges") or []) + [entry]
                 if left == 0 and target == default:
                     info.update(mergedInto=target, mergedAt=now, mergedBy=by)
-                return info
+                return withUids(info, actor)
 
             store.update_meta(
                 {source: mutate},
@@ -2762,10 +2783,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             archived = found[0]
             if access is not None and not access.can("merge"):
                 me = access.user.username
-                if me not in (
-                    archived.deletedByUsername,
-                    archived.info.get("createdBy"),
-                ):
+                if me != archived.deletedByUsername and not isMaker(access, archived.info):
                     raise web.HTTPForbidden(
                         text="Only managers, admins, and whoever made or deleted "
                         "a branch can restore it."

@@ -559,18 +559,18 @@ class HiveWrite:
             if created:
                 store.create_branch(branch, base)
                 user = hiveProject.access.user if hiveProject.access else None
-                store.set_branch_info(
-                    branch,
-                    {
-                        "createdBy": user.username if user else None,
-                        "createdByName": user.name if user else None,
-                        "created": int(time.time()),
-                        "from": hiveProject.defaultBranch,
-                        "base": base,
-                        "recipe": context.recipe,
-                    },
-                    author=author,
-                )
+                info = {
+                    "createdBy": user.username if user else None,
+                    "createdByName": user.name if user else None,
+                    "created": int(time.time()),
+                    "from": hiveProject.defaultBranch,
+                    "base": base,
+                    "recipe": context.recipe,
+                }
+                if user is not None and user.uid:
+                    # The maker's account, beside the username (audit R2D-8).
+                    info["uids"] = {user.username: user.uid}
+                store.set_branch_info(branch, info, author=author)
             sha = None
             if changes:
                 sha = store.commit(

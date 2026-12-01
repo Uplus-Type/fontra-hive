@@ -258,7 +258,13 @@ class DevDirectory:
 
     @staticmethod
     def _user(username, info) -> HiveUser:
-        return HiveUser(username, info.get("name") or username, info.get("email", ""))
+        # "uid": the account's stable id, as hive-api gives it (optional).
+        return HiveUser(
+            username,
+            info.get("name") or username,
+            info.get("email", ""),
+            uid=str(info.get("uid") or ""),
+        )
 
     def role(self, username: str, project: str) -> str | None:
         data = self.data
@@ -336,6 +342,7 @@ class DevDirectory:
                     "role": role,
                     "via": via,
                     "collaboratorRole": collaborator,
+                    **({"uid": user.uid} if user.uid else {}),
                 }
             )
         result.sort(key=lambda m: (-role_rank(m["role"]), m["name"].lower()))

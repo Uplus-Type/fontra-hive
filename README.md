@@ -173,7 +173,12 @@ fontra --launch hive-dev repos
   branch's information, `GET`/`PUT /api/hive/projects/<p>/branches/writers?branch=`):
   the others read it, and their writes are refused with "This branch is
   Ana López's. Ask them to add you." Managers and admins always write it; a
-  person who left the project writes nothing. The same check guards the
+  person who left the project writes nothing. Beside the usernames of its
+  maker and its list, a branch keeps their accounts (hive-api's `uid`;
+  `uids` in the branch's information, `"uid"` of a user in the development
+  file): a username freed by a deleted account and taken by someone else
+  does not inherit the branch. A branch written before has its accounts
+  completed at the next write (its list, a merge by one of its people). The same check guards the
   editor's edits (asked at each edit: a setting changed while the branch is
   open counts at once, and so does a new default branch, read from the
   connection's access, in the development file `"defaultBranch"`),

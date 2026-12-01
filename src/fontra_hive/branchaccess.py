@@ -30,6 +30,10 @@ EDITDEFAULT = "editdefault"
 
 # The branch's information key for its list of usernames.
 WRITERS = "writers"
+# username -> the stable id of that account (hive-api's ``uid``), for its
+# maker and the people of its list (audit R2D-8): a username is freed when
+# an account is deleted, and someone else may take it.
+UIDS = "uids"
 
 MANAGER_ROLES = ("manager", "admin")
 
@@ -79,6 +83,58 @@ def isManager(access) -> bool:
     return access is not None and access.role in MANAGER_ROLES
 
 
+def uidOf(info: dict | None, username: str) -> str | None:
+    """The account a branch's information knows behind ``username`` (None:
+    not known, a branch written before R2d's audit fixes)."""
+    uids = (info or {}).get(UIDS)
+    uid = uids.get(username) if isinstance(uids, dict) else None
+    return uid if isinstance(uid, str) and uid else None
+
+
+def isNamed(access, info: dict | None, username: str | None) -> bool:
+    """The person of ``access`` is the one a branch's information names as
+    ``username``: the same username, and the same account when the
+    information knows which (an account deleted, its username taken by
+    someone else, is not its successor). Without a known account, the
+    username alone, as before."""
+    if access is None or not username or access.user.username != username:
+        return False
+    known = uidOf(info, username)
+    return known is None or known == getattr(access.user, "uid", "")
+
+
+def isMaker(access, info: dict | None) -> bool:
+    """Whoever made the branch (``createdBy``), the same account."""
+    return isNamed(access, info, (info or {}).get("createdBy"))
+
+
+def withUids(info: dict, people: dict[str, str], chosen=()) -> dict:
+    """``info`` with the accounts of its maker and its list completed:
+    ``people`` is username -> uid (the project's people, or the person who
+    writes). A known account is kept, except for the names in ``chosen``
+    (the people a list was just given, among the project's people now: the
+    maker's stays whatever happens); the accounts of names no longer there
+    are dropped."""
+    info = dict(info)
+    names = set(branchWriters(info) or [])
+    creator = info.get("createdBy")
+    if isinstance(creator, str) and creator:
+        names.add(creator)
+    uids = info.get(UIDS) if isinstance(info.get(UIDS), dict) else {}
+    kept = {n: u for n, u in uids.items() if n in names and isinstance(u, str) and u}
+    for name in names:
+        uid = people.get(name)
+        if not (isinstance(uid, str) and uid):
+            continue
+        if name not in kept or (name in chosen and name != creator):
+            kept[name] = uid
+    if kept:
+        info[UIDS] = dict(sorted(kept.items()))
+    else:
+        info.pop(UIDS, None)
+    return info
+
+
 def mayChangeWriters(access, info: dict | None) -> bool:
     """Who sets a branch's list: its maker, managers and admins (with
     ``edit``: a project without a plan changes nothing). None: no accounts."""
@@ -88,8 +144,7 @@ def mayChangeWriters(access, info: dict | None) -> bool:
         return False
     if isManager(access):
         return True
-    creator = (info or {}).get("createdBy")
-    return bool(creator) and creator == access.user.username
+    return isMaker(access, info)
 
 
 def branchRefusal(access, branch: str, default: str, info: dict | None) -> str | None:
@@ -104,7 +159,7 @@ def branchRefusal(access, branch: str, default: str, info: dict | None) -> str |
     writers = branchWriters(info)
     if writers is None or isManager(access):
         return None
-    if access.user.username in writers:
+    if any(isNamed(access, info, name) for name in writers):
         return None
     return reservedRefusal(info)
 
