@@ -8,6 +8,12 @@ diff, the merge preview and the merge's domain check):
 
 - in an executor of their own, small (:data:`THREADS`): push, pull, import
   and Try keep the default pool;
+- the merges (their previews, their preparation, ``dryRun`` included, their
+  commits, what a branch has left) are ``heavy``: they run in a second
+  executor of :data:`HEAVY_THREADS`, so that however many people merge at
+  once, the history, the font diffs and the drawings keep their own
+  threads (audit R2D-2: two people's dry runs no longer make a third
+  person's history wait);
 - at most :data:`PER_PERSON` at once for one person, who gets 429 with
   :data:`BUSY` beyond (``asyncio.Semaphore``-like, without waiting);
 - identical requests in progress (same key) share one computation;
@@ -42,6 +48,8 @@ from . import yielding
 THREADS = 3
 PER_PERSON = 2
 assert PER_PERSON < THREADS
+# The merges' own threads (heavy=True), beside the THREADS of the rest.
+HEAVY_THREADS = 2
 BUSY = "Hive is still working on your last request. Try again in a moment."
 
 
@@ -76,10 +84,17 @@ class _Job:
 
 
 class HistoryWork:
-    def __init__(self, threads: int = THREADS, perPerson: int = PER_PERSON):
+    def __init__(
+        self,
+        threads: int = THREADS,
+        perPerson: int = PER_PERSON,
+        heavyThreads: int = HEAVY_THREADS,
+    ):
         self.threads = threads
         self.perPerson = perPerson
+        self.heavyThreads = heavyThreads
         self._executor: ThreadPoolExecutor | None = None
+        self._heavyExecutor: ThreadPoolExecutor | None = None
         # person -> requests in progress (waiting, running, or whose thread
         # still runs after the answer left). Given back from the worker
         # threads too: behind a lock.
@@ -95,6 +110,14 @@ class HistoryWork:
                 self.threads, thread_name_prefix="hive-history"
             )
         return self._executor
+
+    @property
+    def heavyExecutor(self) -> ThreadPoolExecutor:
+        if self._heavyExecutor is None:
+            self._heavyExecutor = ThreadPoolExecutor(
+                self.heavyThreads, thread_name_prefix="hive-merge"
+            )
+        return self._heavyExecutor
 
     def busy(self, person: str) -> int:
         with self._lock:
@@ -119,6 +142,7 @@ class HistoryWork:
         function: Callable[..., Any],
         *args,
         timeout: float | None = None,
+        heavy: bool = False,
     ):
         """``function(*args)`` in the history's executor, for ``person``.
         ``key``: requests with the same key in progress share one
@@ -126,12 +150,14 @@ class HistoryWork:
         when the person has :attr:`perPerson` requests in progress already,
         :class:`TooLong` when the computation outran ``timeout``. The
         person's place is given back when both the answer has left and the
-        thread has ended."""
+        thread has ended. ``heavy``: a merge's work, in the merges' own
+        threads (a person's places count both kinds together)."""
         self._take(person)
+        executor = self.heavyExecutor if heavy else self.executor
         job: _Job | None = None
         try:
             if key is None:
-                job = _Job(self.executor, function, args)
+                job = _Job(executor, function, args)
                 try:
                     return await self._wait(job, timeout, shared=False)
                 except asyncio.CancelledError:
@@ -141,7 +167,7 @@ class HistoryWork:
                     raise
             job = self._shared.get(key)
             if job is None:
-                job = _Job(self.executor, function, args)
+                job = _Job(executor, function, args)
                 self._shared[key] = job
                 job.work.add_done_callback(lambda _f, key=key, job=job: self._forget(key, job))
             # Shielded: one person leaving does not stop the others' answer.
@@ -175,9 +201,11 @@ class HistoryWork:
             raise TooLong()
 
     def shutdown(self) -> None:
-        if self._executor is not None:
-            self._executor.shutdown(wait=False, cancel_futures=True)
-            self._executor = None
+        for name in ("_executor", "_heavyExecutor"):
+            executor = getattr(self, name)
+            if executor is not None:
+                executor.shutdown(wait=False, cancel_futures=True)
+                setattr(self, name, None)
 
 
 def _set(future: asyncio.Future, value) -> None:

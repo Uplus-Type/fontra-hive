@@ -332,7 +332,17 @@ def list_match(text: str, glyphMap: dict) -> dict:
     """A list against a font's glyphs (the page, after an upload): its
     lines, the glyphs it gives, what matched nothing."""
     catalog = {"version": mergeselect.CATALOG_VERSION, "glyphMap": glyphMap}
-    resolved = mergeselect.resolve({"include": [{"type": "list", "text": text}]}, catalog)
+    try:
+        resolved = mergeselect.resolve({"include": [{"type": "list", "text": text}]}, catalog)
+    except mergeselect.SelectionTooLarge as error:
+        # Beyond a selection's budget: said, nothing counted.
+        return {
+            "lines": mergeselect.count_lines(text),
+            "entries": len(mergeselect.list_lines(text)),
+            "glyphs": 0,
+            "unmatched": {"count": 0, "entries": []},
+            "error": str(error),
+        }
     unmatched = resolved["unmatched"][0] if resolved["unmatched"] else {"count": 0, "entries": []}
     return {
         "lines": mergeselect.count_lines(text),

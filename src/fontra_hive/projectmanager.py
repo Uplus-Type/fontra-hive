@@ -1550,6 +1550,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 repoPath,
                 partly,
                 default,
+                heavy=True,
             )
         for b in branches:
             b["partlyMerged"] = b["name"] in left
@@ -1672,7 +1673,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
             left = None
             if not merged and defaultHead is not None and _partlyMergedInto(meta, default):
                 left = await self.historyWork.run(
-                    _person(access), None, self._unitsLeftOf, repoPath, [branch], default
+                    _person(access),
+                    None,
+                    self._unitsLeftOf,
+                    repoPath,
+                    [branch],
+                    default,
+                    heavy=True,
                 )
                 left = left[branch]
                 merged = left == 0
@@ -1895,20 +1902,25 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 store.close()
             return state, changes, domains, broughtBack, catalog, prepared
 
-        state, changes, domains, broughtBack, catalog, prepared = await self.historyWork.run(
-            _person(access),
-            (
-                "merge-preview",
-                str(repoPath),
-                source,
-                target,
-                default,
-                withCatalog,
-                presetId or None,
-                preset.get("version") if preset is not None else None,
-            ),
-            work,
-        )
+        try:
+            state, changes, domains, broughtBack, catalog, prepared = await self.historyWork.run(
+                _person(access),
+                (
+                    "merge-preview",
+                    str(repoPath),
+                    source,
+                    target,
+                    default,
+                    withCatalog,
+                    presetId or None,
+                    preset.get("version") if preset is not None else None,
+                ),
+                work,
+                timeout=MERGE_SECONDS,
+                heavy=True,
+            )
+        except TooLong:
+            raise web.HTTPServiceUnavailable(text=PREVIEW_TOO_LONG)
         state = dict(state)
         if prepared is not None:
             state["preset"] = dict(
@@ -2022,6 +2034,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         a rule of mergeselect) the glyph is in, else ``resolveAll``."""
         everything = choices.get("resolveAll")
         groups = []
+        font = None
         for group in choices.get("resolveGroups") or []:
             if catalog is None:
                 theirs, ours = store.head(source), store.head(target)
@@ -2034,7 +2047,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 result = SimpleNamespace(unitMerge=um, partialMerges=kept)
                 catalog = json.loads(self._catalogJSON(store, state, result))
             try:
-                names = mergeselect.resolve({"include": [group["rule"]]}, catalog)["glyphs"]
+                # The catalog indexed once for all the groups.
+                font = font or mergeselect.font_of(catalog)
+                names = mergeselect.resolve({"include": [group["rule"]]}, font)["glyphs"]
             except mergeselect.SelectionError as error:
                 raise web.HTTPUnprocessableEntity(text=str(error))
             groups.append((set(names), group["side"]))
@@ -2434,6 +2449,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
             choices["selection"] = choices["preset"].get("selection") or {}
             glyphSets = body.get("glyphSets")
             choices["glyphSets"] = glyphSets if isinstance(glyphSets, dict) else {}
+            try:
+                mergeselect.check_size(
+                    choices["selection"],
+                    [g["rule"] for g in choices.get("resolveGroups") or []],
+                )
+            except mergeselect.SelectionError as error:
+                raise web.HTTPUnprocessableEntity(text=str(error))
         partial = choices.get("selection") is not None
         dryRun = partial and bool(body.get("dryRun"))
 
@@ -2449,18 +2471,25 @@ class DevHiveProjectManager(CommentRoutesMixin):
         # (three files: a refusal costs little), then the merge; and its
         # commit, after the checks (a CJK font's tree of tens of thousands of
         # files is not written on the event loop).
-        plan = await self.historyWork.run(
-            _person(access),
-            None,
-            self._mergeWork,
-            repoPath,
-            source,
-            target,
-            default,
-            resolutions,
-            access,
-            choices,
-        )
+        try:
+            plan = await self.historyWork.run(
+                _person(access),
+                None,
+                self._mergeWork,
+                repoPath,
+                source,
+                target,
+                default,
+                resolutions,
+                access,
+                choices,
+                timeout=MERGE_SECONDS,
+                heavy=True,
+            )
+        except TooLong:
+            # Nothing is written while the merge is prepared: only the
+            # commit, after the checks, writes (and is not timed).
+            raise web.HTTPServiceUnavailable(text=MERGE_TOO_LONG)
         state, result = plan["state"], plan["result"]
         for key, stateKey in (("fromHead", "fromHead"), ("intoHead", "intoHead")):
             expected = request.query.get(key)
@@ -2503,6 +2532,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 target,
                 default,
                 access,
+                heavy=True,
             )
             if target in backends:
                 await backends[target].check_external_changes()
@@ -2518,6 +2548,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             target,
             default,
             access,
+            heavy=True,
         )
         if target in backends:
             await backends[target].check_external_changes()
@@ -3306,6 +3337,18 @@ FONT_DIFF_SECONDS = 20
 # glyph-outline): the drawing has a budget of its own
 # (versionglyph.MAX_COMPONENT_DEPTH, MAX_CONTOURS), this is the safety net.
 GLYPH_OUTLINE_SECONDS = 20
+# How long a merge preview, or preparing a merge (dryRun or not), may take
+# (audit R2D-2): a selection has a budget of its own (mergeselect.check_size),
+# this is the safety net. The commit after it is not timed: it writes.
+MERGE_SECONDS = 60
+PREVIEW_TOO_LONG = (
+    "This preview takes too long to compute. Try again in a moment,"
+    " or compare closer branches."
+)
+MERGE_TOO_LONG = (
+    "This merge takes too long to prepare. Choose a smaller part,"
+    " or try again in a moment."
+)
 # What the history keeps in memory between requests (descriptions of
 # changes, source names): in bytes (an estimate), and in entries.
 MAX_CACHE_BYTES = 64 * 1024 * 1024
@@ -3359,6 +3402,14 @@ def _mergeChoices(body: dict) -> dict:
                 text='resolveGroups: [{"rule": {...}, "side": "ours" | "theirs"}].'
             )
         choices["resolveGroups"] = groups
+    # The budget of a selection (audit R2D-2): counted on the text, before
+    # anything is computed.
+    try:
+        mergeselect.check_size(
+            choices.get("selection"), [g["rule"] for g in choices.get("resolveGroups") or []]
+        )
+    except mergeselect.SelectionError as error:
+        raise web.HTTPUnprocessableEntity(text=str(error))
     return choices
 
 

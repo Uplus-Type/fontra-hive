@@ -733,8 +733,11 @@ a merge writes in the font.
 | Computation | Budget | Beyond |
 | --- | --- | --- |
 | A version drawn by the server (`glyph-outline`, `versionglyph.py`) | `MAX_COMPONENT_DEPTH` = 8 levels of components (the browser's), `MAX_CONTOURS` = 20,000 contours (a component counts as one) | a component deeper is drawn as its box, and once the contours are spent the rest is left out; the answer says `simplified: true` and a sentence (`simplification`); a thumbnail has a small dashed square in its corner, and its title says why |
+| A selection (`mergeselect.py` and `mergeselect.js` alike: its lists, Unicode rules, glyph sets, name patterns, units by hand, and a merge's `resolveGroups`) | `MAX_ENTRIES` = 100,000 entries, `MAX_RANGES` = 10,000 ranges of code points, `MAX_PATTERNS` = 100 name patterns, `MAX_GROUPS` = 100 groups of conflicts, counted together | 422 before anything is computed: "This selection is too large: 12,000 ranges of code points (10,000 at most). …" |
+| Resolving a selection | exact: a range is looked up among the font's code points (the cmap sorted, by bisection), the ranges of a list or a Unicode rule merged first, so the cost follows the font, not the ranges | — |
+| The merge preview, and preparing a merge (`dryRun` included) | `MERGE_SECONDS` = 60 s | 503 with a sentence; nothing is written while a merge is prepared, and the commit after the checks is not timed |
 | A font diff (`font-diff`), a drawing (`glyph-outline`) | `FONT_DIFF_SECONDS`, `GLYPH_OUTLINE_SECONDS` = 20 s | 503 with a sentence |
-| The history's places (`historywork.py`) | `PER_PERSON` = 2 computations per person among `THREADS` = 3 | 429; a computation that outran its time limit keeps its place until its thread really ends |
+| The history's places (`historywork.py`) | `PER_PERSON` = 2 computations per person among `THREADS` = 3; the merges (previews, preparation, commits, what a branch has left) in `HEAVY_THREADS` = 2 of their own | 429; a computation that outran its time limit keeps its place until its thread really ends; however many people merge, the history, the font diffs and the drawings keep their threads |
 
 A file of `glyphs/` is found in the folder's list, read once per tree and
 kept in a bounded cache (`gitstore.FOLDER_LISTS`): finding one path in a

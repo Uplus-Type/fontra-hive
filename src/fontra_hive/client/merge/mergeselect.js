@@ -14,6 +14,12 @@ export const CATALOG_VERSION = 1;
 export const MAX_LIST_BYTES = 1_000_000;
 export const MAX_LIST_LINES = 100_000;
 export const MAX_UNMATCHED_SAID = 50;
+// The budget of a selection (with a merge's groups of conflicts), as the
+// server's (check_size): beyond, SelectionTooLarge, before resolving.
+export const MAX_ENTRIES = 100_000;
+export const MAX_RANGES = 10_000;
+export const MAX_PATTERNS = 100;
+export const MAX_GROUPS = 100;
 export const GLYPH_RULES = ["glyphSet", "unicode", "list", "pattern", "author", "period"];
 export const UNIT_RULES = ["status", "source", "area", "everything"];
 export const RULES = [...GLYPH_RULES, ...UNIT_RULES];
@@ -21,6 +27,7 @@ export const SELECTED_GLYPHS = "selectedGlyphs";
 const OF_SELECTED_GLYPHS_AREAS = ["kerning", "glyphInfo"];
 
 export class SelectionError extends Error {}
+export class SelectionTooLarge extends SelectionError {}
 
 let blocksPromise = null;
 
@@ -164,6 +171,7 @@ class Font {
       }
     }
     this._cmap = null;
+    this._codes = null;
   }
 
   get cmap() {
@@ -176,6 +184,28 @@ class Font {
       }
     }
     return this._cmap;
+  }
+
+  // The cmap's code points, sorted: a range is looked up in it.
+  get codes() {
+    if (!this._codes) this._codes = [...this.cmap.keys()].sort((a, b) => a - b);
+    return this._codes;
+  }
+
+  // The glyphs of the code points from lo to hi, in code point order.
+  inRange(lo, hi) {
+    const codes = this.codes;
+    const found = [];
+    for (let i = lowerBound(codes, lo); i < codes.length && codes[i] <= hi; i++) {
+      found.push(this.cmap.get(codes[i]));
+    }
+    return found;
+  }
+
+  hasRange(lo, hi) {
+    const codes = this.codes;
+    const i = lowerBound(codes, lo);
+    return i < codes.length && codes[i] <= hi;
   }
 
   has(name) {
@@ -222,8 +252,40 @@ function mapped(cps, font) {
   return found;
 }
 
-function* range([first, last]) {
-  for (let cp = first; cp <= last; cp++) yield cp;
+// The first index of a sorted array whose value is >= value (bisect_left).
+function lowerBound(sortedValues, value) {
+  let lo = 0;
+  let hi = sortedValues.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sortedValues[mid] < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// The first index whose value is > value (bisect_right).
+function upperBound(sortedValues, value) {
+  let lo = 0;
+  let hi = sortedValues.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sortedValues[mid] <= value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Ranges of code points, sorted and merged where they overlap or touch.
+function merged(spans) {
+  const result = [];
+  const sortedSpans = [...spans].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  for (const [lo, hi] of sortedSpans) {
+    const last = result[result.length - 1];
+    if (last && lo <= last[1] + 1) last[1] = Math.max(last[1], hi);
+    else result.push([lo, hi]);
+  }
+  return result;
 }
 
 // A glyph name of the font; else the code point Fontra reads in a name
@@ -241,25 +303,34 @@ function word(token, font, alone) {
   return [];
 }
 
-// One entry of a list: [[what is said when it matches nothing, its glyphs]].
-// The same as the server's read_line (mergeselect.py), which says how.
-export function readLine(line, font) {
-  if (font.has(line)) return [[line, [line]]];
+// One entry of a list, as readLine says, its glyphs given as names, or as
+// ranges of code points (spans) whose glyphs are named once all the list's
+// ranges are merged (the server's _entries).
+function entriesOf(line, font) {
+  if (font.has(line)) return [[line, [line], []]];
   const tokens = line.split(SEPARATORS).filter((t) => t);
   if (tokens.length === 1) {
     const cps = cellCodePoints(tokens[0], true);
-    if (cps) return [[line, mapped(range(cps), font)]];
-    return [[line, word(tokens[0], font, true)]];
+    if (cps) return [[line, [], [cps]]];
+    return [[line, word(tokens[0], font, true), []]];
   }
   if (ROW.test(line) || tokens.some((t) => cellCodePoints(t, false) !== null)) {
     const cells = tokens.map((t) => [t, font.has(t) ? null : cellCodePoints(t, true)]);
-    let found = cells.filter(([, cps]) => cps).flatMap(([, cps]) => mapped(range(cps), font));
-    if (!found.length) {
-      found = cells.filter(([, cps]) => !cps).flatMap(([t]) => word(t, font, false));
-    }
-    return [[line, found]];
+    const spans = cells.filter(([, cps]) => cps).map(([, cps]) => cps);
+    if (spans.some(([lo, hi]) => font.hasRange(lo, hi))) return [[line, [], spans]];
+    const found = cells.filter(([, cps]) => !cps).flatMap(([t]) => word(t, font, false));
+    return [[line, found, []]];
   }
-  return tokens.map((t) => [t, word(t, font, false)]);
+  return tokens.map((t) => [t, word(t, font, false), []]);
+}
+
+// One entry of a list: [[what is said when it matches nothing, its glyphs]].
+// The same as the server's read_line (mergeselect.py), which says how.
+export function readLine(line, font) {
+  return entriesOf(line, font).map(([entry, names, spans]) => [
+    entry,
+    [...names, ...spans.flatMap(([lo, hi]) => font.inRange(lo, hi))],
+  ]);
 }
 
 // --- a glyph set of Fontra, with its options (glyph_set_options, read_glyph_set) ---
@@ -407,15 +478,22 @@ function matchList(rule, font) {
     }
     return [names, { count, entries: unmatched }];
   }
+  const spans = [];
   for (const [, line] of listLines(rule.text ?? "")) {
-    for (const [entry, found] of readLine(line, font)) {
+    for (const [entry, found, ranges] of entriesOf(line, font)) {
       if (found.length) {
         found.forEach((n) => names.add(n));
+      } else if (ranges.length && ranges.some(([lo, hi]) => font.hasRange(lo, hi))) {
+        spans.push(...ranges);
       } else {
         count++;
         if (unmatched.length < MAX_UNMATCHED_SAID) unmatched.push(entry);
       }
     }
+  }
+  // The ranges merged first: each code point of the font looked at once.
+  for (const [lo, hi] of merged(spans)) {
+    for (const n of font.inRange(lo, hi)) names.add(n);
   }
   return [names, { count, entries: unmatched }];
 }
@@ -439,11 +517,14 @@ function glyphRule(rule, font, blocks) {
     } else {
       ranges = parseRanges(rule.ranges || "");
     }
-    const names = new Set(
-      font.names.filter((name) =>
-        font.codePoints(name).some((cp) => ranges.some(([lo, hi]) => lo <= cp && cp <= hi))
-      )
-    );
+    // Merged and sorted: each code point of each glyph found by bisection.
+    const spans = merged(ranges);
+    const starts = spans.map(([lo]) => lo);
+    const inside = (cp) => {
+      const i = upperBound(starts, cp) - 1;
+      return i >= 0 && cp <= spans[i][1];
+    };
+    const names = new Set(font.names.filter((name) => font.codePoints(name).some(inside)));
     return [names, null];
   }
   if (kind === "list") return matchList(rule, font);
@@ -563,6 +644,95 @@ function check(selection) {
   return selection;
 }
 
+// [entries, ranges, patterns] of one rule, read without the font.
+function ruleSize(rule) {
+  if (!rule || typeof rule !== "object") return [0, 0, 0];
+  const kind = rule.type;
+  if (kind === "list") {
+    const text = rule.text;
+    if (typeof text !== "string") return [0, 0, 0]; // resolve() says why
+    if (glyphSetOptions(rule) !== null) {
+      listLimits(text);
+      return [countLines(text), 0, 0];
+    }
+    let entries = 0;
+    let ranges = 0;
+    for (const [, line] of listLines(text)) {
+      for (const token of line.split(SEPARATORS)) {
+        if (!token) continue;
+        entries++;
+        if (token.includes("..")) ranges++;
+      }
+    }
+    return [entries, ranges, 0];
+  }
+  if (kind === "unicode") {
+    if (rule.block != null) return [1, 1, 0];
+    const text = rule.ranges;
+    const n = typeof text === "string" ? strip(text).split(SEPARATORS).filter((t) => t).length : 0;
+    return [n, n, 0];
+  }
+  if (kind === "glyphSet") return [Array.isArray(rule.glyphs) ? rule.glyphs.length : 0, 0, 0];
+  if (kind === "pattern") {
+    const text = rule.pattern;
+    const n = typeof text === "string" ? strip(text).split(SEPARATORS).filter((t) => t).length : 0;
+    return [n, 0, n];
+  }
+  return [1, 0, 0];
+}
+
+const big = (n) => n.toLocaleString("en-US");
+
+// SelectionTooLarge when a selection (with `groups`, the rules of a merge's
+// resolveGroups) is beyond the budget, counted on the text alone. The same
+// as the server's check_size, and the same sentences.
+export function checkSize(selection, groups = []) {
+  const rules = [];
+  let byHand = 0;
+  if (selection && typeof selection === "object") {
+    for (const part of ["include", "exclude"]) {
+      if (Array.isArray(selection[part])) rules.push(...selection[part]);
+    }
+    for (const part of ["add", "remove"]) {
+      if (Array.isArray(selection[part])) byHand += selection[part].length;
+    }
+  }
+  if (groups.length > MAX_GROUPS) {
+    throw new SelectionTooLarge(
+      `This selection is too large: ${big(groups.length)} groups of conflicts` +
+        ` (${big(MAX_GROUPS)} at most). Choose a side for fewer groups, or everywhere.`
+    );
+  }
+  rules.push(...groups);
+  let entries = byHand;
+  let ranges = 0;
+  let patterns = 0;
+  for (const rule of rules) {
+    const [e, r, p] = ruleSize(rule);
+    entries += e;
+    ranges += r;
+    patterns += p;
+  }
+  if (ranges > MAX_RANGES) {
+    throw new SelectionTooLarge(
+      `This selection is too large: ${big(ranges)} ranges of code points` +
+        ` (${big(MAX_RANGES)} at most). Use a Unicode block, or fewer and wider ranges.`
+    );
+  }
+  if (patterns > MAX_PATTERNS) {
+    throw new SelectionTooLarge(
+      `This selection is too large: ${big(patterns)} name patterns` +
+        ` (${big(MAX_PATTERNS)} at most). Use fewer patterns, or a list.`
+    );
+  }
+  if (entries > MAX_ENTRIES) {
+    throw new SelectionTooLarge(
+      `This selection is too large: ${big(entries)} entries` +
+        ` (${big(MAX_ENTRIES)} at most). Split it, or use a Unicode block or a glyph set.`
+    );
+  }
+}
+
 function byHandOf(entries) {
   const names = new Set();
   const units = new Set();
@@ -578,6 +748,7 @@ function byHandOf(entries) {
 
 export function resolve(selection, catalog, blocks) {
   selection = check(selection);
+  checkSize(selection);
   const font = new Font(catalog);
   const unmatched = [];
 

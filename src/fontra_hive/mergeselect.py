@@ -48,6 +48,17 @@ the trees: the browser resolves them the same way, with
 ``client/merge/mergeselect.js``, and a test checks the two agree. Pure
 functions over JSON.
 
+**What a selection may cost** (audit R2D-2): a range of code points is
+resolved by looking up the font's code points that fall in it (the cmap,
+sorted: a bisection), never by walking the range, and the ranges of a list
+or a Unicode rule are merged before their glyphs are named; so the cost
+follows the font, not the ranges. A selection is at most
+:data:`MAX_ENTRIES` entries (lines' words, glyph names, ranges, units by
+hand), :data:`MAX_RANGES` ranges, :data:`MAX_PATTERNS` name patterns, and
+a merge at most :data:`MAX_GROUPS` groups of conflicts (``resolveGroups``),
+counted together before anything is resolved (:func:`check_size`): beyond,
+:class:`SelectionTooLarge`, a sentence (422).
+
 Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 """
 
@@ -55,6 +66,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left, bisect_right
 from importlib import resources
 
 SELECTION_VERSION = 1
@@ -65,6 +77,12 @@ MAX_LIST_BYTES = 1_000_000
 MAX_LIST_LINES = 100_000
 # How many lines that matched nothing are named (all are counted).
 MAX_UNMATCHED_SAID = 50
+# The budget of a selection (with a merge's groups of conflicts): beyond,
+# SelectionTooLarge (422), before anything is resolved.
+MAX_ENTRIES = 100_000
+MAX_RANGES = 10_000
+MAX_PATTERNS = 100
+MAX_GROUPS = 100
 
 GLYPH_RULES = ("glyphSet", "unicode", "list", "pattern", "author", "period")
 UNIT_RULES = ("status", "source", "area", "everything")
@@ -75,6 +93,10 @@ OF_SELECTED_GLYPHS_AREAS = ("kerning", "glyphInfo")
 
 class SelectionError(ValueError):
     """A selection that cannot be read: said to the person (422)."""
+
+
+class SelectionTooLarge(SelectionError):
+    """A selection beyond the budget (:func:`check_size`)."""
 
 
 # --- the Unicode blocks, shared with the browser -------------------------------------
@@ -208,6 +230,7 @@ class _Font:
             if glyph is not None:
                 self.byGlyph.setdefault(glyph, []).append(key)
         self._cmap: dict[int, str] | None = None
+        self._codes: list[int] | None = None
 
     @property
     def cmap(self) -> dict[int, str]:
@@ -220,6 +243,25 @@ class _Font:
                     cmap.setdefault(cp, name)
             self._cmap = cmap
         return self._cmap
+
+    @property
+    def codes(self) -> list[int]:
+        """The cmap's code points, sorted: a range is looked up in it."""
+        if self._codes is None:
+            self._codes = sorted(self.cmap)
+        return self._codes
+
+    def in_range(self, lo: int, hi: int) -> list[str]:
+        """The glyphs of the code points from ``lo`` to ``hi``, in code point
+        order (as walking the range would give them)."""
+        codes = self.codes
+        cmap = self.cmap
+        return [cmap[cp] for cp in codes[bisect_left(codes, lo) : bisect_right(codes, hi)]]
+
+    def has_range(self, lo: int, hi: int) -> bool:
+        codes = self.codes
+        i = bisect_left(codes, lo)
+        return i < len(codes) and codes[i] <= hi
 
     def code_points(self, name: str) -> list[int]:
         if name in self.glyphMap:
@@ -250,13 +292,13 @@ def name_code_point(name: str) -> int | None:
     return cp if cp <= _MAX_CODE_POINT else None
 
 
-def _cell_code_points(token: str, *, bare: bool) -> range | None:
+def _cell_code_points(token: str, *, bare: bool) -> tuple[int, int] | None:
     """``U+4E00`` or a range, ``0x4E00``, and with ``bare`` four to six hex
-    digits (a code point column of Fontra's tables): the code points. None:
-    not a code point."""
+    digits (a code point column of Fontra's tables): ``(first, last)``.
+    None: not a code point."""
     found = parse_code_points(token)
     if found is not None:
-        return range(found[0], found[1] + 1)
+        return found
     match = _HEX.match(token)
     if match is None and bare:
         match = _BARE_HEX.match(token)
@@ -265,12 +307,23 @@ def _cell_code_points(token: str, *, bare: bool) -> range | None:
         value = int(match.group(1), 16) if match else None
     if value is None or value > _MAX_CODE_POINT:
         return None
-    return range(value, value + 1)
+    return value, value
 
 
 def _mapped(cps, font: _Font) -> list[str]:
     cmap = font.cmap
     return [cmap[cp] for cp in cps if cp in cmap]
+
+
+def _merged(spans) -> list[tuple[int, int]]:
+    """Ranges of code points, sorted and merged where they overlap or touch."""
+    merged: list[list[int]] = []
+    for lo, hi in sorted(spans):
+        if merged and lo <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return [(lo, hi) for lo, hi in merged]
 
 
 def _word(token: str, font: _Font, *, alone: bool) -> list[str]:
@@ -288,6 +341,30 @@ def _word(token: str, font: _Font, *, alone: bool) -> list[str]:
     return []
 
 
+def _entries(line: str, font: _Font) -> list[tuple[str, list[str], list[tuple[int, int]]]]:
+    """One entry of a list, as :func:`read_line` says, its glyphs given as
+    names, or as ranges of code points (``spans``) whose glyphs are named
+    once all the list's ranges are merged."""
+    if line in font.glyphMap:
+        return [(line, [line], [])]
+    tokens = [t for t in _SEPARATORS.split(line) if t]
+    if len(tokens) == 1:
+        cps = _cell_code_points(tokens[0], bare=True)
+        if cps is not None:
+            return [(line, [], [cps])]
+        return [(line, _word(tokens[0], font, alone=True), [])]
+    if _ROW.search(line) or any(_cell_code_points(t, bare=False) is not None for t in tokens):
+        cells = [
+            (t, None if t in font.glyphMap else _cell_code_points(t, bare=True)) for t in tokens
+        ]
+        spans = [cps for _t, cps in cells if cps is not None]
+        if any(font.has_range(lo, hi) for lo, hi in spans):
+            return [(line, [], spans)]
+        found = [n for t, cps in cells if cps is None for n in _word(t, font, alone=False)]
+        return [(line, found, [])]
+    return [(t, _word(t, font, alone=False), []) for t in tokens]
+
+
 def read_line(line: str, font: _Font) -> list[tuple[str, list[str]]]:
     """One entry of a list (:func:`list_lines`): ``[(what is said when it
     matches nothing, its glyphs)]``. The same in mergeselect.js.
@@ -301,23 +378,10 @@ def read_line(line: str, font: _Font) -> list[tuple[str, list[str]]]:
       code point first, as Fontra does, else by its name;
     - else names separated by spaces (Fontra's "glyph names" format): each
       an entry of its own."""
-    if line in font.glyphMap:
-        return [(line, [line])]
-    tokens = [t for t in _SEPARATORS.split(line) if t]
-    if len(tokens) == 1:
-        cps = _cell_code_points(tokens[0], bare=True)
-        if cps is not None:
-            return [(line, _mapped(cps, font))]
-        return [(line, _word(tokens[0], font, alone=True))]
-    if _ROW.search(line) or any(_cell_code_points(t, bare=False) is not None for t in tokens):
-        cells = [
-            (t, None if t in font.glyphMap else _cell_code_points(t, bare=True)) for t in tokens
-        ]
-        found = [name for _t, cps in cells if cps is not None for name in _mapped(cps, font)]
-        if not found:
-            found = [n for t, cps in cells if cps is None for n in _word(t, font, alone=False)]
-        return [(line, found)]
-    return [(t, _word(t, font, alone=False)) for t in tokens]
+    return [
+        (entry, names + [n for lo, hi in spans for n in font.in_range(lo, hi)])
+        for entry, names, spans in _entries(line, font)
+    ]
 
 
 # --- a glyph set of Fontra, with its options ------------------------------------------
@@ -510,14 +574,20 @@ def _match_list(rule: dict, font: _Font):
                 if len(unmatched) < MAX_UNMATCHED_SAID:
                     unmatched.append(entry)
         return names, {"count": count, "entries": unmatched}
+    spans: list[tuple[int, int]] = []
     for _line, line in list_lines("" if text is None else text):
-        for entry, found in read_line(line, font):
+        for entry, found, ranges in _entries(line, font):
             if found:
                 names.update(found)
+            elif ranges and any(font.has_range(lo, hi) for lo, hi in ranges):
+                spans.extend(ranges)
             else:
                 count += 1
                 if len(unmatched) < MAX_UNMATCHED_SAID:
                     unmatched.append(entry)
+    # The ranges merged first: each code point of the font looked at once.
+    for lo, hi in _merged(spans):
+        names.update(font.in_range(lo, hi))
     return names, {"count": count, "entries": unmatched}
 
 
@@ -538,11 +608,15 @@ def _glyph_rule(rule: dict, font: _Font):
                 raise SelectionError(f"No Unicode block called {rule.get('block')}.")
         else:
             ranges = parse_ranges(rule.get("ranges") or "")
-        names = {
-            name
-            for name in font.names
-            if any(lo <= cp <= hi for cp in font.code_points(name) for lo, hi in ranges)
-        }
+        # Merged and sorted: each code point of each glyph found by bisection.
+        merged = _merged(ranges)
+        starts = [lo for lo, _hi in merged]
+
+        def inside(cp):
+            i = bisect_right(starts, cp) - 1
+            return i >= 0 and cp <= merged[i][1]
+
+        names = {name for name in font.names if any(inside(cp) for cp in font.code_points(name))}
         return names, None
     if kind == "list":
         return _match_list(rule, font)
@@ -659,6 +733,86 @@ def _check(selection) -> dict:
     return selection
 
 
+def _rule_size(rule) -> tuple[int, int, int]:
+    """``(entries, ranges, patterns)`` of one rule, read without the font."""
+    if not isinstance(rule, dict):
+        return 0, 0, 0
+    kind = rule.get("type")
+    if kind == "list":
+        text = rule.get("text")
+        if not isinstance(text, str):
+            return 0, 0, 0  # resolve() says why
+        if glyph_set_options(rule) is not None:
+            _list_limits(text)
+            return count_lines(text), 0, 0
+        entries = ranges = 0
+        for _number, line in list_lines(text):
+            for token in _SEPARATORS.split(line):
+                if token:
+                    entries += 1
+                    if ".." in token:
+                        ranges += 1
+        return entries, ranges, 0
+    if kind == "unicode":
+        if rule.get("block") is not None:
+            return 1, 1, 0
+        text = rule.get("ranges")
+        n = len([t for t in _SEPARATORS.split(_strip(text)) if t]) if isinstance(text, str) else 0
+        return n, n, 0
+    if kind == "glyphSet":
+        listed = rule.get("glyphs")
+        return (len(listed) if isinstance(listed, list) else 0), 0, 0
+    if kind == "pattern":
+        text = rule.get("pattern")
+        n = len([p for p in _SEPARATORS.split(_strip(text)) if p]) if isinstance(text, str) else 0
+        return n, 0, n
+    return 1, 0, 0
+
+
+def check_size(selection, groups=()) -> None:
+    """:class:`SelectionTooLarge` when a selection (with ``groups``, the
+    rules of a merge's ``resolveGroups``) is beyond the budget: its entries,
+    its ranges of code points, its name patterns, its groups, counted on the
+    text alone, before anything is resolved."""
+    rules = []
+    byHand = 0
+    if isinstance(selection, dict):
+        for part in ("include", "exclude"):
+            listed = selection.get(part)
+            if isinstance(listed, list):
+                rules.extend(listed)
+        for part in ("add", "remove"):
+            listed = selection.get(part)
+            if isinstance(listed, list):
+                byHand += len(listed)
+    groups = list(groups or [])
+    if len(groups) > MAX_GROUPS:
+        raise SelectionTooLarge(
+            f"This selection is too large: {len(groups):,} groups of conflicts"
+            f" ({MAX_GROUPS:,} at most). Choose a side for fewer groups, or everywhere."
+        )
+    rules.extend(groups)
+    entries, ranges, patterns = byHand, 0, 0
+    for rule in rules:
+        e, r, p = _rule_size(rule)
+        entries, ranges, patterns = entries + e, ranges + r, patterns + p
+    if ranges > MAX_RANGES:
+        raise SelectionTooLarge(
+            f"This selection is too large: {ranges:,} ranges of code points"
+            f" ({MAX_RANGES:,} at most). Use a Unicode block, or fewer and wider ranges."
+        )
+    if patterns > MAX_PATTERNS:
+        raise SelectionTooLarge(
+            f"This selection is too large: {patterns:,} name patterns"
+            f" ({MAX_PATTERNS:,} at most). Use fewer patterns, or a list."
+        )
+    if entries > MAX_ENTRIES:
+        raise SelectionTooLarge(
+            f"This selection is too large: {entries:,} entries"
+            f" ({MAX_ENTRIES:,} at most). Split it, or use a Unicode block or a glyph set."
+        )
+
+
 def _by_hand(entries, font: _Font):
     """``(glyph names, units)`` of ``add`` or ``remove``."""
     names: set[str] = set()
@@ -676,13 +830,20 @@ def _by_hand(entries, font: _Font):
 # --- the selection ----------------------------------------------------------------------
 
 
-def resolve(selection, catalog: dict) -> dict:
+def font_of(catalog: dict) -> _Font:
+    """A catalog indexed once, for several :func:`resolve` on it (the groups
+    of conflicts of one merge)."""
+    return _Font(catalog)
+
+
+def resolve(selection, catalog) -> dict:
     """The units a selection takes among those the branch changed (in the
     catalog's order), the glyphs it names (``glyphs``: the selection's
     glyphs, changed or not, sorted), and what matched nothing
     (``unmatched``: per rule, ``{"part", "index", "count", "entries"}``)."""
     selection = _check(selection)
-    font = _Font(catalog)
+    check_size(selection)
+    font = catalog if isinstance(catalog, _Font) else _Font(catalog)
     unmatched = []
 
     def sides(part: str):
