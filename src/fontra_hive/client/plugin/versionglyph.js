@@ -219,7 +219,7 @@ function sourceOfLayer(sources, layerName) {
 }
 
 // What could not be drawn as it was, in words (the panel's note).
-function notesFor({ glyphName, wantedLayer, hasLayer, missing, notLoaded, errors, outside }) {
+function notesFor({ glyphName, wantedLayer, hasLayer, missing, notLoaded, errors, outside, simplification }) {
   const notes = [];
   if (wantedLayer && !hasLayer) notes.push(`this version has no layer “${wantedLayer}”`);
   if (missing.length) {
@@ -230,7 +230,15 @@ function notesFor({ glyphName, wantedLayer, hasLayer, missing, notLoaded, errors
   }
   if (errors.length) notes.push(`${glyphName} does not interpolate here: ${errors[0]}`);
   if (outside) notes.push("the position is outside this version's axes");
+  if (simplification) notes.push(noteOfSentence(simplification));
   return notes;
+}
+
+// The server's sentence ("Simplified: components more than 8 levels deep are
+// drawn as their boxes.") as a note ("simplified: components …").
+function noteOfSentence(text) {
+  const trimmed = String(text).trim().replace(/\.$/, "");
+  return trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
 }
 
 function pathOfContours(contours) {
@@ -323,6 +331,12 @@ async function drawWithFontra(classes, fontController, options) {
       errors,
       outside,
     }),
+    // Components below MAX_COMPONENT_DEPTH levels are left out: a drawing
+    // simplified (the thumbnails mark it).
+    simplified: notLoaded.size > 0,
+    simplification: notLoaded.size
+      ? `Simplified: components more than ${MAX_COMPONENT_DEPTH} levels deep are not drawn.`
+      : null,
     by: "fontra",
   };
 }
@@ -352,7 +366,12 @@ async function drawWithServer(fetchOutline, options) {
       notLoaded: [],
       errors: data.errors || [],
       outside: false,
+      simplification: data.simplified ? data.simplification : null,
     }),
+    // The server's budget (versionglyph.py): too deep, a box; too many
+    // contours, the rest left out. Said in the notes, marked on thumbnails.
+    simplified: !!data.simplified,
+    simplification: data.simplified ? data.simplification || null : null,
     by: "server",
   };
 }
@@ -377,7 +396,9 @@ async function drawWithServer(fetchOutline, options) {
 // {path (Path2D), contours (Fontra's unpacked contours, components
 // included), xAdvance, layerName (the layer drawn as it is, null when
 // interpolated), sourceName, missing, notes (what could not be drawn as it
-// was, in words), by ("fontra" or "server")}.
+// was, in words), simplified (a drawing beyond the budget of components:
+// some left out, or drawn as their boxes) and simplification (that, in a
+// sentence), by ("fontra" or "server")}.
 export async function drawVersionGlyph({
   glyphName,
   glyphs,

@@ -3303,7 +3303,8 @@ MAX_DIFF_GLYPHS = 2000
 # detail is bounded by fontdiff.MAX_DIFF_CELLS: this is the safety net).
 FONT_DIFF_SECONDS = 20
 # How long drawing a glyph for a page without Fontra may take (route
-# glyph-outline).
+# glyph-outline): the drawing has a budget of its own
+# (versionglyph.MAX_COMPONENT_DEPTH, MAX_CONTOURS), this is the safety net.
 GLYPH_OUTLINE_SECONDS = 20
 # What the history keeps in memory between requests (descriptions of
 # changes, source names): in bytes (an estimate), and in entries.

@@ -14,6 +14,12 @@ diff, the merge preview and the merge's domain check):
 - a time limit, when one is given, counted from the start of the
   computation, never from the moment the request entered the queue: a
   request that only waited is never told it takes too long;
+- a person's place is given back when the **thread** ends, not when the
+  answer leaves: a computation that outran its time limit (or whose
+  request went away) cannot be stopped and goes on in its thread, and it
+  still counts among the person's places until it ends (audit R2D-1).
+  So one person never holds every thread, even by sending again what took
+  too long;
 - the computations running are counted (:mod:`fontra_hive.yielding`): a
   long one (a merge preview of a CJK branch) rests now and then while
   another runs, so that a short one is not made to wait.
@@ -23,8 +29,9 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Hashable
 
 from aiohttp import web
@@ -42,15 +49,44 @@ class TooLong(Exception):
     """The computation ran longer than its time limit."""
 
 
+class _Job:
+    """One computation in a thread: ``thread`` (concurrent.futures), done
+    when the thread is; ``work``, the same for the event loop; ``started``,
+    when the thread began (time.monotonic())."""
+
+    def __init__(self, executor: ThreadPoolExecutor, function, args):
+        loop = asyncio.get_running_loop()
+        self.started: asyncio.Future = loop.create_future()
+
+        def call():
+            try:
+                loop.call_soon_threadsafe(_set, self.started, time.monotonic())
+            except RuntimeError:  # the loop is gone: nobody waits any more
+                pass
+            # Counted while it runs: the long ones make room (yielding.pause).
+            yielding.working(1)
+            try:
+                return function(*args)
+            finally:
+                yielding.working(-1)
+
+        self.thread: Future = executor.submit(call)
+        self.work: asyncio.Future = asyncio.wrap_future(self.thread, loop=loop)
+        self.work.add_done_callback(_consume)
+
+
 class HistoryWork:
     def __init__(self, threads: int = THREADS, perPerson: int = PER_PERSON):
         self.threads = threads
         self.perPerson = perPerson
         self._executor: ThreadPoolExecutor | None = None
-        # person -> requests in progress (waiting or running)
+        # person -> requests in progress (waiting, running, or whose thread
+        # still runs after the answer left). Given back from the worker
+        # threads too: behind a lock.
         self._busy: collections.Counter = collections.Counter()
+        self._lock = threading.Lock()
         # key -> the shared computation in progress
-        self._shared: dict[Hashable, asyncio.Future] = {}
+        self._shared: dict[Hashable, _Job] = {}
 
     @property
     def executor(self) -> ThreadPoolExecutor:
@@ -61,7 +97,20 @@ class HistoryWork:
         return self._executor
 
     def busy(self, person: str) -> int:
-        return self._busy[person]
+        with self._lock:
+            return self._busy[person]
+
+    def _take(self, person: str) -> None:
+        with self._lock:
+            if self._busy[person] >= self.perPerson:
+                raise web.HTTPTooManyRequests(text=BUSY, headers={"Retry-After": "1"})
+            self._busy[person] += 1
+
+    def _giveBack(self, person: str) -> None:
+        with self._lock:
+            self._busy[person] -= 1
+            if self._busy[person] <= 0:
+                del self._busy[person]
 
     async def run(
         self,
@@ -75,57 +124,54 @@ class HistoryWork:
         ``key``: requests with the same key in progress share one
         computation (None: never shared). Raises ``web.HTTPTooManyRequests``
         when the person has :attr:`perPerson` requests in progress already,
-        :class:`TooLong` when the computation outran ``timeout``."""
-        if self._busy[person] >= self.perPerson:
-            raise web.HTTPTooManyRequests(text=BUSY, headers={"Retry-After": "1"})
-        self._busy[person] += 1
+        :class:`TooLong` when the computation outran ``timeout``. The
+        person's place is given back when both the answer has left and the
+        thread has ended."""
+        self._take(person)
+        job: _Job | None = None
         try:
             if key is None:
-                return await self._compute(function, args, timeout)
-            shared = self._shared.get(key)
-            if shared is None:
-                shared = asyncio.ensure_future(self._compute(function, args, timeout))
-                self._shared[key] = shared
-                shared.add_done_callback(lambda _f, key=key: self._forget(key, _f))
+                job = _Job(self.executor, function, args)
+                try:
+                    return await self._wait(job, timeout, shared=False)
+                except asyncio.CancelledError:
+                    # The request went away: a computation still in the
+                    # queue never starts (one that runs cannot be stopped).
+                    job.work.cancel()
+                    raise
+            job = self._shared.get(key)
+            if job is None:
+                job = _Job(self.executor, function, args)
+                self._shared[key] = job
+                job.work.add_done_callback(lambda _f, key=key, job=job: self._forget(key, job))
             # Shielded: one person leaving does not stop the others' answer.
-            return await asyncio.shield(shared)
+            return await self._wait(job, timeout, shared=True)
         finally:
-            self._busy[person] -= 1
-            if self._busy[person] <= 0:
-                del self._busy[person]
+            if job is None:
+                self._giveBack(person)
+            else:
+                # Now if the thread has ended (or never started), else when
+                # it ends: from that thread.
+                job.thread.add_done_callback(lambda _f, person=person: self._giveBack(person))
 
-    def _forget(self, key: Hashable, future: asyncio.Future) -> None:
-        if self._shared.get(key) is future:
+    def _forget(self, key: Hashable, job: _Job) -> None:
+        if self._shared.get(key) is job:
             del self._shared[key]
-        if not future.cancelled():
-            future.exception()  # read: never "exception was never retrieved"
 
-    async def _compute(self, function, args, timeout: float | None):
-        loop = asyncio.get_running_loop()
-        started = loop.create_future()
-
-        def call():
-            loop.call_soon_threadsafe(_set, started, time.monotonic())
-            # Counted while it runs: the long ones make room (yielding.pause).
-            yielding.working(1)
-            try:
-                return function(*args)
-            finally:
-                yielding.working(-1)
-
-        work = loop.run_in_executor(self.executor, call)
+    async def _wait(self, job: _Job, timeout: float | None, shared: bool):
+        work = asyncio.shield(job.work) if shared else job.work
         if timeout is None:
             return await work
         # Wait in the queue as long as it takes; the time limit runs from
         # the start of the computation.
-        await asyncio.wait({work, started}, return_when=asyncio.FIRST_COMPLETED)
-        if work.done():
-            return work.result()
+        await asyncio.wait({job.work, job.started}, return_when=asyncio.FIRST_COMPLETED)
+        if job.work.done():
+            return job.work.result()
         try:
-            return await asyncio.wait_for(asyncio.shield(work), timeout)
+            return await asyncio.wait_for(asyncio.shield(job.work), timeout)
         except asyncio.TimeoutError:
-            # The thread is not stopped (it cannot be): its answer is lost.
-            work.add_done_callback(_consume)
+            # The thread is not stopped (it cannot be): its answer is lost,
+            # and its person's place stays taken until it ends.
             raise TooLong()
 
     def shutdown(self) -> None:

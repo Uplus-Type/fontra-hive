@@ -616,6 +616,7 @@ const STYLE = `
   .merge-only .compare-sides { display: flex; gap: 16px; justify-content: center; margin: 8px 0; }
   .merge-only .compare-sides figure { margin: 0; text-align: center; }
   .merge-only .compare-sides figcaption { font-size: 0.88em; opacity: 0.75; margin-top: 4px; }
+  .merge-only .compare-sides small.simplified-note { display: block; max-width: 230px; margin-top: 4px; font-size: 0.8em; opacity: 0.75; }
   .merge-only canvas.compare-thumb { width: 230px; height: 230px; display: block; border-radius: 6px; background: #8881; }
   .merge-only .compare-sources { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .merge-only .source-chip { font: inherit; font-size: 0.85em; display: flex; align-items: center; gap: 5px;
@@ -943,6 +944,7 @@ function drawOutline(canvas, result, emptyText) {
   context.scale(ratio, ratio);
   const color = getComputedStyle(canvas).color || "black";
   canvas.hiveOutline = result; // for the tests
+  canvas.classList?.remove("simplified");
   if (!result) {
     context.fillStyle = color;
     context.globalAlpha = 0.5;
@@ -969,6 +971,23 @@ function drawOutline(canvas, result, emptyText) {
   context.globalAlpha = 1;
   context.fillStyle = color;
   context.fill(result.path);
+  if (result.simplified) drawSimplifiedMark(context, canvas, width, color);
+}
+
+// A drawing simplified (versionglyph: components too deep drawn as their
+// boxes, or left out beyond the budget): a small dashed square in the top
+// right corner, the canvas's title saying why.
+function drawSimplifiedMark(context, canvas, width, color) {
+  const ratio = window.devicePixelRatio || 1;
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.strokeStyle = color;
+  context.globalAlpha = 0.55;
+  context.lineWidth = 1;
+  context.setLineDash([2, 2]);
+  context.strokeRect(width - 13.5, 4.5, 9, 9);
+  context.setLineDash([]);
+  context.globalAlpha = 1;
+  canvas.classList.add("simplified");
 }
 
 function outlineBoundsOf(result) {

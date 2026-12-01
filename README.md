@@ -452,6 +452,7 @@ GET  /api/hive/projects/<name>/log?branch=main&glyph=A&limit=50
 GET  /api/hive/projects/<name>/glyph?glyph=A&ref=<sha|branch|tag>
 GET  /api/hive/projects/<name>/font-axes?ref=<sha|branch|tag>
 GET  /api/hive/projects/<name>/glyph-outline?glyph=A&ref=…[&layer=bold][&location={"weight":140}]
+     # {"contours", "xAdvance", …, "simplified", "simplification"}: see the budgets
 GET    /api/hive/projects/<name>/branches
 POST   /api/hive/projects/<name>/branches?name=bold&from=<branch|snapshot/<name>|sha>
 DELETE /api/hive/projects/<name>/branches?branch=bold
@@ -720,6 +721,20 @@ comment characters, a header (its first line, not an entry), the name and
 code point columns by index or by header name, decimal code points; an
 entry gives the font's glyph for its code point, else the glyph of its
 name.
+
+### What a computation may cost (budgets)
+
+Each heavy computation has a **budget**, a named constant in the code:
+within it the result is exact; beyond it, Hive gives a simpler result and
+says so in words, rather than computing for minutes or making everyone
+wait. Only drawings, previews and messages are ever simplified, never what
+a merge writes in the font.
+
+| Computation | Budget | Beyond |
+| --- | --- | --- |
+| A version drawn by the server (`glyph-outline`, `versionglyph.py`) | `MAX_COMPONENT_DEPTH` = 8 levels of components (the browser's), `MAX_CONTOURS` = 20,000 contours (a component counts as one) | a component deeper is drawn as its box, and once the contours are spent the rest is left out; the answer says `simplified: true` and a sentence (`simplification`); a thumbnail has a small dashed square in its corner, and its title says why |
+| A font diff (`font-diff`), a drawing (`glyph-outline`) | `FONT_DIFF_SECONDS`, `GLYPH_OUTLINE_SECONDS` = 20 s | 503 with a sentence |
+| The history's places (`historywork.py`) | `PER_PERSON` = 2 computations per person among `THREADS` = 3 | 429; a computation that outran its time limit keeps its place until its thread really ends |
 
 A file of `glyphs/` is found in the folder's list, read once per tree and
 kept in a bounded cache (`gitstore.FOLDER_LISTS`): finding one path in a

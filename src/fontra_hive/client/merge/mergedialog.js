@@ -1312,12 +1312,26 @@ export function mountOnly(container, ctx) {
     canvas.hiveJob = job;
     const key = `${commit}\u0000${glyphName}\u0000${layerName || ""}`;
     if (drawnCache.has(key)) {
-      requestAnimationFrame(() => ctx.drawOutline(canvas, drawnCache.get(key), emptyText || "not drawn"));
+      requestAnimationFrame(() => drawnInto(canvas, drawnCache.get(key), emptyText || "not drawn"));
       return;
     }
     if (first) drawQueue.unshift(job);
     else drawQueue.push(job);
     pumpDraws();
+  }
+
+  // A drawing in its canvas; side by side, a drawing simplified by the
+  // server's budget (versionglyph: too deep, a box) says so under it, in
+  // words (in the grid, the thumbnail's mark and title say it).
+  function drawnInto(canvas, result, emptyText) {
+    ctx.drawOutline(canvas, result, emptyText);
+    const figure = canvas.closest?.("figure");
+    if (!figure) return;
+    figure.querySelector("small.simplified-note")?.remove();
+    if (result?.simplified) {
+      const text = result.simplification || "Simplified: some components are not drawn.";
+      figure.append(el("small", { class: "simplified-note" }, [text]));
+    }
   }
 
   function cancelDraw(canvas) {
@@ -1339,7 +1353,7 @@ export function mountOnly(container, ctx) {
       drawing++;
       drawVersion(job.glyphName, job.commit, job.layerName)
         .then((result) => {
-          if (!job.cancelled) ctx.drawOutline(job.canvas, result, job.emptyText || "not on this side");
+          if (!job.cancelled) drawnInto(job.canvas, result, job.emptyText || "not on this side");
         })
         .catch((error) => console.warn("Fontra Hive: a glyph could not be drawn", error))
         .finally(() => {
