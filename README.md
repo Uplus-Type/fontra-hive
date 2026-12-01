@@ -614,7 +614,9 @@ only its own keys (`partialMerges` by a partial merge, `mergedInto…` by a
 merge, `writers` by *Who can edit this branch…*), on the information as it
 is when written, inside the compare-and-swap of `refs/hive/meta`
 (`GitRepoStore.update_branch_info`): two of them at once never undo each
-other.
+other. In one process its writers wait their turn (a lock per
+repository); once a partial merge's commit is made, what it took is
+written however long another process keeps writing, never answered 500.
 
 At the next merge between the same two branches, either way, a unit taken
 has the version taken for its base (`merge.UnitMerge`, `partialmerge.py`):

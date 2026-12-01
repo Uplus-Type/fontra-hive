@@ -23,6 +23,7 @@ import os
 import pathlib
 import re
 import stat
+import threading
 import time
 import unicodedata
 import zlib
@@ -201,6 +202,22 @@ ARCHIVE_TAG_PREFIX = "archive/"
 UPSTREAM_BRANCH_PREFIX = "upstream/"  # mirrors of remote branches (remote.py)
 HIVE_META_REF = b"refs/hive/meta"
 BRANCH_INFO_FILE = "branches.json"
+
+# One lock per repository, in the process, around the writes of
+# refs/hive/meta (RV-R2D-5): its writers (the event loop, the merges'
+# threads) wait their turn instead of racing; the compare-and-swap stays,
+# for a writer in another process.
+_META_LOCKS: dict[str, threading.RLock] = {}
+_META_LOCKS_LOCK = threading.Lock()
+
+
+def _meta_lock(path) -> threading.RLock:
+    key = os.path.realpath(os.fspath(path))
+    with _META_LOCKS_LOCK:
+        lock = _META_LOCKS.get(key)
+        if lock is None:
+            lock = _META_LOCKS[key] = threading.RLock()
+        return lock
 
 # The same characters as hive-api's ``validate_branch_name``.
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,100}$")
@@ -454,14 +471,19 @@ class GitRepoStore:
     ) -> None:
         """One commit on ``refs/hive/meta``: the information of some
         branches (None: forget it) and some files beside it (None:
-        removed), everything else kept. Retried when someone else wrote
-        meanwhile (compare-and-swap on the reference).
+        removed), everything else kept. The writers of one repository in
+        this process wait their turn (RV-R2D-5); the compare-and-swap on the
+        reference retries when another process wrote meanwhile.
 
         A branch's information may be a function, ``mutate(info) -> info``:
         it receives a copy of that branch's information as it is in the
         commit being replaced, so that it changes only its own keys, and runs
         again at each attempt (audit R2D-4). A whole dict replaces the
         entry: for a branch made or restored, never for a branch in use."""
+        with _meta_lock(self.repo.path):
+            self._update_meta(branches, files, message, author, _attempts)
+
+    def _update_meta(self, branches, files, message, author, _attempts) -> None:
         branches = dict(branches or {})
         files = dict(files or {})
         for attempt in range(_attempts):

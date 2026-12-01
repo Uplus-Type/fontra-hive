@@ -25,6 +25,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import time
 from functools import partial
 from html import escape as html_escape
@@ -2761,7 +2762,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     info.update(mergedInto=target, mergedAt=now, mergedBy=by)
                 return withUids(info, actor)
 
-            store.update_meta(
+            # The commit is made: what it took is written, whatever the
+            # other writers of refs/hive/meta do (RV-R2D-5), never a 500.
+            _writeMetaAfterCommit(
+                store,
                 {source: mutate},
                 {partialmerge.record_path(head): record},
                 message=f"Partial merge of {source} into {target}",
@@ -3472,6 +3476,23 @@ def _partlyMergedInto(meta, target: str) -> bool:
 
 
 PRESET_CHANGED = "This preset changed since the preview: look again."
+
+# Writing what a partial merge took, once its commit is made (RV-R2D-5).
+META_AFTER_COMMIT_ROUNDS = 20
+
+
+def _writeMetaAfterCommit(store, branches, files, *, message, author) -> None:
+    """``store.update_meta`` once a commit is made: tried again while
+    another process writes ``refs/hive/meta`` (this process's writers wait
+    their turn); if it still cannot, said in the log, never an error for a
+    merge that is done."""
+    for _ in range(META_AFTER_COMMIT_ROUNDS):
+        try:
+            store.update_meta(branches, files, message=message, author=author)
+            return
+        except RefMovedError:
+            time.sleep(0.05 + random.random() * 0.1)
+    logger.error("%s: written in git, not on refs/hive/meta (it kept moving)", message)
 
 
 def _mergeChoices(body: dict) -> dict:
