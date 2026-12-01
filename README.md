@@ -228,7 +228,8 @@ list), which Hive serves with its own script added (Fontra is not modified):
   changes are not all in the default branch is kept as an `archive/<name>`
   tag, listed under *Deleted branches* (folded) with who deleted it and
   when; *Restore* brings it back, under its name or another one (managers
-  and admins, whoever deleted it, or whoever made it). The project page of
+  and admins, whoever deleted it, or whoever made it: the same username
+  and the same account, which the archive keeps). The project page of
   the home page lists the branches too (open, delete, new branch, deleted
   branches, *Merge…*) and downloads from any of them, or from a snapshot
   as it was named (`export?ref=snapshot/<name>`: a snapshot's tag only);

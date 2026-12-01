@@ -70,6 +70,7 @@ from .branchaccess import (
     isDefaultBranch,
     isMaker,
     mayChangeWriters,
+    uidOf,
     withUids,
     writersJSON,
 )
@@ -1746,6 +1747,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     branch,
                     tagger=_author(access, self.author),
                     deleted_by=access.user.username if access is not None else None,
+                    # And the account (RV-R2D-4): a successor to the
+                    # username is not whoever deleted it.
+                    deleted_by_uid=(
+                        getattr(access.user, "uid", None) or None if access is not None else None
+                    ),
                 )
             store.delete_branch(branch, default)
             store.set_branch_info(branch, None, author=_author(access, self.author))
@@ -2782,8 +2788,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 raise web.HTTPNotFound(text=f"No deleted branch {tag!r}.")
             archived = found[0]
             if access is not None and not access.can("merge"):
-                me = access.user.username
-                if me != archived.deletedByUsername and not isMaker(access, archived.info):
+                if not _isDeleter(access, archived) and not isMaker(access, archived.info):
                     raise web.HTTPForbidden(
                         text="Only managers, admins, and whoever made or deleted "
                         "a branch can restore it."
@@ -3444,6 +3449,18 @@ AHEAD_BEHIND_BYTES = 4 * 1024 * 1024
 # as JSON per pair of heads: a CJK branch's is a few MB.
 CATALOG_BYTES = 64 * 1024 * 1024
 CATALOG_ENTRIES = 64
+
+
+def _isDeleter(access, archived) -> bool:
+    """Whoever deleted an archived branch: the same username, and the same
+    account (RV-R2D-4): the one the archive keeps, else, for an archive made
+    before, the one the branch's information knew behind that username;
+    the username alone only when neither knows."""
+    username = archived.deletedByUsername
+    if access is None or not username or access.user.username != username:
+        return False
+    known = archived.deletedByUid or uidOf(archived.info, username)
+    return known is None or known == getattr(access.user, "uid", "")
 
 
 def _partlyMergedInto(meta, target: str) -> bool:

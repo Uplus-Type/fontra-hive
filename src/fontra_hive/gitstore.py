@@ -143,6 +143,7 @@ class ArchivedBranch:
     deletedBy: str  # display name
     deletedByUsername: str | None
     info: dict  # what was known about the branch (maker, start…)
+    deletedByUid: str | None = None  # the account (RV-R2D-4); None: an older archive
 
 
 @dataclass(frozen=True)
@@ -553,6 +554,7 @@ class GitRepoStore:
         *,
         tagger: Signature = SERVER_SIGNATURE,
         deleted_by: str | None = None,
+        deleted_by_uid: str | None = None,
     ) -> str:
         """Keep the last commit of ``branch`` as a tag ``archive/<branch>``
         (``-2``, ``-3``… when taken), with what is known about the branch;
@@ -565,7 +567,8 @@ class GitRepoStore:
             f"Branch {one_line(branch)}, deleted before being merged\n\n"
             f"Hive-Archived-Branch: {one_line(branch)}\n"
             f"Hive-Deleted-By: {one_line(deleted_by or '')}\n"
-            f"Hive-Branch-Info: {json.dumps(info, sort_keys=True)}\n"
+            + (f"Hive-Deleted-By-Uid: {one_line(deleted_by_uid)}\n" if deleted_by_uid else "")
+            + f"Hive-Branch-Info: {json.dumps(info, sort_keys=True)}\n"
         )
         existing = set(self.tags())
         n = 1
@@ -611,6 +614,7 @@ class GitRepoStore:
                         or (email[: -len("@hive")] if email.endswith("@hive") else None)
                     ),
                     info=info if isinstance(info, dict) else {},
+                    deletedByUid=_trailer(tag.message, b"Hive-Deleted-By-Uid:") or None,
                 )
             )
         result.sort(key=lambda a: (-a.time, a.tag))
