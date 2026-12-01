@@ -565,11 +565,14 @@ fetches a glyph set's address; a Unicode block or ranges; a list pasted or
 from a `.txt` file, one entry per line: `# comment`, `U+4E00`,
 `U+4E00..U+62FF`, a glyph name, or characters, each giving its glyph by the
 cmap, 1 MB and 100,000 lines at most, what matched nothing counted and
-named; a name pattern with `*` and `?`; a source status, which takes the
-sources with that status, not the whole glyph; a source by name or by axis
-value; an author; a period; an area of `fontdiff`, the kerning and the glyph
-info also "of the selected glyphs"; everything), then exclusions, then
-glyphs or units added and removed by hand. The browser resolves the same
+named; a name pattern, a beginning or an end: `uni4E*` or `*.vert`, one
+star, compared as text; one source status, which takes the sources with
+that status, not the whole glyph; one source by name; one author; a period;
+an area of `fontdiff`, the kerning and the glyph info also "of the selected
+glyphs"; everything; at most 20 rules), then exclusions, then glyphs or
+units added and removed by hand. Any other form of a rule is refused (422,
+a sentence); a preset that has one says the rule is left out, as a glyph
+set the project does not have. The browser resolves the same
 rules with `client/merge/mergeselect.js` on the catalog `merge-preview`
 sends (`catalog`: each unit the branch would bring, with the glyph's code
 points, sources and their status, components, authors and date of its
@@ -641,7 +644,8 @@ thousands of glyphs:
 - a **preset** (`merge-presets`, grouped: Hive, this project, the
   organization; what it cannot apply here said in words) or **rules**,
   edited (*Take* and *Except*: glyph set, Unicode block or range, pasted
-  list, name pattern, source status, source, author, period, an area
+  list, name pattern ("starts with" or "ends with"), source status,
+  source, author (one each, from a menu), period, an area
   beyond the glyph whole or "of the chosen glyphs", everything), and
   glyphs added or left out by hand in the grid; the project's glyph sets
   are read in the browser as Fontra reads them (GitHub through jsDelivr,
@@ -754,7 +758,8 @@ a merge writes in the font.
 | Computation | Budget | Beyond |
 | --- | --- | --- |
 | A version drawn by the server (`glyph-outline`, `versionglyph.py`) | `MAX_COMPONENT_DEPTH` = 8 levels of components (the browser's), `MAX_CONTOURS` = 20,000 contours (a component counts as one) | a component deeper is drawn as its box, and once the contours are spent the rest is left out; the answer says `simplified: true` and a sentence (`simplification`); a thumbnail has a small dashed square in its corner, and its title says why |
-| A selection (`mergeselect.py` and `mergeselect.js` alike: its lists, Unicode rules, glyph sets, name patterns, units by hand, and a merge's `resolveGroups`) | `MAX_ENTRIES` = 100,000 entries, `MAX_RANGES` = 10,000 ranges of code points, `MAX_PATTERNS` = 100 name patterns, `MAX_GROUPS` = 100 groups of conflicts, counted together | 422 before anything is computed: "This selection is too large: 12,000 ranges of code points (10,000 at most). …" |
+| A selection (`mergeselect.py` and `mergeselect.js` alike: its lists, Unicode rules, glyph sets, units by hand, and a merge's `resolveGroups`) | `MAX_RULES` = 20 rules ("Take" and "Except" together), `MAX_ENTRIES` = 100,000 entries, `MAX_RANGES` = 10,000 ranges of code points, `MAX_GROUPS` = 100 groups of conflicts, counted together | 422 before anything is computed: "This selection is too large: 12,000 ranges of code points (10,000 at most). …", "This selection has too many rules: 21 (20 at most). …" |
+| The rules themselves | simple on purpose, so that none can cost much: a name pattern is a beginning or an end (`MAX_PATTERN_LENGTH` = 64 characters, compared by `startswith` / `endswith`, no regular expression); a status, a source, an author rule names one | any other form: 422 with a sentence ("A name pattern is a beginning or an end, with one star: uni4E* or *.vert (64 characters at most).") |
 | Resolving a selection | exact: a range is looked up among the font's code points (the cmap sorted, by bisection), the ranges of a list or a Unicode rule merged first, so the cost follows the font, not the ranges | — |
 | The merge preview, and preparing a merge (`dryRun` included) | `MERGE_SECONDS` = 60 s | 503 with a sentence; nothing is written while a merge is prepared, and the commit after the checks is not timed |
 | A font diff (`font-diff`), a drawing (`glyph-outline`) | `FONT_DIFF_SECONDS`, `GLYPH_OUTLINE_SECONDS` = 20 s | 503 with a sentence |

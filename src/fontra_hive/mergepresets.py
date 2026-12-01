@@ -18,7 +18,12 @@ project's font:
 - a status rule with ``labels`` takes the value of the first of these
   labels among the project's status definitions (the built-in *Approved
   sources only*: "Approved", else Fontra's "Validated"), else keeps its
-  ``statuses``;
+  ``status``; the labels go;
+- a rule in a form Hive no longer reads (a pattern with stars inside, lists
+  of statuses, sources or authors, a source by axis: before R2d's re-check,
+  :func:`fontra_hive.mergeselect.rule_problem`) is said **inapplicable**
+  and left out, as a glyph set the project does not have; the same rule
+  sent by the browser is refused (422);
 - ``selection["preset"]`` says which preset, so that the commit's
   ``Hive-Selection`` trailer names it.
 
@@ -83,7 +88,7 @@ BUILTIN = [
         "selection": {
             "version": 1,
             # Fontra's default definitions call the last status "Validated" (4).
-            "include": [{"type": "status", "labels": ["Approved", "Validated"], "statuses": [4]}],
+            "include": [{"type": "status", "labels": ["Approved", "Validated"], "status": 4}],
         },
     },
 ]
@@ -226,6 +231,19 @@ def _status_value(rule: dict, definitions: list[dict]):
     return None
 
 
+def _without_labels(rule):
+    """A status rule as it is read once its labels are looked up."""
+    if isinstance(rule, dict) and rule.get("type") == "status" and "labels" in rule:
+        return {k: v for k, v in rule.items() if k != "labels"}
+    return rule
+
+
+def form_problem(rule) -> str | None:
+    """What makes a preset's rule one Hive does not read (its labels
+    aside), in a sentence; None: it reads it."""
+    return mergeselect.rule_problem(_without_labels(rule))
+
+
 def prepare(
     preset: dict,
     *,
@@ -292,10 +310,26 @@ def prepare(
                     if name not in toRead:
                         toRead.append(name)
                     continue
-            elif kind == "status" and rule.get("labels"):
+            elif kind == "status" and "labels" in rule:
                 value = _status_value(rule, list(statusDefinitions))
+                rule = _without_labels(rule)
                 if value is not None:
-                    rule = dict(rule, statuses=[value])
+                    rule = dict(rule, status=value)
+            problem = mergeselect.rule_problem(rule)
+            if problem is not None:
+                if selection is not None:
+                    # The browser's: it reads the same forms.
+                    raise mergeselect.SelectionError(problem)
+                inapplicable.append(
+                    {
+                        "part": part,
+                        "index": index,
+                        "type": kind,
+                        "name": rule.get("name") if kind == "glyphSet" else None,
+                        "reason": problem,
+                    }
+                )
+                continue
             kept.append(rule)
         chosen[part] = kept
     if preset.get("id") is not None:
@@ -305,7 +339,8 @@ def prepare(
 
 def summary(preset: dict, projectGlyphSets: set[str] | None = None) -> dict:
     """A preset as listed (no file's text); with ``projectGlyphSets``, the
-    glyph set rules this project cannot apply."""
+    rules this project cannot apply: a glyph set it does not have, a rule in
+    a form Hive no longer reads (the preview says why)."""
     data = {
         key: copy.deepcopy(preset.get(key))
         for key in ("id", "name", "scope", "owner", "version", "selection")
@@ -320,12 +355,22 @@ def summary(preset: dict, projectGlyphSets: set[str] | None = None) -> dict:
             {"part": part, "index": index, "name": rule.get("name")}
             for part in ("include", "exclude")
             for index, rule in enumerate((preset.get("selection") or {}).get(part) or [])
-            if isinstance(rule, dict)
-            and rule.get("type") == "glyphSet"
-            and rule.get("glyphs") is None
-            and rule.get("name") not in projectGlyphSets
+            if _inapplicable_reason(rule, projectGlyphSets) is not None
         ]
     return data
+
+
+def _inapplicable_reason(rule, projectGlyphSets) -> str | None:
+    """Why a preset's rule is left out in this project (None: it applies)."""
+    if not isinstance(rule, dict):
+        return None
+    if (
+        rule.get("type") == "glyphSet"
+        and rule.get("glyphs") is None
+        and rule.get("name") not in projectGlyphSets
+    ):
+        return f"This project has no glyph set called {rule.get('name')}."
+    return form_problem(rule)
 
 
 def list_match(text: str, glyphMap: dict) -> dict:

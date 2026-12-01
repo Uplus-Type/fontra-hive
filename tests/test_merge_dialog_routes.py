@@ -42,7 +42,7 @@ PRESET = {
             {"type": "glyphSet", "name": "JIS 1"},
             {"type": "area", "area": "kerning", "of": "selectedGlyphs"},
         ],
-        "exclude": [{"type": "pattern", "pattern": "uni4E9?"}],
+        "exclude": [{"type": "pattern", "pattern": "uni4E9*"}],
         "add": [],
         "remove": [],
     },

@@ -338,7 +338,7 @@ def test_two_partial_merges_then_the_rest_are_one_whole_merge(cjk):
         manager,
         body_={
             "selection": {
-                "include": [{"type": "status", "statuses": [4]}, {"type": "list", "text": text}],
+                "include": [{"type": "status", "status": 4}, {"type": "list", "text": text}],
             }
         },
     )
@@ -456,7 +456,7 @@ def test_more_than_200_glyphs_no_trailer_and_still_in_the_history(cjk):
 
 def test_a_source_by_its_status_leaves_the_rest_of_the_glyph(cjk):
     manager = cjk
-    done = merge_(manager, body_={"selection": {"include": [{"type": "status", "statuses": [4]}]}})
+    done = merge_(manager, body_={"selection": {"include": [{"type": "status", "status": 4}]}})
     assert done["counts"] == {
         "glyphs": 200,
         "changedGlyphs": done["counts"]["changedGlyphs"],

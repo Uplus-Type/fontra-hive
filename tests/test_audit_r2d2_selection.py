@@ -7,8 +7,8 @@ held 61,676 of them (22 min of computing, without a time limit); a Unicode
 rule with many ranges compared every glyph with every range. Now a range is
 looked up among the font's code points (sorted, by bisection), the ranges
 of a list or of a Unicode rule are merged first, a selection has a budget
-(100,000 entries, 10,000 ranges, 100 name patterns, 100 groups of
-conflicts: 422 beyond, before anything is computed), and the preview and
+(100,000 entries, 10,000 ranges, 100 groups of conflicts, and since
+R2d's re-check 20 rules: 422 beyond, before anything is computed), and the preview and
 the preparation of a merge have a time limit (503). The browser resolves
 the same way (mergeselect.js): the shared cases below check that both
 agree, sentences included."""
@@ -116,8 +116,8 @@ def test_the_budget_counts_everything_together():
     unicode = {"type": "unicode", "ranges": ", ".join(f"U+{0xE000 + i:04X}" for i in range(10_001))}
     with pytest.raises(SelectionTooLarge, match="10,001 ranges"):
         check_size({"include": [unicode]})
-    with pytest.raises(SelectionTooLarge, match="101 name patterns"):
-        check_size({"include": [{"type": "pattern", "pattern": " ".join(["a*"] * 101)}]})
+    with pytest.raises(SelectionTooLarge, match="21 \\(20 at most\\)"):
+        check_size({"include": [{"type": "pattern", "pattern": "a*"}] * 21})
     with pytest.raises(SelectionTooLarge, match="entries"):
         check_size({"include": [{"type": "glyphSet", "glyphs": ["A"] * 100_001}]})
     with pytest.raises(SelectionTooLarge, match="entries"):
@@ -185,7 +185,7 @@ def test_the_browser_resolves_ranges_and_says_the_budget_as_the_server(tmp_path)
         # The budget, said the same way.
         {"include": [{"type": "list", "text": ",".join([RANGE] * 10_001)}]},
         {"include": [{"type": "list", "text": " ".join(["A"] * 100_001)}]},
-        {"include": [{"type": "pattern", "pattern": " ".join(["A*"] * 101)}]},
+        {"include": [{"type": "pattern", "pattern": "A*"}] * 21},
         {
             "include": [{"type": "list", "text": ",".join([RANGE] * 6_000)}],
             "exclude": [{"type": "list", "text": ",".join([RANGE] * 6_000)}],
@@ -202,7 +202,7 @@ def test_the_browser_resolves_ranges_and_says_the_budget_as_the_server(tmp_path)
     errors = [a.get("error") for a in js]
     assert errors[8].startswith("This selection is too large: 10,001 ranges")
     assert "100,001 entries" in errors[9]
-    assert "101 name patterns" in errors[10]
+    assert "too many rules: 21 (20 at most)" in errors[10]
     assert "12,000 ranges" in errors[11]
     assert "100,001 entries" in errors[12]
 

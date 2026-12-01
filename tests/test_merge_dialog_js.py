@@ -211,7 +211,7 @@ PRESETS = {
                     {"type": "list", "file": "f1"},
                     {"type": "area", "area": "kerning", "of": "selectedGlyphs"},
                 ],
-                "exclude": [{"type": "pattern", "pattern": "uni4E0?"}],
+                "exclude": [{"type": "pattern", "pattern": "uni4E0*"}],
                 "add": [],
                 "remove": [],
             },
@@ -228,7 +228,7 @@ PRESETS = {
                 "version": 1,
                 "include": [
                     {"type": "glyphSet", "name": "GB 2312"},
-                    {"type": "status", "statuses": [4]},
+                    {"type": "status", "status": 4},
                 ],
                 "exclude": [],
                 "add": [],
@@ -266,7 +266,7 @@ def preset_preview(pid):
                     },
                     {"type": "area", "area": "kerning", "of": "selectedGlyphs"},
                 ],
-                "exclude": [{"type": "pattern", "pattern": "uni4E0?"}],
+                "exclude": [{"type": "pattern", "pattern": "uni4E0*"}],
                 "add": [],
                 "remove": [],
                 "preset": {
@@ -287,7 +287,7 @@ def preset_preview(pid):
             "version": 1,
             "selection": {
                 "version": 1,
-                "include": [{"type": "status", "statuses": [4]}],
+                "include": [{"type": "status", "status": 4}],
                 "exclude": [],
                 "add": [],
                 "remove": [],
@@ -635,7 +635,8 @@ def test_rules_with_an_exception_the_sentence_and_the_numbers(browser_and_url, c
     assert sentence(page) == "3,001 of 3,005 changed glyphs · no kerning · no font settings"
     # An exception: a pattern, typed.
     page.click(".merge-only .add-rule[data-part=exclude]")
-    page.fill(".merge-only .rule-part.exclude .rule input.rule-text", "uni4E0*")
+    assert page.input_value(".merge-only .rule-part.exclude .rule select.rule-value") == "starts"
+    page.fill(".merge-only .rule-part.exclude .rule input.rule-text", "uni4E0")
     page.wait_for_function(
         "document.querySelector('.merge-only .sentence').textContent.startsWith('2,985')"
     )
@@ -876,7 +877,7 @@ def test_dependencies_added_signalled_and_blocking(browser_and_url, cat):
         in page.inner_text(".merge-only .deps")
     )
     # Components changed and not chosen; a component used on main.
-    set_rules(page, SEL([{"type": "pattern", "pattern": "uni4E0?"}]))
+    set_rules(page, SEL([{"type": "pattern", "pattern": "uni4E0*"}]))
     deps = page.inner_text(".merge-only .deps")
     assert (
         "2 selected glyphs use components changed on this branch that you didn't select: rad05."
@@ -1239,7 +1240,7 @@ def test_the_worker_and_the_page_agree(browser_and_url, cat):
       const s = await import('/merge/mergeselect.js');
       const blocks = await s.loadUnicodeBlocks();
       const selection = {version: 1, include: [{type: 'unicode', block: 'CJK Unified Ideographs'},
-        {type: 'area', area: 'kerning', of: 'selectedGlyphs'}], exclude: [{type: 'status', statuses: [4]}], add: ['uni9FA0'], remove: []};
+        {type: 'area', area: 'kerning', of: 'selectedGlyphs'}], exclude: [{type: 'status', status: 4}], add: ['uni9FA0'], remove: []};
       const here = w.computeSelection(selection, w.prepareCatalog(cat), blocks);
       const worker = new Worker('/merge/mergeworker.js', {type: 'module'});
       const ready = new Promise(r => worker.onmessage = r);
@@ -1285,4 +1286,178 @@ def test_an_unnamed_source_is_said_by_its_font_source(browser_and_url):
     set_rules(page, SEL([CJK]))
     page.wait_for_selector(".merge-only .merge-conflict")
     assert page.inner_text(".merge-only .merge-conflict .what small") == "source Light"
+    page.close()
+
+
+# --- R2d's re-check: the simpler rules -------------------------------------------------------
+
+OLD_PRESET = {
+    "id": "p-old",
+    "name": "Old rules",
+    "scope": "project",
+    "version": 2,
+    "selection": {
+        "version": 1,
+        "include": [
+            {"type": "unicode", "block": "CJK Unified Ideographs"},
+            {"type": "status", "statuses": [3, 4]},
+        ],
+        "exclude": [{"type": "pattern", "pattern": "uni4E0? uni4E1?"}],
+        "add": [],
+        "remove": [],
+    },
+    "files": [],
+    # As the server lists it (mergepresets.summary).
+    "inapplicable": [
+        {"part": "include", "index": 1, "name": None},
+        {"part": "exclude", "index": 0, "name": None},
+    ],
+}
+OLD_PRESET_PREVIEW = {
+    "id": "p-old",
+    "name": "Old rules",
+    "scope": "project",
+    "version": 2,
+    "selection": {
+        "version": 1,
+        "include": [{"type": "unicode", "block": "CJK Unified Ideographs"}],
+        "exclude": [],
+        "add": [],
+        "remove": [],
+        "preset": {"id": "p-old", "name": "Old rules", "scope": "project", "version": 2},
+    },
+    # As the server prepares it (mergepresets.prepare): why each is left out.
+    "inapplicable": [
+        {
+            "part": "include",
+            "index": 1,
+            "type": "status",
+            "name": None,
+            "reason": "A status rule takes one status of the font.",
+        },
+        {
+            "part": "exclude",
+            "index": 0,
+            "type": "pattern",
+            "name": None,
+            "reason": "A name pattern is a beginning or an end, with one star:"
+            " uni4E* or *.vert (64 characters at most).",
+        },
+    ],
+    "glyphSetsToRead": [],
+}
+
+
+def capture(page, name):
+    """With HIVE_CAPTURES (check.sh), the dialog as Jérémie will see it."""
+    folder = os.environ.get("HIVE_CAPTURES")
+    if folder:
+        pathlib.Path(folder).mkdir(parents=True, exist_ok=True)
+        page.locator(".hive-merge").screenshot(path=os.path.join(folder, f"{name}.png"))
+
+
+def rule_state(page, part, index):
+    return page.evaluate(
+        "([part, index]) => window.dialog.hiveOnly.state.selection[part][index]", [part, index]
+    )
+
+
+def test_the_simpler_rules_in_the_dialog(browser_and_url, cat):
+    """A name pattern: "starts with" or "ends with" and its text (one star,
+    put by the dialog); a status, a source, an author: one, from a menu; at
+    most 20 rules; a preset in the old forms says which rules it leaves out."""
+    presets = json.loads(json.dumps(PRESETS))
+    presets["presets"].append(OLD_PRESET)
+    data = fake(
+        cat,
+        presets=presets,
+        presetPreviews={
+            "p-jis": preset_preview("p-jis"),
+            "o-gb": preset_preview("o-gb"),
+            "p-old": OLD_PRESET_PREVIEW,
+        },
+    )
+    page = open_page(browser_and_url, data)
+    open_dialog(page)
+    only(page)
+    rule = ".merge-only .rule-part.{part} .rule:nth-child({n})"
+
+    # Take: the block (the first rule), then the approved sources.
+    page.click(".merge-only .add-rule[data-part=include]")
+    wait_resolved(page, 2)
+    page.click(".merge-only .add-rule[data-part=include]")
+    page.select_option(rule.format(part="include", n=2) + " select.rule-type", "status")
+    assert not page.eval_on_selector(rule.format(part="include", n=2) + " select.rule-value", "s => s.multiple")
+    page.select_option(rule.format(part="include", n=2) + " select.rule-value", "4")
+    assert rule_state(page, "include", 1) == {"type": "status", "status": 4}
+    # A source, an author: one each.
+    page.click(".merge-only .add-rule[data-part=include]")
+    page.select_option(rule.format(part="include", n=3) + " select.rule-type", "source")
+    page.select_option(rule.format(part="include", n=3) + " select.rule-value", "Bold")
+    assert rule_state(page, "include", 2) == {"type": "source", "source": "Bold"}
+    page.click(".merge-only .add-rule[data-part=include]")
+    page.select_option(rule.format(part="include", n=4) + " select.rule-type", "author")
+    page.select_option(rule.format(part="include", n=4) + " select.rule-value", "Leo Martin")
+    assert rule_state(page, "include", 3) == {"type": "author", "author": "Leo Martin"}
+    page.click(rule.format(part="include", n=4) + " button.remove")
+    page.click(rule.format(part="include", n=3) + " button.remove")
+
+    # Except: the names that end with "0" (a name pattern).
+    page.click(".merge-only .add-rule[data-part=exclude]")
+    pattern = rule.format(part="exclude", n=1)
+    assert page.input_value(pattern + " select.rule-type") == "pattern"
+    assert page.eval_on_selector_all(
+        pattern + " select.rule-value option", "os => os.map(o => o.textContent)"
+    ) == ["starts with", "ends with"]
+    page.select_option(pattern + " select.rule-value", "ends")
+    # A star typed is not a second star: the dialog puts the one there is.
+    page.type(pattern + " input.rule-text", "*0*")
+    page.wait_for_function(
+        "document.querySelector('.merge-only .sentence').textContent.includes('changed glyphs')"
+        " && window.dialog.hiveOnly.state.selection.exclude[0].pattern === '*0'"
+    )
+    assert page.input_value(pattern + " input.rule-text") == "0"
+    wait_resolved(page)
+    page.wait_for_timeout(300)
+    capture(page, "01-rules")
+    taken = page.evaluate("window.dialog.hiveOnly.state.selection")
+    assert taken["include"][1] == {"type": "status", "status": 4}
+    assert taken["exclude"] == [{"type": "pattern", "pattern": "*0"}]
+    assert not sentence(page).startswith("A name pattern")
+
+    # 20 rules at most: the buttons say so.
+    set_rules(page, SEL([CJK] * 15, [{"type": "pattern", "pattern": "uni4E0*"}] * 5))
+    for part in ("include", "exclude"):
+        button = f".merge-only .add-rule[data-part={part}]"
+        assert page.is_disabled(button)
+        assert page.get_attribute(button, "title") == (
+            "20 rules at most: a list or a glyph set holds many names in one rule."
+        )
+    # Beyond (a selection set otherwise): said, as the server says it.
+    page.evaluate("s => window.dialog.hiveOnly.setSelection(s)", SEL([CJK] * 21))
+    page.wait_for_function(
+        "document.querySelector('.merge-only .sentence').textContent.startsWith('This selection has too many rules')"
+    )
+    assert sentence(page) == (
+        "This selection has too many rules: 21 (20 at most). Use a list or a glyph set for many names."
+    )
+
+    # A preset in the old forms: the rules it cannot read are said.
+    groups = page.eval_on_selector_all(
+        ".merge-only .preset-menu optgroup",
+        "gs => gs.map(g => [g.label, [...g.children].map(o => o.textContent)])",
+    )
+    assert ["This project", ["JIS list, kerning of these glyphs", "Old rules · 2 rules left out here"]] in groups
+    page.select_option(".merge-only .preset-menu", "p-old")
+    page.wait_for_function(
+        "document.querySelector('.merge-only .preset-note').textContent.includes('Left out here')"
+    )
+    note = page.inner_text(".merge-only .preset-note")
+    assert "Left out here: A status rule takes one status of the font." in note
+    assert "Left out here: A name pattern is a beginning or an end" in note
+    wait_resolved(page)
+    page.wait_for_timeout(300)
+    assert page.evaluate("window.dialog.hiveOnly.state.selection.include") == [CJK]
+    capture(page, "02-old-preset")
+    assert page.errors == []
     page.close()

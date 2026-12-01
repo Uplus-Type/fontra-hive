@@ -28,14 +28,17 @@ The rules (``type``):
   (``dataFormat``, ``commentChars``, ``hasHeader``, ``glyphNameColumn``,
   ``codePointColumn``, ``codePointIsDecimal``): then the text is read as
   Fontra reads that glyph set (:func:`read_glyph_set`);
-- ``pattern``: ``{"pattern": "uni4E* *.vert"}``: names, ``*`` and ``?``;
-- ``status``: ``{"statuses": [4]}``: the glyph sources with that status
-  (not the whole glyph);
-- ``source``: ``{"names": [...]}`` (a glyph source's name, its font
-  source's name or identifier), or ``{"axis": "wght", "value": 700}``;
-- ``author``: ``{"authors": [names]}``, ``period``: ``{"since": t,
-  "until": t}`` (seconds): the glyphs someone changed on the branch, or
-  changed last in that period;
+- ``pattern``: ``{"pattern": "uni4E*"}`` or ``{"pattern": "*.vert"}``: the
+  names that begin or end so (one star, at the beginning or at the end;
+  :data:`MAX_PATTERN_LENGTH` characters at most), compared by
+  ``startswith`` / ``endswith``;
+- ``status``: ``{"status": 4}``: the glyph sources with that status (not
+  the whole glyph), one of the font's statuses;
+- ``source``: ``{"source": "Bold"}``: the glyph sources of that source (a
+  glyph source's name, its font source's name or identifier);
+- ``author``: ``{"author": "ana"}``, ``period``: ``{"since": t, "until":
+  t}`` (seconds): the glyphs someone changed on the branch, or changed
+  last in that period;
 - ``area``: ``{"area": "kerning"}`` (:data:`fontra_hive.mergeunits.AREAS`),
   with ``"of": "selectedGlyphs"`` for the kerning (the pairs whose two
   sides, glyphs or groups, are in the selection) and the glyph info (the
@@ -48,15 +51,20 @@ the trees: the browser resolves them the same way, with
 ``client/merge/mergeselect.js``, and a test checks the two agree. Pure
 functions over JSON.
 
-**What a selection may cost** (audit R2D-2): a range of code points is
-resolved by looking up the font's code points that fall in it (the cmap,
-sorted: a bisection), never by walking the range, and the ranges of a list
-or a Unicode rule are merged before their glyphs are named; so the cost
-follows the font, not the ranges. A selection is at most
-:data:`MAX_ENTRIES` entries (lines' words, glyph names, ranges, units by
-hand), :data:`MAX_RANGES` ranges, :data:`MAX_PATTERNS` name patterns, and
-a merge at most :data:`MAX_GROUPS` groups of conflicts (``resolveGroups``),
-counted together before anything is resolved (:func:`check_size`): beyond,
+**What a selection may cost** (audit R2D-2, then its re-check): the rules
+are simple on purpose, so that none can cost much. A name pattern is a
+beginning or an end, compared as text (no regular expression); a status,
+a source, an author rule names one; a selection has at most
+:data:`MAX_RULES` rules (``include`` and ``exclude`` together). Any other
+form is refused (:func:`rule_problem`, :class:`SelectionError`, 422). A
+range of code points is resolved by looking up the font's code points that
+fall in it (the cmap, sorted: a bisection), never by walking the range,
+and the ranges of a list or a Unicode rule are merged before their glyphs
+are named; so the cost follows the font, not the ranges. A selection is at
+most :data:`MAX_ENTRIES` entries (lines' words, glyph names, ranges, units
+by hand), :data:`MAX_RANGES` ranges, and a merge at most
+:data:`MAX_GROUPS` groups of conflicts (``resolveGroups``), counted
+together before anything is resolved (:func:`check_size`): beyond,
 :class:`SelectionTooLarge`, a sentence (422).
 
 Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
@@ -81,8 +89,13 @@ MAX_UNMATCHED_SAID = 50
 # SelectionTooLarge (422), before anything is resolved.
 MAX_ENTRIES = 100_000
 MAX_RANGES = 10_000
-MAX_PATTERNS = 100
 MAX_GROUPS = 100
+# The rules of a selection, "include" and "exclude" together.
+MAX_RULES = 20
+# A name pattern: one star, at the beginning or at the end.
+MAX_PATTERN_LENGTH = 64
+# A source's or an author's name.
+MAX_NAME_LENGTH = 256
 
 GLYPH_RULES = ("glyphSet", "unicode", "list", "pattern", "author", "period")
 UNIT_RULES = ("status", "source", "area", "everything")
@@ -198,13 +211,6 @@ def list_lines(text: str) -> list[tuple[int, str]]:
         if line:
             entries.append((number, line))
     return entries
-
-
-def _glob(pattern: str):
-    parts = []
-    for ch in pattern:
-        parts.append(".*" if ch == "*" else "." if ch == "?" else re.escape(ch))
-    return re.compile("".join(parts), re.DOTALL)
 
 
 # --- the catalog ------------------------------------------------------------------------
@@ -621,16 +627,18 @@ def _glyph_rule(rule: dict, font: _Font):
     if kind == "list":
         return _match_list(rule, font)
     if kind == "pattern":
-        patterns = [_glob(p) for p in _SEPARATORS.split(_strip(rule.get("pattern") or "")) if p]
-        if not patterns:
-            raise SelectionError("A pattern, such as uni4E* or *.vert.")
-        return {n for n in font.names if any(p.fullmatch(n) for p in patterns)}, None
+        pattern = rule["pattern"]
+        if pattern.endswith("*"):
+            prefix = pattern[:-1]
+            return {n for n in font.names if n.startswith(prefix)}, None
+        suffix = pattern[1:]
+        return {n for n in font.names if n.endswith(suffix)}, None
     if kind == "author":
-        wanted = {a.lower() for a in rule.get("authors") or [] if isinstance(a, str)}
+        wanted = rule["author"].lower()
         return {
             name
             for name, glyph in font.glyphs.items()
-            if any(a.lower() in wanted for a in glyph.get("authors") or [])
+            if any(isinstance(a, str) and a.lower() == wanted for a in glyph.get("authors") or [])
         }, None
     if kind == "period":
         since, until = _number(rule.get("since")), _number(rule.get("until"))
@@ -651,19 +659,11 @@ def _glyph_rule(rule: dict, font: _Font):
 def _source_matches(rule: dict, glyph: dict, key: str, font: _Font) -> bool:
     source = (glyph.get("sources") or {}).get(key) or {}
     if rule.get("type") == "status":
-        wanted = {_number(s) for s in rule.get("statuses") or []} - {None}
-        return _number(source.get("status")) in wanted
+        status = _number(source.get("status"))
+        return status is not None and status == rule["status"]
     base = source.get("locationBase")
     fontSource = font.fontSources.get(base) or {} if base else {}
-    if rule.get("names") is not None:
-        names = set(n for n in rule.get("names") or [] if isinstance(n, str))
-        return bool({source.get("name"), base, fontSource.get("name")} & names)
-    axis, value = rule.get("axis"), _number(rule.get("value"))
-    location = dict(fontSource.get("location") or {})
-    location.update(source.get("location") or {})
-    if value is None or axis not in location:
-        return False
-    return _number(location[axis]) == value
+    return rule["source"] in (source.get("name"), base, fontSource.get("name"))
 
 
 def _unit_rule(rule: dict, key: tuple, record: dict, font: _Font) -> bool:
@@ -707,6 +707,66 @@ def _of_selected(rule: dict, key: tuple, record: dict, font: _Font, glyphs: set)
     return False
 
 
+PATTERN_FORM = (
+    "A name pattern is a beginning or an end, with one star: uni4E* or *.vert"
+    f" ({MAX_PATTERN_LENGTH} characters at most)."
+)
+STATUS_FORM = "A status rule takes one status of the font."
+SOURCE_FORM = "A source rule takes one source of the font."
+AUTHOR_FORM = "An author rule takes one person who changed the branch."
+
+
+def _is_integer(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value == value
+        and abs(value) != float("inf")
+        and float(value).is_integer()
+    )
+
+
+def _one_name(value) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= MAX_NAME_LENGTH
+
+
+def rule_problem(rule) -> str | None:
+    """What is wrong with the form of one rule, in a sentence (None: a rule
+    Hive reads). The same in mergeselect.js. A pattern, a status, a source,
+    an author take one value, in one form: nothing else is read."""
+    if not isinstance(rule, dict) or rule.get("type") not in RULES:
+        return f"No rule called {rule.get('type') if isinstance(rule, dict) else rule!r}."
+    kind = rule["type"]
+    if kind == "area" and rule.get("of") not in (None, SELECTED_GLYPHS):
+        return "An area is taken whole, or for the selected glyphs."
+    if rule.get("of") == SELECTED_GLYPHS and rule.get("area") not in OF_SELECTED_GLYPHS_AREAS:
+        return "Only the kerning and the glyph info go with the selected glyphs."
+    forms = {
+        "pattern": PATTERN_FORM,
+        "status": STATUS_FORM,
+        "source": SOURCE_FORM,
+        "author": AUTHOR_FORM,
+    }
+    if kind not in forms:
+        return None
+    # One key beside the type, named as the rule: {"type": "status", "status": 4}.
+    if set(rule) != {"type", kind}:
+        return forms[kind]
+    value = rule[kind]
+    if kind == "pattern":
+        ok = (
+            isinstance(value, str)
+            and 2 <= len(value) <= MAX_PATTERN_LENGTH
+            and value.count("*") == 1
+            and (value.startswith("*") or value.endswith("*"))
+        )
+    elif kind == "status":
+        ok = _is_integer(value) and 0 <= value <= 1000
+    else:
+        ok = _one_name(value)
+    return None if ok else forms[kind]
+
+
 def _check(selection) -> dict:
     if not isinstance(selection, dict):
         raise SelectionError("A selection is an object.")
@@ -715,36 +775,42 @@ def _check(selection) -> dict:
     for part in ("include", "exclude", "add", "remove"):
         if not isinstance(selection.get(part, []), list):
             raise SelectionError(f"{part}: a list.")
+    _check_rules(selection)
     for part in ("include", "exclude"):
         for rule in selection.get(part, []):
-            if not isinstance(rule, dict) or rule.get("type") not in RULES:
-                raise SelectionError(
-                    f"No rule called {rule.get('type') if isinstance(rule, dict) else rule!r}."
-                )
-            if rule.get("type") == "area" and rule.get("of") not in (None, SELECTED_GLYPHS):
-                raise SelectionError("An area is taken whole, or for the selected glyphs.")
-            if (
-                rule.get("of") == SELECTED_GLYPHS
-                and rule.get("area") not in OF_SELECTED_GLYPHS_AREAS
-            ):
-                raise SelectionError(
-                    "Only the kerning and the glyph info go with the selected glyphs."
-                )
+            problem = rule_problem(rule)
+            if problem:
+                raise SelectionError(problem)
     return selection
 
 
-def _rule_size(rule) -> tuple[int, int, int]:
-    """``(entries, ranges, patterns)`` of one rule, read without the font."""
+def _check_rules(selection) -> None:
+    """:class:`SelectionTooLarge` beyond :data:`MAX_RULES` rules."""
+    if not isinstance(selection, dict):
+        return
+    n = sum(
+        len(selection.get(part)) if isinstance(selection.get(part), list) else 0
+        for part in ("include", "exclude")
+    )
+    if n > MAX_RULES:
+        raise SelectionTooLarge(
+            f"This selection has too many rules: {n:,} ({MAX_RULES} at most)."
+            " Use a list or a glyph set for many names."
+        )
+
+
+def _rule_size(rule) -> tuple[int, int]:
+    """``(entries, ranges)`` of one rule, read without the font."""
     if not isinstance(rule, dict):
-        return 0, 0, 0
+        return 0, 0
     kind = rule.get("type")
     if kind == "list":
         text = rule.get("text")
         if not isinstance(text, str):
-            return 0, 0, 0  # resolve() says why
+            return 0, 0  # resolve() says why
         if glyph_set_options(rule) is not None:
             _list_limits(text)
-            return count_lines(text), 0, 0
+            return count_lines(text), 0
         entries = ranges = 0
         for _number, line in list_lines(text):
             for token in _SEPARATORS.split(line):
@@ -752,28 +818,25 @@ def _rule_size(rule) -> tuple[int, int, int]:
                     entries += 1
                     if ".." in token:
                         ranges += 1
-        return entries, ranges, 0
+        return entries, ranges
     if kind == "unicode":
         if rule.get("block") is not None:
-            return 1, 1, 0
+            return 1, 1
         text = rule.get("ranges")
         n = len([t for t in _SEPARATORS.split(_strip(text)) if t]) if isinstance(text, str) else 0
-        return n, n, 0
+        return n, n
     if kind == "glyphSet":
         listed = rule.get("glyphs")
-        return (len(listed) if isinstance(listed, list) else 0), 0, 0
-    if kind == "pattern":
-        text = rule.get("pattern")
-        n = len([p for p in _SEPARATORS.split(_strip(text)) if p]) if isinstance(text, str) else 0
-        return n, 0, n
-    return 1, 0, 0
+        return (len(listed) if isinstance(listed, list) else 0), 0
+    return 1, 0
 
 
 def check_size(selection, groups=()) -> None:
     """:class:`SelectionTooLarge` when a selection (with ``groups``, the
-    rules of a merge's ``resolveGroups``) is beyond the budget: its entries,
-    its ranges of code points, its name patterns, its groups, counted on the
-    text alone, before anything is resolved."""
+    rules of a merge's ``resolveGroups``) is beyond the budget: its rules,
+    its entries, its ranges of code points, its groups, counted on the text
+    alone, before anything is resolved."""
+    _check_rules(selection)
     rules = []
     byHand = 0
     if isinstance(selection, dict):
@@ -792,19 +855,14 @@ def check_size(selection, groups=()) -> None:
             f" ({MAX_GROUPS:,} at most). Choose a side for fewer groups, or everywhere."
         )
     rules.extend(groups)
-    entries, ranges, patterns = byHand, 0, 0
+    entries, ranges = byHand, 0
     for rule in rules:
-        e, r, p = _rule_size(rule)
-        entries, ranges, patterns = entries + e, ranges + r, patterns + p
+        e, r = _rule_size(rule)
+        entries, ranges = entries + e, ranges + r
     if ranges > MAX_RANGES:
         raise SelectionTooLarge(
             f"This selection is too large: {ranges:,} ranges of code points"
             f" ({MAX_RANGES:,} at most). Use a Unicode block, or fewer and wider ranges."
-        )
-    if patterns > MAX_PATTERNS:
-        raise SelectionTooLarge(
-            f"This selection is too large: {patterns:,} name patterns"
-            f" ({MAX_PATTERNS:,} at most). Use fewer patterns, or a list."
         )
     if entries > MAX_ENTRIES:
         raise SelectionTooLarge(
@@ -1045,15 +1103,17 @@ def _rule_words(rule: dict) -> str:
             return f"the list {file['name']} ({lines} lines)"
         return f"a list of {lines} lines"
     if kind == "pattern":
-        return (rule.get("pattern") or "").strip()
+        pattern = rule.get("pattern") or ""
+        if pattern.endswith("*"):
+            return f"names beginning with {pattern[:-1]}"
+        return f"names ending with {pattern[1:]}"
     if kind == "status":
-        return "sources with status " + ", ".join(str(s) for s in rule.get("statuses") or [])
+        status = rule.get("status")
+        return f"sources with status {int(status) if _is_integer(status) else status}"
     if kind == "source":
-        if rule.get("names") is not None:
-            return "sources " + ", ".join(rule.get("names") or [])
-        return f"sources at {rule.get('axis')} {rule.get('value')}"
+        return f"sources {rule.get('source')}"
     if kind == "author":
-        return "changed by " + ", ".join(rule.get("authors") or [])
+        return f"changed by {rule.get('author')}"
     if kind == "period":
         return "changed in a period"
     if kind == "area":

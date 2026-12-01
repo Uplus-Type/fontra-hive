@@ -24,7 +24,13 @@
 //
 // Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 
-import { compareNames, loadUnicodeBlocks, resolve } from "./mergeselect.js";
+import {
+  MAX_PATTERN_LENGTH,
+  MAX_RULES,
+  compareNames,
+  loadUnicodeBlocks,
+  resolve,
+} from "./mergeselect.js";
 import { computeSelection, prepareCatalog } from "./mergeworker.js";
 
 // The grid's cells (as Fontra's overview: a glyph over its name).
@@ -331,7 +337,10 @@ function ruleName(rule) {
   if (rule.type === "glyphSet") return `the glyph set ${rule.name}`;
   if (rule.type === "unicode") return rule.block || rule.ranges || label;
   if (rule.type === "list") return rule.file?.name ? `the list ${rule.file.name}` : "the pasted list";
-  if (rule.type === "pattern") return `the pattern ${rule.pattern}`;
+  if (rule.type === "pattern") {
+    const pattern = typeof rule.pattern === "string" ? rule.pattern : "";
+    return pattern.endsWith("*") ? `the names beginning with ${pattern.slice(0, -1)}` : `the names ending with ${pattern.slice(1)}`;
+  }
   return label.toLowerCase();
 }
 
@@ -728,8 +737,8 @@ export function mountOnly(container, ctx) {
       for (const [name, info] of Object.entries(preset.glyphSets || {})) {
         if (info && typeof info === "object") state.glyphSetInfos.set(name, { ...info, name });
       }
-      // The server's selection, ready (lists with their text, statuses by
-      // value), less the glyph sets the browser reads: put back at their
+      // The server's selection, ready (lists with their text, a status by
+      // its value), less the glyph sets the browser reads: put back at their
       // place, from the preset as listed, with the glyphs read here.
       const prepared = clone(preset.selection);
       const listed = (state.presets || []).find((p) => p.id === id)?.selection || {};
@@ -839,15 +848,13 @@ export function mountOnly(container, ctx) {
       case "list":
         return { type, text: "" };
       case "pattern":
-        return { type, pattern: "" };
+        return { type, pattern: "*" };
       case "status":
-        return { type, statuses: [statusDefinitions().at(-1).value] };
-      case "source": {
-        const name = Object.values(catalog.fontSources || {})[0]?.name;
-        return { type, names: name ? [name] : [] };
-      }
+        return { type, status: Number(statusDefinitions().at(-1).value) };
+      case "source":
+        return { type, source: sourceNames()[0] || "" };
       case "author":
-        return { type, authors: [authors()[0] || ""] };
+        return { type, author: authors()[0] || "" };
       case "period":
         return { type, since: null, until: null };
       case "area": {
@@ -859,6 +866,11 @@ export function mountOnly(container, ctx) {
     }
   }
 
+  // The font's sources, by name (a source rule takes one).
+  function sourceNames() {
+    return [...new Set(Object.values(state.preview.catalog.fontSources || {}).map((s) => s.name).filter(Boolean))];
+  }
+
   function authors() {
     const found = new Set();
     for (const glyph of Object.values(state.preview.catalog.glyphs || {})) {
@@ -868,10 +880,17 @@ export function mountOnly(container, ctx) {
   }
 
   function renderRules() {
+    // At most MAX_RULES rules, "Take" and "Except" together: a list or a
+    // glyph set holds many names in one rule.
+    const full = state.selection.include.length + state.selection.exclude.length >= MAX_RULES;
     const part = (name, label, addLabel) => {
       const rules = state.selection[name];
       const rows = rules.map((rule, index) => ruleRow(name, rule, index));
       const add = el("button", { class: "add-rule", "data-part": name, onclick: () => addRule(name) }, [addLabel]);
+      if (full) {
+        add.disabled = true;
+        add.title = `${MAX_RULES} rules at most: a list or a glyph set holds many names in one rule.`;
+      }
       return el("div", { class: `rule-part ${name}` }, [
         el("span", { class: "part-label" }, [label]),
         el("div", { class: "rule-rows" }, [...rows, add]),
@@ -882,6 +901,7 @@ export function mountOnly(container, ctx) {
   }
 
   function addRule(part) {
+    if (state.selection.include.length + state.selection.exclude.length >= MAX_RULES) return;
     state.selection[part].push(defaultRule(part === "include" && !state.selection.include.length ? "unicode" : "pattern"));
     renderRules();
     afterRuleChange(state.selection[part].at(-1));
@@ -965,37 +985,60 @@ export function mountOnly(container, ctx) {
         break;
       }
       case "pattern": {
-        const input = el("input", { class: "rule-text", value: rule.pattern || "", placeholder: "uni4E*  *.vert  *.jp", spellcheck: "false" });
-        input.addEventListener("input", typed(() => (rule.pattern = input.value)));
-        params.push(input);
+        // A beginning or an end: one star, put by the dialog.
+        const pattern = typeof rule.pattern === "string" ? rule.pattern : "*";
+        const ends = pattern.startsWith("*") && !pattern.endsWith("*");
+        const text = ends ? pattern.slice(1) : pattern.replace(/\*$/, "");
+        const how = el("select", { class: "rule-value", "aria-label": "Name pattern" }, [
+          el("option", { value: "starts", selected: !ends }, ["starts with"]),
+          el("option", { value: "ends", selected: ends }, ["ends with"]),
+        ]);
+        const input = el("input", {
+          class: "rule-text",
+          value: text,
+          placeholder: ends ? ".vert" : "uni4E",
+          maxlength: String(MAX_PATTERN_LENGTH - 1),
+          spellcheck: "false",
+          "aria-label": ends ? "End of the name" : "Beginning of the name",
+        });
+        const write = () => {
+          // The star is the dialog's: one typed is dropped.
+          if (input.value.includes("*")) input.value = input.value.replaceAll("*", "");
+          const typedText = input.value.trim();
+          rule.pattern = how.value === "ends" ? `*${typedText}` : `${typedText}*`;
+        };
+        how.addEventListener("change", () => {
+          write();
+          input.placeholder = how.value === "ends" ? ".vert" : "uni4E";
+          changed();
+        });
+        input.addEventListener("input", typed(write));
+        params.push(how, input);
         break;
       }
       case "status": {
         const select = el("select", { class: "rule-value", "aria-label": "Status" },
           statusDefinitions().map((d) =>
-            el("option", { value: String(d.value), selected: (rule.statuses || []).map(Number).includes(Number(d.value)) }, [String(d.label)])
+            el("option", { value: String(d.value), selected: Number(rule.status) === Number(d.value) }, [String(d.label)])
           ));
-        select.addEventListener("change", () => replace({ type: "status", statuses: [Number(select.value)] }));
+        select.addEventListener("change", () => replace({ type: "status", status: Number(select.value) }));
         params.push(select, el("small", {}, ["only the sources with this status"]));
         break;
       }
       case "source": {
-        const names = [...new Set(Object.values(state.preview.catalog.fontSources || {}).map((s) => s.name).filter(Boolean))];
-        if (rule.axis != null) {
-          params.push(el("span", { class: "rule-file" }, [`sources at ${rule.axis} ${rule.value}`]));
-          break;
-        }
+        const names = sourceNames();
         const select = el("select", { class: "rule-value", "aria-label": "Source" },
-          names.map((n) => el("option", { value: n, selected: (rule.names || []).includes(n) }, [n])));
-        select.addEventListener("change", () => replace({ type: "source", names: [select.value] }));
+          names.map((n) => el("option", { value: n, selected: rule.source === n }, [n])));
+        select.addEventListener("change", () => replace({ type: "source", source: select.value }));
         params.push(select);
+        if (!names.length) params.push(el("small", {}, ["This font has no source."]));
         break;
       }
       case "author": {
         const all = authors();
         const select = el("select", { class: "rule-value", "aria-label": "Author" },
-          all.map((a) => el("option", { value: a, selected: (rule.authors || []).includes(a) }, [a])));
-        select.addEventListener("change", () => replace({ type: "author", authors: [select.value] }));
+          all.map((a) => el("option", { value: a, selected: rule.author === a }, [a])));
+        select.addEventListener("change", () => replace({ type: "author", author: select.value }));
         params.push(select);
         break;
       }

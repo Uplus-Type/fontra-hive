@@ -18,8 +18,13 @@ export const MAX_UNMATCHED_SAID = 50;
 // server's (check_size): beyond, SelectionTooLarge, before resolving.
 export const MAX_ENTRIES = 100_000;
 export const MAX_RANGES = 10_000;
-export const MAX_PATTERNS = 100;
 export const MAX_GROUPS = 100;
+// The rules of a selection, "include" and "exclude" together.
+export const MAX_RULES = 20;
+// A name pattern: one star, at the beginning or at the end.
+export const MAX_PATTERN_LENGTH = 64;
+// A source's or an author's name.
+export const MAX_NAME_LENGTH = 256;
 export const GLYPH_RULES = ["glyphSet", "unicode", "list", "pattern", "author", "period"];
 export const UNIT_RULES = ["status", "source", "area", "everything"];
 export const RULES = [...GLYPH_RULES, ...UNIT_RULES];
@@ -131,14 +136,6 @@ export function listLines(text) {
     if (line) entries.push([i + 1, line]);
   });
   return entries;
-}
-
-function glob(pattern) {
-  let source = "";
-  for (const ch of pattern) {
-    source += ch === "*" ? ".*" : ch === "?" ? "." : ch.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
-  }
-  return new RegExp(`^(?:${source})$`, "su");
 }
 
 function number(value) {
@@ -529,20 +526,21 @@ function glyphRule(rule, font, blocks) {
   }
   if (kind === "list") return matchList(rule, font);
   if (kind === "pattern") {
-    const patterns = strip(rule.pattern || "")
-      .split(SEPARATORS)
-      .filter((p) => p)
-      .map(glob);
-    if (!patterns.length) throw new SelectionError("A pattern, such as uni4E* or *.vert.");
-    return [new Set(font.names.filter((n) => patterns.some((p) => p.test(n)))), null];
+    const pattern = rule.pattern;
+    if (pattern.endsWith("*")) {
+      const prefix = pattern.slice(0, -1);
+      return [new Set(font.names.filter((n) => n.startsWith(prefix))), null];
+    }
+    const suffix = pattern.slice(1);
+    return [new Set(font.names.filter((n) => n.endsWith(suffix))), null];
   }
   if (kind === "author") {
-    const wanted = new Set(
-      (rule.authors || []).filter((a) => typeof a === "string").map((a) => a.toLowerCase())
-    );
+    const wanted = rule.author.toLowerCase();
     const names = new Set();
     for (const [name, glyph] of Object.entries(font.glyphs)) {
-      if ((glyph.authors || []).some((a) => wanted.has(a.toLowerCase()))) names.add(name);
+      if ((glyph.authors || []).some((a) => typeof a === "string" && a.toLowerCase() === wanted)) {
+        names.add(name);
+      }
     }
     return [names, null];
   }
@@ -565,21 +563,12 @@ function glyphRule(rule, font, blocks) {
 function sourceMatches(rule, glyph, key, font) {
   const source = (glyph.sources || {})[key] || {};
   if (rule.type === "status") {
-    const wanted = new Set((rule.statuses || []).map(number).filter((s) => s != null));
     const status = number(source.status);
-    return status != null && wanted.has(status);
+    return status != null && status === rule.status;
   }
   const base = source.locationBase;
   const fontSource = base ? font.fontSources[base] || {} : {};
-  if (rule.names != null) {
-    const names = new Set((rule.names || []).filter((n) => typeof n === "string"));
-    return [source.name, base, fontSource.name].some((n) => typeof n === "string" && names.has(n));
-  }
-  const axis = rule.axis;
-  const value = number(rule.value);
-  const location = { ...(fontSource.location || {}), ...(source.location || {}) };
-  if (value == null || !Object.prototype.hasOwnProperty.call(location, axis)) return false;
-  return number(location[axis]) === value;
+  return [source.name, base, fontSource.name].some((n) => typeof n === "string" && n === rule.source);
 }
 
 function unitRule(rule, key, record, font) {
@@ -618,6 +607,67 @@ function ofSelected(rule, key, record, font, glyphs) {
   return false;
 }
 
+export const PATTERN_FORM =
+  "A name pattern is a beginning or an end, with one star: uni4E* or *.vert" +
+  ` (${MAX_PATTERN_LENGTH} characters at most).`;
+export const STATUS_FORM = "A status rule takes one status of the font.";
+export const SOURCE_FORM = "A source rule takes one source of the font.";
+export const AUTHOR_FORM = "An author rule takes one person who changed the branch.";
+const FORMS = { pattern: PATTERN_FORM, status: STATUS_FORM, source: SOURCE_FORM, author: AUTHOR_FORM };
+
+// Characters as Python counts them (code points, not UTF-16 units).
+const length = (text) => [...text].length;
+
+// What is wrong with the form of one rule, in a sentence (null: a rule Hive
+// reads). The same as the server's rule_problem. A pattern, a status, a
+// source, an author take one value, in one form: nothing else is read.
+export function ruleProblem(rule) {
+  if (!rule || typeof rule !== "object" || Array.isArray(rule) || !RULES.includes(rule.type)) {
+    return `No rule called ${JSON.stringify(rule?.type ?? rule)}.`;
+  }
+  const kind = rule.type;
+  if (kind === "area" && rule.of != null && rule.of !== SELECTED_GLYPHS) {
+    return "An area is taken whole, or for the selected glyphs.";
+  }
+  if (rule.of === SELECTED_GLYPHS && !OF_SELECTED_GLYPHS_AREAS.includes(rule.area)) {
+    return "Only the kerning and the glyph info go with the selected glyphs.";
+  }
+  if (!Object.prototype.hasOwnProperty.call(FORMS, kind)) return null;
+  // One key beside the type, named as the rule: {type: "status", status: 4}.
+  const keys = Object.keys(rule);
+  if (keys.length !== 2 || !keys.includes(kind)) return FORMS[kind];
+  const value = rule[kind];
+  let ok;
+  if (kind === "pattern") {
+    ok =
+      typeof value === "string" &&
+      length(value) >= 2 &&
+      length(value) <= MAX_PATTERN_LENGTH &&
+      value.split("*").length === 2 &&
+      (value.startsWith("*") || value.endsWith("*"));
+  } else if (kind === "status") {
+    ok = typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1000;
+  } else {
+    ok = typeof value === "string" && length(value) > 0 && length(value) <= MAX_NAME_LENGTH;
+  }
+  return ok ? null : FORMS[kind];
+}
+
+// SelectionTooLarge beyond MAX_RULES rules.
+function checkRules(selection) {
+  if (!selection || typeof selection !== "object") return;
+  let n = 0;
+  for (const part of ["include", "exclude"]) {
+    if (Array.isArray(selection[part])) n += selection[part].length;
+  }
+  if (n > MAX_RULES) {
+    throw new SelectionTooLarge(
+      `This selection has too many rules: ${big(n)} (${MAX_RULES} at most).` +
+        " Use a list or a glyph set for many names."
+    );
+  }
+}
+
 function check(selection) {
   if (!selection || typeof selection !== "object" || Array.isArray(selection)) {
     throw new SelectionError("A selection is an object.");
@@ -628,32 +678,26 @@ function check(selection) {
   for (const part of ["include", "exclude", "add", "remove"]) {
     if (!Array.isArray(selection[part] ?? [])) throw new SelectionError(`${part}: a list.`);
   }
+  checkRules(selection);
   for (const part of ["include", "exclude"]) {
     for (const rule of selection[part] ?? []) {
-      if (!rule || typeof rule !== "object" || !RULES.includes(rule.type)) {
-        throw new SelectionError(`No rule called ${JSON.stringify(rule?.type ?? rule)}.`);
-      }
-      if (rule.type === "area" && rule.of != null && rule.of !== SELECTED_GLYPHS) {
-        throw new SelectionError("An area is taken whole, or for the selected glyphs.");
-      }
-      if (rule.of === SELECTED_GLYPHS && !OF_SELECTED_GLYPHS_AREAS.includes(rule.area)) {
-        throw new SelectionError("Only the kerning and the glyph info go with the selected glyphs.");
-      }
+      const problem = ruleProblem(rule);
+      if (problem) throw new SelectionError(problem);
     }
   }
   return selection;
 }
 
-// [entries, ranges, patterns] of one rule, read without the font.
+// [entries, ranges] of one rule, read without the font.
 function ruleSize(rule) {
-  if (!rule || typeof rule !== "object") return [0, 0, 0];
+  if (!rule || typeof rule !== "object") return [0, 0];
   const kind = rule.type;
   if (kind === "list") {
     const text = rule.text;
-    if (typeof text !== "string") return [0, 0, 0]; // resolve() says why
+    if (typeof text !== "string") return [0, 0]; // resolve() says why
     if (glyphSetOptions(rule) !== null) {
       listLimits(text);
-      return [countLines(text), 0, 0];
+      return [countLines(text), 0];
     }
     let entries = 0;
     let ranges = 0;
@@ -664,21 +708,16 @@ function ruleSize(rule) {
         if (token.includes("..")) ranges++;
       }
     }
-    return [entries, ranges, 0];
+    return [entries, ranges];
   }
   if (kind === "unicode") {
-    if (rule.block != null) return [1, 1, 0];
+    if (rule.block != null) return [1, 1];
     const text = rule.ranges;
     const n = typeof text === "string" ? strip(text).split(SEPARATORS).filter((t) => t).length : 0;
-    return [n, n, 0];
+    return [n, n];
   }
-  if (kind === "glyphSet") return [Array.isArray(rule.glyphs) ? rule.glyphs.length : 0, 0, 0];
-  if (kind === "pattern") {
-    const text = rule.pattern;
-    const n = typeof text === "string" ? strip(text).split(SEPARATORS).filter((t) => t).length : 0;
-    return [n, 0, n];
-  }
-  return [1, 0, 0];
+  if (kind === "glyphSet") return [Array.isArray(rule.glyphs) ? rule.glyphs.length : 0, 0];
+  return [1, 0];
 }
 
 const big = (n) => n.toLocaleString("en-US");
@@ -687,6 +726,7 @@ const big = (n) => n.toLocaleString("en-US");
 // resolveGroups) is beyond the budget, counted on the text alone. The same
 // as the server's check_size, and the same sentences.
 export function checkSize(selection, groups = []) {
+  checkRules(selection);
   const rules = [];
   let byHand = 0;
   if (selection && typeof selection === "object") {
@@ -706,23 +746,15 @@ export function checkSize(selection, groups = []) {
   rules.push(...groups);
   let entries = byHand;
   let ranges = 0;
-  let patterns = 0;
   for (const rule of rules) {
-    const [e, r, p] = ruleSize(rule);
+    const [e, r] = ruleSize(rule);
     entries += e;
     ranges += r;
-    patterns += p;
   }
   if (ranges > MAX_RANGES) {
     throw new SelectionTooLarge(
       `This selection is too large: ${big(ranges)} ranges of code points` +
         ` (${big(MAX_RANGES)} at most). Use a Unicode block, or fewer and wider ranges.`
-    );
-  }
-  if (patterns > MAX_PATTERNS) {
-    throw new SelectionTooLarge(
-      `This selection is too large: ${big(patterns)} name patterns` +
-        ` (${big(MAX_PATTERNS)} at most). Use fewer patterns, or a list.`
     );
   }
   if (entries > MAX_ENTRIES) {

@@ -64,7 +64,7 @@ def test_what_each_built_in_takes():
 
 
 def test_approved_sources_by_the_projects_labels():
-    status4 = resolve({"include": [{"type": "status", "statuses": [4]}]}, CATALOG)["units"]
+    status4 = resolve({"include": [{"type": "status", "status": 4}]}, CATALOG)["units"]
     # No definitions in the font: Fontra's default, "Validated" (4).
     assert resolve(builtin("hive:approved-sources-only"), CATALOG)["units"] == status4
     # The project calls its own "Approved", with another value.
@@ -74,14 +74,14 @@ def test_approved_sources_by_the_projects_labels():
         {"label": "Validated", "value": 4},
     ]
     selection = builtin("hive:approved-sources-only", statusDefinitions=definitions)
-    assert selection["include"][0]["statuses"] == [2]
+    assert selection["include"][0] == {"type": "status", "status": 2}
     taken = resolve(selection, CATALOG)["units"]
     assert taken and all(u[0] == "source" for u in taken) and taken != status4
     # Only "Validated": its value.
     selection = builtin(
         "hive:approved-sources-only", statusDefinitions=[{"label": "Validated", "value": 3}]
     )
-    assert selection["include"][0]["statuses"] == [3]
+    assert selection["include"][0] == {"type": "status", "status": 3}
 
 
 def test_a_built_in_preset_named_in_the_trailer():

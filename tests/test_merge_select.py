@@ -225,11 +225,50 @@ def test_the_limits_of_a_list():
     assert len(mergeselect.list_lines("A\n" * 100_000)) == 100_000
 
 
-def test_a_pattern():
-    assert glyphs_of(case("pattern")) == ["A.vert", "uni4E00", "uni4E01", "uni4E01.new"]
-    assert glyphs_of(case("pattern question mark")) == ["A", "B"]
-    with pytest.raises(SelectionError):
-        resolve({"include": [{"type": "pattern", "pattern": " "}]}, CATALOG)
+def test_a_pattern_is_a_beginning_or_an_end():
+    assert glyphs_of(case("pattern, a beginning")) == ["uni4E00", "uni4E01", "uni4E01.new"]
+    assert glyphs_of(case("pattern, an end")) == ["A.vert"]
+    # Compared as text: "?" is a character, not "any character".
+    assert glyphs_of(case("pattern, a question mark is a character")) == []
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "uni4E*",
+        "*.vert",
+        "A*",
+        "*" + "x" * 63,  # 64 characters
+        "\U0002A6D6" * 63 + "*",  # 64 code points (128 in JavaScript's units)
+        "?*",
+        "[a-z]*",
+    ],
+)
+def test_the_patterns_hive_reads(pattern):
+    assert mergeselect.rule_problem({"type": "pattern", "pattern": pattern}) is None
+    resolve({"include": [{"type": "pattern", "pattern": pattern}]}, CATALOG)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"type": "pattern", "pattern": ""},
+        {"type": "pattern", "pattern": "*"},
+        {"type": "pattern", "pattern": "uni4E"},  # no star
+        {"type": "pattern", "pattern": "uni*E"},  # a star inside
+        {"type": "pattern", "pattern": "*a*"},  # two stars
+        {"type": "pattern", "pattern": "*a*a*a*a*a*a*a*a*b"},  # the re-check's
+        {"type": "pattern", "pattern": "uni4E* *.vert"},  # several patterns
+        {"type": "pattern", "pattern": "*" + "x" * 64},  # 65 characters
+        {"type": "pattern", "pattern": ["uni4E*"]},
+        {"type": "pattern"},
+        {"type": "pattern", "pattern": "uni4E*", "patterns": ["*.vert"]},
+    ],
+)
+def test_the_patterns_hive_refuses(rule):
+    assert mergeselect.rule_problem(rule) == mergeselect.PATTERN_FORM
+    with pytest.raises(SelectionError, match="beginning or an end"):
+        resolve({"include": [rule]}, CATALOG)
 
 
 def test_a_status_takes_sources_not_glyphs():
@@ -242,27 +281,28 @@ def test_a_status_takes_sources_not_glyphs():
     ]
     # Not A's own keys, nor its Bold (status 1).
     assert ("glyph", "A") not in units(case("status"))
-    assert units(case("status as text")) == [
+    assert units(case("status 2")) == [
         ("source", "uni6C35", "Light/foreground"),
         ("source", "uni6C38", "Light/foreground"),
     ]
+    # 4.0 is 4 (JSON does not tell them apart in the browser).
+    assert units({"include": [{"type": "status", "status": 4.0}]}) == units(case("status"))
 
 
-def test_a_source_by_name_or_by_axis():
-    assert units(case("source by name")) == [
-        ("source", "A", "Bold/foreground"),
-        ("source", "B", "Bold/foreground"),
-        ("source", "B", "B-local"),
-    ]
-    assert units(case("source by axis")) == [
+def test_a_source_by_name():
+    assert units(case("source by its font source's name")) == [
         ("source", "A", "Bold/foreground"),
         ("source", "B", "Bold/foreground"),
     ]
-    assert units(case("source by local axis")) == [("source", "B", "B-local")]
+    assert units(case("source by its own name")) == [("source", "B", "B-local")]
+    assert ("source", "A", "Light/foreground") in units(case("source by its identifier"))
+    # A source the font does not have takes nothing.
+    assert units({"include": [{"type": "source", "source": "Heavy"}]}) == []
 
 
 def test_an_author_and_a_period():
     assert glyphs_of(case("author")) == ["A", "B"]
+    assert glyphs_of({"include": [{"type": "author", "author": "Nobody"}]}) == []
     assert glyphs_of(case("period")) == ["B", "uni4E01", "uni4E01.new", "uni6C35", "uni6C38"]
 
 
@@ -346,6 +386,82 @@ def test_by_hand():
         ("source", "B", "Light/foreground"),
         ("source", "B", "Bold/foreground"),
     ]
+
+
+@pytest.mark.parametrize(
+    "rule, sentence",
+    [
+        ({"type": "status", "statuses": [4]}, mergeselect.STATUS_FORM),
+        ({"type": "status", "statuses": [4] * 75_488}, mergeselect.STATUS_FORM),
+        ({"type": "status", "status": [4]}, mergeselect.STATUS_FORM),
+        ({"type": "status", "status": "4"}, mergeselect.STATUS_FORM),
+        ({"type": "status", "status": 4.5}, mergeselect.STATUS_FORM),
+        ({"type": "status", "status": True}, mergeselect.STATUS_FORM),
+        ({"type": "status", "status": -1}, mergeselect.STATUS_FORM),
+        ({"type": "status", "status": 10**9}, mergeselect.STATUS_FORM),
+        ({"type": "status", "status": 4, "labels": ["Approved"]}, mergeselect.STATUS_FORM),
+        ({"type": "status"}, mergeselect.STATUS_FORM),
+        ({"type": "source", "names": ["Bold", "Black"]}, mergeselect.SOURCE_FORM),
+        ({"type": "source", "axis": "wght", "value": 700}, mergeselect.SOURCE_FORM),
+        ({"type": "source", "source": ""}, mergeselect.SOURCE_FORM),
+        ({"type": "source", "source": "x" * 257}, mergeselect.SOURCE_FORM),
+        ({"type": "source", "source": ["Bold"]}, mergeselect.SOURCE_FORM),
+        ({"type": "author", "authors": ["ana"]}, mergeselect.AUTHOR_FORM),
+        ({"type": "author", "author": ""}, mergeselect.AUTHOR_FORM),
+        ({"type": "author", "author": 3}, mergeselect.AUTHOR_FORM),
+        ({"type": "author", "author": "ana", "authors": ["leo"]}, mergeselect.AUTHOR_FORM),
+    ],
+)
+def test_a_status_a_source_an_author_take_one(rule, sentence):
+    """RV-R2D-2: one status, one source, one author, in one form; any other
+    is refused, before anything is resolved (422 on the server)."""
+    assert mergeselect.rule_problem(rule) == sentence
+    with pytest.raises(SelectionError) as error:
+        resolve({"include": [rule]}, CATALOG)
+    assert str(error.value) == sentence
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"type": "status", "status": 0},
+        {"type": "status", "status": 4},
+        {"type": "source", "source": "Bold"},
+        {"type": "author", "author": "Ana López"},
+        {"type": "author", "author": "x" * 256},
+    ],
+)
+def test_the_one_value_forms_hive_reads(rule):
+    assert mergeselect.rule_problem(rule) is None
+    resolve({"include": [rule]}, CATALOG)
+
+
+def test_twenty_rules_at_most():
+    """At most MAX_RULES rules, "include" and "except" together."""
+    rule = {"type": "pattern", "pattern": "A*"}
+    resolve({"include": [rule] * 12, "exclude": [rule] * 8}, CATALOG)
+    for include, exclude in ((21, 0), (11, 10), (0, 21)):
+        selection = {"include": [rule] * include, "exclude": [rule] * exclude}
+        with pytest.raises(mergeselect.SelectionTooLarge) as error:
+            mergeselect.check_size(selection)
+        assert str(error.value) == (
+            "This selection has too many rules: 21 (20 at most)."
+            " Use a list or a glyph set for many names."
+        )
+        with pytest.raises(mergeselect.SelectionTooLarge):
+            resolve(selection, CATALOG)
+    # Counted before the forms are read: 100,000 rules cost nothing more.
+    with pytest.raises(mergeselect.SelectionTooLarge, match="100,000"):
+        resolve({"include": [{"type": "magic"}] * 100_000}, CATALOG)
+
+
+def test_nothing_of_the_old_matching_is_left():
+    """The patterns are compared as text: no regular expression is built
+    from what a person typed, and the old matcher is gone."""
+    assert not hasattr(mergeselect, "_glob")
+    assert not hasattr(mergeselect, "MAX_PATTERNS")
+    with open(mergeselect.__file__, encoding="utf-8") as file:
+        assert "re.escape" not in file.read()
 
 
 @pytest.mark.parametrize(
@@ -445,7 +561,11 @@ def test_in_words():
     assert describe(case("kerning of selected glyphs")) == (
         "a list of 4 lines, kerning of these glyphs"
     )
-    assert describe(case("by hand")) == "A*; 2 added and 2 removed by hand"
+    assert describe(case("by hand")) == "names beginning with A; 2 added and 2 removed by hand"
+    assert describe(case("pattern, an end")) == "names ending with .vert"
+    assert describe(case("status")) == "sources with status 4"
+    assert describe(case("source by its font source's name")) == "sources Bold"
+    assert describe(case("author")) == "changed by ana lópez"
     assert describe({}) == "nothing"
 
 

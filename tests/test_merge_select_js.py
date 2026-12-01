@@ -142,7 +142,60 @@ def selections():
             ]
         },
     ]
+    # The forms of R2d's re-check: the same rules read, the same refused,
+    # with the same sentences, and the same limit of rules.
+    one = {"type": "pattern", "pattern": "A*"}
+    found += [{"include": [rule]} for rule in FORMS]
+    found += [
+        {"include": [one] * 20},
+        {"include": [one] * 21},
+        {"include": [one] * 10, "exclude": [one] * 11},
+        {"include": [{"type": "magic"}] * 30},
+        {"include": [{"type": "pattern", "pattern": "*a*"}], "exclude": [one] * 25},
+    ]
     return found
+
+
+# Rules read and refused, alike in the browser and on the server.
+FORMS = [
+    {"type": "pattern", "pattern": "uni4E*"},
+    {"type": "pattern", "pattern": "*.vert"},
+    {"type": "pattern", "pattern": "?*"},
+    {"type": "pattern", "pattern": "*" + "x" * 63},
+    {"type": "pattern", "pattern": "\U0002a6d6" * 63 + "*"},
+    {"type": "pattern", "pattern": "\U0002a6d6" * 64 + "*"},
+    {"type": "pattern", "pattern": "*"},
+    {"type": "pattern", "pattern": ""},
+    {"type": "pattern", "pattern": "uni*E"},
+    {"type": "pattern", "pattern": "*a*a*a*b"},
+    {"type": "pattern", "pattern": "uni4E* *.vert"},
+    {"type": "pattern", "pattern": 3},
+    {"type": "pattern", "pattern": "A*", "x": 1},
+    {"type": "status", "status": 4},
+    {"type": "status", "status": 4.0},
+    {"type": "status", "status": 0},
+    {"type": "status", "status": 1000},
+    {"type": "status", "status": 1001},
+    {"type": "status", "status": -1},
+    {"type": "status", "status": 2.5},
+    {"type": "status", "status": "4"},
+    {"type": "status", "status": True},
+    {"type": "status", "status": None},
+    {"type": "status", "statuses": [4]},
+    {"type": "status", "status": 4, "labels": ["Approved"]},
+    {"type": "source", "source": "Bold"},
+    {"type": "source", "source": "s-light"},
+    {"type": "source", "source": "Heavy"},
+    {"type": "source", "source": ""},
+    {"type": "source", "source": "x" * 256},
+    {"type": "source", "source": "x" * 257},
+    {"type": "source", "names": ["Bold"]},
+    {"type": "source", "axis": "wght", "value": 700},
+    {"type": "author", "author": "ana lópez"},
+    {"type": "author", "author": "LEO"},
+    {"type": "author", "author": ["Leo"]},
+    {"type": "author", "authors": ["Leo"]},
+]
 
 
 def test_the_browser_resolves_as_the_server(tmp_path):
@@ -192,11 +245,12 @@ def test_the_browser_on_a_cjk_catalog(tmp_path):
         {"include": [{"type": "list", "text": "".join(chr(0x4E00 + i) for i in range(0, 400, 5))}]},
         {
             "include": [{"type": "pattern", "pattern": "u2*"}],
-            "exclude": [{"type": "status", "statuses": [0, 1]}],
+            "exclude": [{"type": "status", "status": 1}],
         },
+        {"include": [{"type": "pattern", "pattern": "*\U0002a6d6"}]},
         {
             "include": [
-                {"type": "author", "authors": ["mei"]},
+                {"type": "author", "author": "mei"},
                 {"type": "period", "since": 1764002000},
             ]
         },
