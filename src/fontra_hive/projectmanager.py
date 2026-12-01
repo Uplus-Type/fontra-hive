@@ -687,10 +687,14 @@ class DevHiveProjectManager(CommentRoutesMixin):
         branchInfo = BranchInfoCache()
 
         def branchRefusalFor(access):
+            # The default branch as the connection's access says it now (its
+            # cache is refreshed in the background), not as it was when the
+            # handler opened: an admin may change it meanwhile (audit R2D-7).
+            default = getattr(access, "defaultBranch", None) or defaultBranch
             info = None
-            if not isDefaultBranch(branch, defaultBranch):
+            if not isDefaultBranch(branch, default):
                 info = branchInfo.get(store).get(branch)
-            return branchRefusal(access, branch, defaultBranch, info)
+            return branchRefusal(access, branch, default, info)
 
         logger.info("new FontHandler for %r (head %s)", identifier, backend.head)
         fontHandler = HiveFontHandler(
@@ -1304,7 +1308,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
     # --- branches -------------------------------------------------------------
 
     async def _defaultBranch(self, request: web.Request, name: str) -> str:
-        """The project's default branch (hive-api knows it; "main" here)."""
+        """The project's default branch (hive-api knows it; here the
+        development file's ``defaultBranch``, else "main")."""
+        if self.directory is not None:
+            return self.directory.defaultBranch(name) or DEFAULT_BRANCH
         return DEFAULT_BRANCH
 
     def _aheadBehind(self, store: GitRepoStore, head: str, base: str):

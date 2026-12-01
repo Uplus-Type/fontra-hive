@@ -136,6 +136,10 @@ class Access:
     # Why some of the role's capabilities are missing, from the accounts
     # service: {"code", "text", "url"} (shown as is; None: nothing to say).
     notice: dict | None = field(default=None, compare=False)
+    # The project's default branch as the accounts service said it with this
+    # access (None: not said, "main"). Read again at each edit of an open
+    # branch (audit R2D-7): an admin may change it while the editor is open.
+    defaultBranch: str | None = field(default=None, compare=False)
 
     def can(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -283,12 +287,20 @@ class DevDirectory:
         role = self.role(user.username, project)
         if role is None:
             return None
-        closed = closedDomains(
-            self.data.get("projects", {}).get(project, {}).get("writers"),
-            user.username,
+        info = self.data.get("projects", {}).get(project, {})
+        closed = closedDomains(info.get("writers"), user.username, role)
+        return Access(
+            user,
             role,
+            CAPABILITIES[role] - closed,
+            defaultBranch=self.defaultBranch(project),
         )
-        return Access(user, role, CAPABILITIES[role] - closed)
+
+    def defaultBranch(self, project: str) -> str | None:
+        """A project's default branch in the development file
+        (``projects.<name>.defaultBranch``; None: "main")."""
+        value = self.data.get("projects", {}).get(project, {}).get("defaultBranch")
+        return value if isinstance(value, str) and value else None
 
     def members(self, project: str) -> list[dict]:
         """Everyone with a role on the project, highest role first, with where

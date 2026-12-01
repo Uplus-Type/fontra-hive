@@ -175,7 +175,9 @@ fontra --launch hive-dev repos
   Ana López's. Ask them to add you." Managers and admins always write it; a
   person who left the project writes nothing. The same check guards the
   editor's edits (asked at each edit: a setting changed while the branch is
-  open counts at once), restoring a glyph or the font, both snapshots, a
+  open counts at once, and so does a new default branch, read from the
+  connection's access, in the development file `"defaultBranch"`),
+  restoring a glyph or the font, both snapshots, a
   merge into the branch (*Update from main* included) and `hive-write`. An
   older hive-api that does not decide `editdefault` leaves the default
   branch open.

@@ -238,6 +238,7 @@ class HiveApi:
                         role, data.get("capabilities"), data.get("writeDomains")
                     ),
                     notice=_notice(data.get("notice")),
+                    defaultBranch=data.get("defaultBranch", "main"),
                 ),
                 repo=data["repo"],
                 defaultBranch=data.get("defaultBranch", "main"),
