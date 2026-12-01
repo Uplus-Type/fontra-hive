@@ -254,6 +254,35 @@ export const SUMMARY_STYLES = `
 
 // --- the detail ------------------------------------------------------------------------
 
+// The styles of a detail (changeSection), under ``scope``: the dialog of
+// the font's history, and the merge dialog's "Beyond the glyph" (R2d).
+export function detailStyles(scope) {
+  return `  ${scope} .note { opacity: 0.65; margin: 6px 0; }
+  ${scope} .error { color: var(--fontra-red-color, #d33); }
+  ${scope} section { margin: 14px 0 0; }
+  ${scope} section.other h4 { opacity: 0.75; }
+  ${scope} h4 { margin: 0 0 6px; font-size: 1em; }
+  ${scope} .group-title { margin: 18px 0 0; font-size: 0.85em; opacity: 0.6;
+    text-transform: uppercase; letter-spacing: 0.04em; }
+  ${scope} table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+  ${scope} th { text-align: left; font-weight: normal; opacity: 0.6; font-size: 0.88em; padding: 2px 8px; }
+  ${scope} td { padding: 3px 8px; vertical-align: top; border-top: 1px solid rgba(128,128,128,0.18);
+    overflow-wrap: anywhere; }
+  ${scope} td.label { width: 30%; }
+  ${scope} td.before { background: rgba(220, 70, 70, 0.10); }
+  ${scope} td.after { background: rgba(60, 160, 90, 0.12); }
+  ${scope} td.absent { background: none; }
+  ${scope} td .absent { opacity: 0.45; }
+  ${scope} pre.lines { margin: 0; padding: 6px 0; font-family: ui-monospace, Menlo, monospace;
+    font-size: 0.92em; line-height: 1.45; border-radius: 0.35em; background: rgba(128,128,128,0.08);
+    overflow-x: auto; }
+  ${scope} pre.lines div { padding: 0 10px; white-space: pre; }
+  ${scope} pre.lines .add { background: rgba(60, 160, 90, 0.16); }
+  ${scope} pre.lines .del { background: rgba(220, 70, 70, 0.14); }
+  ${scope} pre.lines .hunk { opacity: 0.5; }
+`;
+}
+
 const DIALOG_STYLES = `
   .hive-fontdiff-backdrop { position: fixed; inset: 0; background: #8888; z-index: 1000; }
   .hive-fontdiff { position: fixed; left: 50%; top: 60px; transform: translateX(-50%); z-index: 1001;
@@ -276,30 +305,7 @@ const DIALOG_STYLES = `
   .hive-fontdiff .modes button:last-child { border-radius: 0 0.35em 0.35em 0; border-left: none; }
   .hive-fontdiff .modes button.selected { background: rgba(200, 146, 34, 0.22); }
   .hive-fontdiff .content { overflow: auto; padding: 4px 20px 20px; }
-  .hive-fontdiff .note { opacity: 0.65; margin: 6px 0; }
-  .hive-fontdiff .error { color: var(--fontra-red-color, #d33); }
-  .hive-fontdiff section { margin: 14px 0 0; }
-  .hive-fontdiff section.other h4 { opacity: 0.75; }
-  .hive-fontdiff h4 { margin: 0 0 6px; font-size: 1em; }
-  .hive-fontdiff .group-title { margin: 18px 0 0; font-size: 0.85em; opacity: 0.6;
-    text-transform: uppercase; letter-spacing: 0.04em; }
-  .hive-fontdiff table { border-collapse: collapse; width: 100%; table-layout: fixed; }
-  .hive-fontdiff th { text-align: left; font-weight: normal; opacity: 0.6; font-size: 0.88em; padding: 2px 8px; }
-  .hive-fontdiff td { padding: 3px 8px; vertical-align: top; border-top: 1px solid rgba(128,128,128,0.18);
-    overflow-wrap: anywhere; }
-  .hive-fontdiff td.label { width: 30%; }
-  .hive-fontdiff td.before { background: rgba(220, 70, 70, 0.10); }
-  .hive-fontdiff td.after { background: rgba(60, 160, 90, 0.12); }
-  .hive-fontdiff td.absent { background: none; }
-  .hive-fontdiff td .absent { opacity: 0.45; }
-  .hive-fontdiff pre.lines { margin: 0; padding: 6px 0; font-family: ui-monospace, Menlo, monospace;
-    font-size: 0.92em; line-height: 1.45; border-radius: 0.35em; background: rgba(128,128,128,0.08);
-    overflow-x: auto; }
-  .hive-fontdiff pre.lines div { padding: 0 10px; white-space: pre; }
-  .hive-fontdiff pre.lines .add { background: rgba(60, 160, 90, 0.16); }
-  .hive-fontdiff pre.lines .del { background: rgba(220, 70, 70, 0.14); }
-  .hive-fontdiff pre.lines .hunk { opacity: 0.5; }
-  .hive-fontdiff .glyphs { display: flex; flex-wrap: wrap; gap: 5px; }
+${detailStyles(".hive-fontdiff")}  .hive-fontdiff .glyphs { display: flex; flex-wrap: wrap; gap: 5px; }
   .hive-fontdiff .glyphs button { padding: 1px 8px; border-radius: 1em; }
   .hive-fontdiff .glyphs button.added { border-color: rgba(60, 160, 90, 0.8); }
   .hive-fontdiff .glyphs button.removed { opacity: 0.6; text-decoration: line-through; cursor: default; }
@@ -337,7 +343,9 @@ function valueCell(value, kind) {
   ]);
 }
 
-function changeSection(change, { other = false } = {}) {
+// One change of a font-diff answer: its sentence, then its lines (features)
+// or its fields, before and after. Text only.
+export function changeSection(change, { other = false } = {}) {
   const section = el("section", { class: other ? "other" : "" }, [el("h4", {}, [change.summary])]);
   if (change.lines) {
     const lines = el("pre", { class: "lines" });
