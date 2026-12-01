@@ -705,7 +705,9 @@ merge), each with the glyph set rules the default branch cannot apply
 and options (`glyphSetInfos`: `url`, `dataFormat`, `commentChars`,
 `hasHeader`, `glyphNameColumn`, `codePointColumn`, `codePointIsDecimal`,
 as `fontra.projectGlyphSets` stores them), for the project page, which has
-no font open. `merge-preview` with `preset` answers it ready to resolve
+no font open. `merge-preview` with `preset` (whoever can merge, as
+`merge-presets`: 403 otherwise, before the preset is read; the preview
+without a preset stays open to readers) answers it ready to resolve
 (`preset.selection`: its lists' texts read, with `file: {id, name, version,
 sha256}`), the glyph sets the browser must read (`glyphSetsToRead`) with
 what the target's font (else the branch's) says of each (`glyphSets`), and

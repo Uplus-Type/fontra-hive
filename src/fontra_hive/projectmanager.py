@@ -1906,6 +1906,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
         presetId = request.query.get("preset")
         preset = None
         if presetId:
+            # A preset is read by whoever can merge (merge-presets' guard),
+            # before it is read (audit R2D-5); the preview without one
+            # stays open to readers.
+            if access is not None and not (access.can("merge") or access.can("edit")):
+                raise web.HTTPForbidden(text=f"{access.role} cannot merge: no merge presets.")
             preset = await self._mergePreset(request, name, presetId)
             if preset is None:
                 raise web.HTTPNotFound(text="No such preset for this project.")
