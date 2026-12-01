@@ -587,7 +587,9 @@ def test_what_a_partly_merged_branch_has_left(cjk):
         )
 
     deleted = run(delete())
-    assert deleted["merged"] and deleted["archived"] is None and deleted["left"] == 0
+    # Merged, and kept all the same: a partial merge has one parent, nothing
+    # else reaches the branch's commits (audit R2D-3).
+    assert deleted["merged"] and deleted["archived"] == "archive/cjk" and deleted["left"] == 0
 
 
 def test_deleting_a_branch_with_something_left_keeps_it(cjk):

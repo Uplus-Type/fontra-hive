@@ -608,7 +608,10 @@ says, for a branch merged in part into the default branch,
 `partlyMerged` and `left` (units, not commits); with nothing left it is
 `merged` (and `mergedInto`, `mergedAt`, `mergedBy` are set when the last
 part is taken). Deleting a branch answers `left` too, and keeps an archive
-only when something is left.
+(`archive/<name>`) whenever its head is not in the default branch's
+history: always after a partial merge, even with nothing left, since a
+partial merge has one parent and nothing else would reach the branch's
+commits, their authors and dates.
 
 ### The dialog of a partial merge
 

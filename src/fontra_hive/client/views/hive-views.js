@@ -696,6 +696,22 @@ export function modalDialog(title) {
 
 // Whether the requester may bring back a deleted branch (as the server
 // decides: managers and admins, whoever deleted it, whoever made it).
+// What deleting a branch keeps, in words (the branch menu and the project's
+// page). A branch merged in part is always kept as an archive, even with
+// nothing left: its commits, their authors and dates (audit R2D-3).
+export function deleteBranchWords(branch, defaultBranch, whereRestored) {
+  if (branch.partlyMerged) {
+    const left = branch.left
+      ? `${branch.left} change${branch.left === 1 ? "" : "s"} of it are not in ${defaultBranch}`
+      : `Everything it changed was taken into ${defaultBranch}, in parts`;
+    return `${left}. Its history is kept: the branch can be ${whereRestored}.`;
+  }
+  if (branch.ahead) {
+    return `${branch.ahead} of its changes are not in ${defaultBranch}. They are kept: the branch can be ${whereRestored}.`;
+  }
+  return `Everything it contains is already in ${defaultBranch}.`;
+}
+
 export function mayRestore(archived, data) {
   return !!data.can.create &&
     (data.can.delete || archived.deletedByUsername === data.you || archived.createdBy === data.you);
@@ -1987,12 +2003,7 @@ export class HiveViews {
       }
     });
     dialog.append(
-      el("p", {}, [
-        branch.ahead
-          ? `${branch.ahead} of its changes are not in ${data.default}. They are kept: the branch can be ` +
-            "restored from “Deleted branches”, in this menu."
-          : `Everything it contains is already in ${data.default}.`,
-      ]),
+      el("p", {}, [deleteBranchWords(branch, data.default, "restored from “Deleted branches”, in this menu")]),
       error,
       el("div", { class: "footer" }, [el("button", { class: "pill plain", onclick: close }, ["Cancel"]), remove])
     );

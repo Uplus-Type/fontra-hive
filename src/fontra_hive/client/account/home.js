@@ -18,6 +18,7 @@ import {
   branchLock,
   branchNameProblem,
   compareWithDefault,
+  deleteBranchWords,
   exportDownload,
   hiveApiProjectPath,
   mayRestore,
@@ -683,8 +684,8 @@ function branchesPanel(project, data) {
               disabled: b.open,
               title: b.open ? "Someone has this branch open" : "",
               onclick: async () => {
-                const kept = b.ahead
-                  ? ` Its ${b.ahead} changes not in ${data.default} stay in the history, as “archive/${b.name}”.`
+                const kept = b.ahead || b.partlyMerged
+                  ? ` ${deleteBranchWords(b, data.default, `restored from “Deleted branches”, as “archive/${b.name}”`)}`
                   : "";
                 if (!confirm(`Delete the branch “${b.name}”?${kept}`)) return;
                 try {

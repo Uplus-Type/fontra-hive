@@ -1637,8 +1637,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
     async def deleteBranchHandler(self, request: web.Request) -> web.Response:
         """Delete a branch (``branch``): managers and admins, or whoever made
         it. Never the default branch, nor a branch open in the editor. A
-        branch that was not merged is kept as an ``archive/<name>`` tag, so
-        nothing is lost."""
+        branch whose head is not in the default branch's history is kept as
+        an ``archive/<name>`` tag, so nothing is lost: one merged in part is
+        always kept, even with nothing left (a partial merge has one parent,
+        audit R2D-3), and so are its commits, their authors and dates."""
         name = request.match_info["name"]
         branch = request.query.get("branch") or ""
         repoPath, access = await self._project(request, name, "branch")
@@ -1665,10 +1667,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
                         text="Only managers, admins and whoever made a branch can delete it."
                     )
             defaultHead = store.head(default)
-            merged = (
+            # Its head in the default branch's history: nothing to keep.
+            contained = (
                 defaultHead is not None
                 and self._aheadBehind(store, head, defaultHead)[0] == 0
             )
+            merged = contained
             # Merged in part: what is left, in units (nothing left: merged).
             left = None
             if not merged and defaultHead is not None and _partlyMergedInto(meta, default):
@@ -1684,7 +1688,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 left = left[branch]
                 merged = left == 0
             archived = None
-            if not merged:
+            if not contained:
+                # Merged in part, even wholly: a partial merge is a commit
+                # with one parent, so no reference would reach the branch's
+                # commits any more (lost to the next gc, absent from the
+                # backups). The archive keeps them.
                 archived = store.archive_branch(
                     branch,
                     tagger=_author(access, self.author),
