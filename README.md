@@ -580,7 +580,11 @@ target using a component taken and how many, `features.txt` naming glyphs
 the target will not have). What would not hold together refuses the merge
 (409, `{"blocking": …}`): glyph sources for a font source or an axis the
 target would not have, the kerning with values for a source it would not
-have (the restoration's guards). Only the units taken can be in conflict.
+have (the restoration's guards), a kerning pair or group that names a glyph
+or a group the target would not have, among those the merge adds or
+changes, or whose glyph it removes ("The kerning would name a glyph main
+will not have after this merge: uni9FA0. Take it too, or leave these pairs
+out."; `partialmerge.kerning_orphans`). Only the units taken can be in conflict.
 `dryRun` answers all of it and writes nothing; an empty selection is
 refused (409), a selection that cannot be read too (422), a domain the
 person may not write (403).

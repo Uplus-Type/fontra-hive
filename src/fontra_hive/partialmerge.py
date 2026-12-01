@@ -32,6 +32,7 @@ from collections import OrderedDict
 
 from . import fontdiff, mergeselect, mergeunits
 from .fontdiff import FONT_DATA, FONT_FILES, KERNING_FILE
+from .merge import GLYPH_INFO_FILE
 from .gitstore import _b, glyphs_trailer, hive_glyphs, one_line
 from .merge import MISSING, UnitMerge, _read_glyph_info
 from .yielding import pause
@@ -550,7 +551,7 @@ def blocking(um: UnitMerge, changes: dict, target: str, ours: str, theirs: str) 
     except Exception as error:  # never merge what cannot be checked
         return f"The result of this merge cannot be checked: {one_line(error)}"
     if problem is None:
-        return None
+        return kerning_orphans(um, changes, target)
     after = f"{target} after this merge"
     problem = (
         problem.replace("The kerning of this version has", "The kerning would have")
@@ -558,6 +559,103 @@ def blocking(um: UnitMerge, changes: dict, target: str, ours: str, theirs: str) 
         .replace("axis of this version", f"axis of {after}")
     )
     return problem + " Take Axes and sources too, or leave these changes out."
+
+
+def _quoted(names: list[str], most: int = 5) -> str:
+    shown = ", ".join(names[:most])
+    return shown if len(names) <= most else f"{shown} and {len(names) - most} more"
+
+
+def _is_glyph_file(path: str) -> bool:
+    return path.startswith("glyphs/") and path.endswith(".json")
+
+
+def _glyph_file(name: str) -> str:
+    from fontra.backends.filenames import stringToFileName
+
+    return f"glyphs/{stringToFileName(name)}.json"
+
+
+def kerning_orphans(um: UnitMerge, changes: dict, target: str) -> str | None:
+    """Why the kerning after the merge would name glyphs or groups the
+    target will not have (None: it would not): the pairs and groups the
+    merge adds or changes, and those that name a glyph or a group the merge
+    removes (§3 B.5 of the brief, audit R2D-6). A pair taken by a rule, by
+    hand (``add``) or with an area alike. What the target already had wrong
+    is not the merge's doing: not looked at."""
+    before = um.read_path(um.ours, KERNING_FILE)
+    after = changes[KERNING_FILE] if KERNING_FILE in changes else before
+    removedFiles = [p for p, data in changes.items() if data is None and _is_glyph_file(p)]
+    if after is None or (KERNING_FILE not in changes and not removedFiles):
+        return None
+    info = changes[GLYPH_INFO_FILE] if GLYPH_INFO_FILE in changes else um.read_path(
+        um.ours, GLYPH_INFO_FILE
+    )
+    inInfo = set(_read_glyph_info(info))
+    gone = set(removedFiles)
+
+    def has(name: str) -> bool:
+        """The target has the glyph after the merge: its row of glyph
+        info, or its file (a name is looked up, not every file decoded)."""
+        if name in inInfo:
+            return True
+        path = _glyph_file(name)
+        if path in changes:
+            return changes[path] is not None
+        return path in um.ours and path not in gone
+
+    removed = {
+        name
+        for name in (mergeunits.glyph_name_of_path(p) for p in removedFiles)
+        if not has(name)
+    }
+    old = mergeunits.kerning_units(before) if before is not None else {}
+    new = mergeunits.kerning_units(after)
+    groups = {(k[1], k[2], k[3]) for k in new if k[0] == "group"}
+    removedGroups = {(k[1], k[2], k[3]) for k in old if k[0] == "group"} - groups
+    missingGlyphs: set[str] = set()
+    missingGroups: set[str] = set()
+
+    def absent(kernType, side, name) -> bool:
+        if name.startswith("@") and (kernType, side, name[1:]) in groups:
+            return False
+        return not has(name)
+
+    for key, value in new.items():
+        changed = old.get(key) != value
+        if key[0] == "pair":
+            kernType, left, right = key[1], key[2], key[3]
+            sides = (("1", left), ("2", right))
+            touched = changed or any(
+                name in removed
+                or (name.startswith("@") and (kernType, side, name[1:]) in removedGroups)
+                for side, name in sides
+            )
+            if not touched:
+                continue
+            for side, name in sides:
+                if absent(kernType, side, name):
+                    (missingGroups if name.startswith("@") else missingGlyphs).add(name)
+        elif key[0] == "group":
+            members = value if isinstance(value, list) else []
+            if not changed and not any(m in removed for m in members):
+                continue
+            missingGlyphs.update(m for m in members if not has(m))
+    if not missingGlyphs and not missingGroups:
+        return None
+    missing = sorted(missingGlyphs) + sorted(missingGroups)
+    what = (
+        "glyphs and groups"
+        if missingGlyphs and missingGroups
+        else ("groups" if missingGroups else "glyphs")
+    )
+    if len(missing) == 1:
+        what = "a group" if missingGroups else "a glyph"
+    them = "it" if len(missing) == 1 else "them"
+    return (
+        f"The kerning would name {what} {target} will not have after this merge:"
+        f" {_quoted(missing)}. Take {them} too, or leave these pairs out."
+    )
 
 
 # --- the commit ---------------------------------------------------------------------------
