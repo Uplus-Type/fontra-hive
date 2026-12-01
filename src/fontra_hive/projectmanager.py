@@ -3415,7 +3415,8 @@ MAX_DIFF_GLYPHS = 2000
 FONT_DIFF_SECONDS = 20
 # How long drawing a glyph for a page without Fontra may take (route
 # glyph-outline): the drawing has a budget of its own
-# (versionglyph.MAX_COMPONENT_DEPTH, MAX_CONTOURS), this is the safety net.
+# (versionglyph.MAX_COMPONENT_DEPTH, MAX_CONTOURS, MAX_POINTS), this is the
+# safety net.
 GLYPH_OUTLINE_SECONDS = 20
 # How long a merge preview, or preparing a merge (dryRun or not), may take
 # (audit R2D-2): a selection has a budget of its own (mergeselect.check_size),

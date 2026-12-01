@@ -21,7 +21,11 @@ uses another twice…). The browser loads :data:`MAX_COMPONENT_DEPTH` levels
 drawing is simplified and says so (``simplified``, ``simplification``): a
 component deeper than that is drawn as its box (the bounds of its outline,
 computed once per glyph and location), and once the contours are spent the
-rest is left out. The decomposition follows Fontra's
+rest is left out. The points are counted too (RV-R2D-3): the number of
+points of each glyph is read from its file **before** it is instantiated,
+and a drawing has at most :data:`MAX_POINTS`; a component whose points do
+not fit is drawn as its box, read from its sources without instantiating
+it. The decomposition follows Fontra's
 (``GlyphInstance.decomposed``: each component instantiated at its parent's
 location completed by its own, transformed, a cycle stopped), done here so
 that it can be counted; the interpolation stays Fontra's. Only the drawing
@@ -47,6 +51,9 @@ FONT_DATA = "font-data.json"
 MAX_COMPONENT_DEPTH = 8
 # The contours of one drawing, a component counting as one: beyond, left out.
 MAX_CONTOURS = 20_000
+# The points of one drawing (RV-R2D-3), counted before instantiating each
+# glyph: a component beyond is drawn as its box.
+MAX_POINTS = 200_000
 # How far below the drawing a box looks for the bounds of a component.
 MAX_BOX_DEPTH = 32
 # What could not be drawn, said once each, at most this many.
@@ -160,6 +167,8 @@ async def _outline(
         # interpolate, and says why through glyphError().
         instance = glyphInstancer.instantiate(location or {})
     budget = Budget()
+    # The glyph asked for is drawn whole: its points count all the same.
+    budget.pointsLeft = max(0, budget.pointsLeft - _pathPoints(instance.glyph.path))
     paths = await _decomposed(fontInstancer, instance, None, [], 0, budget)
     return {
         "glyph": glyphName,
@@ -185,8 +194,14 @@ class Budget:
         depth: int = MAX_COMPONENT_DEPTH,
         contours: int = MAX_CONTOURS,
         boxDepth: int = MAX_BOX_DEPTH,
+        points: int = MAX_POINTS,
     ):
         self.depth = depth
+        self.points = points
+        self.pointsLeft = points
+        self.pointCounts: dict[str, int] = {}  # glyph -> its points, read once
+        self.sourceBounds: dict = {}  # glyph -> bounds of its sources
+        self.heavy = 0  # components drawn as their box: too many points
         self.left = contours
         self.contours = contours
         self.boxDepth = boxDepth
@@ -202,9 +217,23 @@ class Budget:
         self.left -= n
         return True
 
+    def spendPoints(self, glyph: VariableGlyph) -> bool:
+        """Whether the points of ``glyph`` (the most of its layers, read
+        from its file, not instantiated) still fit; spent if so."""
+        name = glyph.name
+        if name not in self.pointCounts:
+            self.pointCounts[name] = max(
+                (_pathPoints(layer.glyph.path) for layer in glyph.layers.values()), default=0
+            )
+        n = self.pointCounts[name]
+        if n > self.pointsLeft:
+            return False
+        self.pointsLeft -= n
+        return True
+
     @property
     def simplified(self) -> bool:
-        return bool(self.boxes or self.cut)
+        return bool(self.boxes or self.cut or self.heavy)
 
     def sentence(self) -> str | None:
         """What was simplified, in words (None: nothing)."""
@@ -212,6 +241,11 @@ class Budget:
         if self.boxes:
             parts.append(
                 f"components more than {self.depth} levels deep are drawn as their boxes"
+            )
+        if self.heavy:
+            parts.append(
+                f"the drawing stops at {self.points:,} points, the components beyond"
+                " are drawn as their boxes"
             )
         if self.cut:
             parts.append(
@@ -227,14 +261,33 @@ def _packed(path) -> PackedPath:
     return path if isinstance(path, PackedPath) else path.asPackedPath()
 
 
+def _pathPoints(path) -> int:
+    """The points of a path, counted without copying it."""
+    if isinstance(path, PackedPath):
+        return len(path.pointTypes)
+    return sum(len(contour.points) for contour in getattr(path, "contours", []) or [])
+
+
+class _Heavy:
+    """A component whose points do not fit: not instantiated, its box only
+    (``bounds``: those of its sources, or None)."""
+
+    def __init__(self, bounds):
+        self.bounds = bounds
+
+
 def _locationKey(location: dict) -> tuple:
     return tuple(sorted(location.items()))
 
 
-async def _component(fontInstancer, parent: GlyphInstance, component, stack: list):
+async def _component(
+    fontInstancer, parent: GlyphInstance, component, stack: list, budget: "Budget"
+):
     """The instance of ``component`` of ``parent``, as Fontra makes it
     (GlyphInstance.decomposeComponent): None for a glyph the version does
-    not have, or a cycle (each said once, through glyphError)."""
+    not have, or a cycle (each said once, through glyphError); a
+    :class:`_Heavy` when its points do not fit in ``budget`` (read before
+    instantiating it)."""
     if component.name in stack:
         fontInstancer.glyphError(f"cyclical component reference in glyph {component.name}")
         return None, None
@@ -246,6 +299,9 @@ async def _component(fontInstancer, parent: GlyphInstance, component, stack: lis
         )
         return None, None
     location = parent.parentLocation | component.location
+    if not budget.spendPoints(instancer.glyph):
+        bounds = await _sourceBounds(fontInstancer, instancer.glyph, list(stack), 0, budget)
+        return _Heavy(bounds), location
     return instancer.instantiate(location), location
 
 
@@ -271,10 +327,15 @@ async def _decomposed(
         for component in instance.glyph.components:
             if not budget.spend(1):
                 continue
-            child, location = await _component(fontInstancer, instance, component, stack)
+            child, location = await _component(fontInstancer, instance, component, stack, budget)
             if child is None:
                 continue
             childTransform = _transformOf(component, transform)
+            if isinstance(child, _Heavy):
+                if child.bounds is not None:
+                    budget.heavy += 1
+                    paths.append(_rectangle(_transformedBounds(childTransform, child.bounds)))
+                continue
             if depth + 1 > budget.depth:
                 box = await _box(fontInstancer, child, location, childTransform, stack, budget)
                 if box is not None:
@@ -304,10 +365,17 @@ async def _bounds(fontInstancer, instance: GlyphInstance, location, stack, level
         stack.append(instance.glyphName)
         try:
             for component in instance.glyph.components:
-                child, childLocation = await _component(fontInstancer, instance, component, stack)
+                child, childLocation = await _component(
+                    fontInstancer, instance, component, stack, budget
+                )
                 if child is None:
                     continue
-                inner = await _bounds(fontInstancer, child, childLocation, stack, level + 1, budget)
+                if isinstance(child, _Heavy):
+                    inner = child.bounds
+                else:
+                    inner = await _bounds(
+                        fontInstancer, child, childLocation, stack, level + 1, budget
+                    )
                 if inner is not None:
                     bounds = _union(
                         bounds, _transformedBounds(component.transformation.toTransform(), inner)
@@ -335,12 +403,51 @@ def _transformedBounds(transform, bounds):
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+async def _sourceBounds(fontInstancer, glyph: VariableGlyph, stack, level, budget):
+    """The control bounds of all the layers of ``glyph`` and of their
+    components, read from the files, nothing instantiated (a component
+    whose points do not fit): once per glyph. None: nothing to bound."""
+    name = glyph.name
+    if name in budget.sourceBounds:
+        return budget.sourceBounds[name]
+    if budget.boxWork <= 0:
+        return None
+    budget.boxWork -= 1
+    bounds = None
+    stack.append(name)
+    try:
+        for layer in glyph.layers.values():
+            bounds = _union(bounds, _packed(layer.glyph.path).getControlBounds())
+            if level >= budget.boxDepth:
+                continue
+            for component in layer.glyph.components:
+                if component.name in stack:
+                    continue
+                try:
+                    instancer = await fontInstancer.getGlyphInstancer(component.name, True)
+                except GlyphNotFoundError:
+                    continue
+                inner = await _sourceBounds(fontInstancer, instancer.glyph, stack, level + 1, budget)
+                if inner is not None:
+                    bounds = _union(
+                        bounds, _transformedBounds(component.transformation.toTransform(), inner)
+                    )
+    finally:
+        stack.pop()
+    budget.sourceBounds[name] = bounds
+    return bounds
+
+
 async def _box(fontInstancer, instance, location, transform, stack, budget):
     """A component too deep to draw: the rectangle of its bounds."""
     bounds = await _bounds(fontInstancer, instance, location, stack, 0, budget)
     if bounds is None:
         return None
-    xMin, yMin, xMax, yMax = _transformedBounds(transform, bounds)
+    return _rectangle(_transformedBounds(transform, bounds))
+
+
+def _rectangle(bounds) -> PackedPath:
+    xMin, yMin, xMax, yMax = bounds
     return PackedPath.fromUnpackedContours(
         [
             {
