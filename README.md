@@ -594,7 +594,12 @@ its body, and the trailers `Hive-Partial-Merge`, `Hive-Merge-Head`,
 glyph's history compares trees). Every unit taken, file by file, the
 selection and the fingerprint of each list go to `refs/hive/meta`, in
 `partial-merges/<sha>.json`; the branch's information lists its partial
-merges (`partialMerges`).
+merges (`partialMerges`). Each writer of a branch's information changes
+only its own keys (`partialMerges` by a partial merge, `mergedInto…` by a
+merge, `writers` by *Who can edit this branch…*), on the information as it
+is when written, inside the compare-and-swap of `refs/hive/meta`
+(`GitRepoStore.update_branch_info`): two of them at once never undo each
+other.
 
 At the next merge between the same two branches, either way, a unit taken
 has the version taken for its base (`merge.UnitMerge`, `partialmerge.py`):

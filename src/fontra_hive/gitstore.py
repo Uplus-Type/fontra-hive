@@ -32,6 +32,7 @@ from typing import Callable, Iterable, Iterator, Mapping
 from dulwich import diff_tree
 from dulwich.index import commit_tree
 from dulwich.object_store import iter_tree_contents
+from dulwich.file import FileLocked
 from dulwich.objects import Blob, Commit, Tag
 from dulwich.repo import Repo
 
@@ -182,10 +183,15 @@ def _tag_ref(tag: str) -> bytes:
 
 def swap_ref(refs, ref: bytes, old: bytes | None, new: bytes) -> bool:
     """Compare-and-swap a reference. ``old`` None means the reference must not
-    exist yet (dulwich's ``set_if_equals`` would then set it unconditionally)."""
-    if old is None:
-        return refs.add_if_new(ref, new)
-    return refs.set_if_equals(ref, old, new)
+    exist yet (dulwich's ``set_if_equals`` would then set it unconditionally).
+    False when it moved, or when someone else is moving it right now (its
+    lock file is there): the caller reads it again."""
+    try:
+        if old is None:
+            return refs.add_if_new(ref, new)
+        return refs.set_if_equals(ref, old, new)
+    except FileLocked:
+        return False
 
 
 SNAPSHOT_TAG_PREFIX = "snapshot/"
@@ -363,7 +369,10 @@ class GitRepoStore:
     # which fetches branches and tags only, does not see it.
 
     def branch_info(self) -> dict[str, dict]:
-        sha = self.repo.refs.read_ref(HIVE_META_REF)
+        return self._branch_info_at(self.repo.refs.read_ref(HIVE_META_REF))
+
+    def _branch_info_at(self, sha: bytes | None) -> dict[str, dict]:
+        """``branches.json`` of one commit of ``refs/hive/meta``."""
         if not sha:
             return {}
         try:
@@ -390,6 +399,33 @@ class GitRepoStore:
             author=author,
             _attempts=_attempts,
         )
+
+    def update_branch_info(
+        self,
+        name: str,
+        mutate: Callable[[dict | None], dict | None],
+        author: Signature = SERVER_SIGNATURE,
+        message: str | None = None,
+    ) -> dict | None:
+        """Change some keys of what is known about a branch: ``mutate(info)``
+        receives a copy of its information as it is at the moment of writing
+        (None: nothing known) and returns it changed (None: forget it). Run
+        again if someone wrote meanwhile, so that a change made by someone
+        else to the other keys is never undone (audit R2D-4). Returns the
+        information written."""
+        written: list = []
+
+        def apply(info):
+            result = mutate(info)
+            written[:] = [result]
+            return result
+
+        self.update_meta(
+            {name: apply},
+            message=message or f"Describe branch {name}",
+            author=author,
+        )
+        return written[0] if written else self.branch_info().get(name)
 
     def meta_file(self, path: str) -> bytes | None:
         """A file kept on ``refs/hive/meta`` beside ``branches.json`` (the
@@ -418,16 +454,28 @@ class GitRepoStore:
         """One commit on ``refs/hive/meta``: the information of some
         branches (None: forget it) and some files beside it (None:
         removed), everything else kept. Retried when someone else wrote
-        meanwhile (compare-and-swap on the reference)."""
+        meanwhile (compare-and-swap on the reference).
+
+        A branch's information may be a function, ``mutate(info) -> info``:
+        it receives a copy of that branch's information as it is in the
+        commit being replaced, so that it changes only its own keys, and runs
+        again at each attempt (audit R2D-4). A whole dict replaces the
+        entry: for a branch made or restored, never for a branch in use."""
         branches = dict(branches or {})
         files = dict(files or {})
-        for _ in range(_attempts):
+        for attempt in range(_attempts):
             old = self.repo.refs.read_ref(HIVE_META_REF)
             entries = self.list_tree(_s(old)) if old else {}
             if branches:
-                everything = self.branch_info()
+                everything = self._branch_info_at(old)
                 changed = False
                 for name, info in branches.items():
+                    if callable(info):
+                        before = everything.get(name)
+                        current = json.loads(json.dumps(before)) if before is not None else None
+                        info = info(current)
+                        if info == before:
+                            continue
                     if info is None:
                         changed = everything.pop(name, None) is not None or changed
                     else:
@@ -462,6 +510,7 @@ class GitRepoStore:
             if swap_ref(self.repo.refs, HIVE_META_REF, old, c.id):
                 return
             files.pop(BRANCH_INFO_FILE, None)
+            time.sleep(0.01 * (attempt + 1))  # someone else writes: a moment
         raise RefMovedError("refs/hive/meta", None, None)
 
     def tags(self) -> list[str]:

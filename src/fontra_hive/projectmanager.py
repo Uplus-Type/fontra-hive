@@ -1401,10 +1401,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
         branch = request.query.get("branch") or ""
         repoPath, access = await self._project(request, name, "read")
         default = await self._defaultBranch(request, name)
+        members = None
         store = GitRepoStore.open(repoPath)
         try:
             if branch not in store.branches():
                 raise web.HTTPNotFound(text=f"No branch {branch!r}.")
+            # Read for the checks (its maker) and the answer; the list is
+            # written below on the information as it is then.
             meta = store.branch_info().get(branch)
             meta = dict(meta) if isinstance(meta, dict) else {}
             if request.method == "PUT":
@@ -1431,12 +1434,36 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     raise web.HTTPBadRequest(
                         text="writers: a list of usernames, or null."
                     )
-                if listed is None:
-                    meta.pop(WRITERS, None)
-                else:
-                    meta[WRITERS] = await self._checkWriters(name, listed, meta, access)
-                store.set_branch_info(branch, meta, author=_author(access, self.author))
-            members = await self.projectMembers(name)
+                # The project's people (hive-api, over the network) before
+                # the branch's information is read for writing: the list is
+                # then written as a change of its own key only, inside the
+                # compare-and-swap (audit R2D-4).
+                members = await self.projectMembers(name)
+                writers = (
+                    None
+                    if listed is None
+                    else self._writersOf(members, listed, meta, access)
+                )
+
+                def mutate(info):
+                    # Only the list: a partial merge finished meanwhile keeps
+                    # its partialMerges, a merge its mergedInto.
+                    info = dict(info or {})
+                    if writers is None:
+                        info.pop(WRITERS, None)
+                    else:
+                        info[WRITERS] = writers
+                    return info
+
+                meta = store.update_branch_info(
+                    branch,
+                    mutate,
+                    author=_author(access, self.author),
+                    message=f"Who can edit branch {branch}",
+                )
+                meta = dict(meta) if isinstance(meta, dict) else {}
+            if members is None:
+                members = await self.projectMembers(name)
             names = {m["username"]: m.get("name") or m["username"] for m in members}
             data = self._branchAccessJSON(access, branch, default, meta, names)
         finally:
@@ -1458,12 +1485,14 @@ class DevHiveProjectManager(CommentRoutesMixin):
             )
         )
 
-    async def _checkWriters(
-        self, name: str, listed: list[str], meta: dict, access: Access | None
+    @staticmethod
+    def _writersOf(
+        members: list[dict], listed: list[str], meta: dict, access: Access | None
     ) -> list[str]:
-        """The list to keep: its maker first, then each person once; 422 for
-        someone who is not on the project or cannot edit there."""
-        people = {m["username"]: m for m in await self.projectMembers(name)}
+        """The list to keep, among the project's people (``members``): its
+        maker first, then each person once; 422 for someone who is not on
+        the project or cannot edit there."""
+        people = {m["username"]: m for m in members}
         creator = meta.get("createdBy")
         result = [creator] if isinstance(creator, str) and creator else []
         for username in listed:
@@ -2618,13 +2647,19 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 except RefMovedError:
                     raise web.HTTPConflict(text=f"{target} changed meanwhile: look again.")
             if target == default:
-                info = store.branch_info().get(source) or {}
-                info.update(
+                merged = dict(
                     mergedInto=target,
                     mergedAt=int(time.time()),
                     mergedBy=access.user.username if access is not None else None,
                 )
-                store.set_branch_info(source, info, author=author)
+                # Its own keys only (audit R2D-4): a list of writers changed
+                # meanwhile stays.
+                store.update_branch_info(
+                    source,
+                    lambda info: dict(info or {}, **merged),
+                    author=author,
+                    message=f"Merged branch {source}",
+                )
         finally:
             store.close()
         return head, changed
@@ -2667,21 +2702,28 @@ class DevHiveProjectManager(CommentRoutesMixin):
             # What the branch still has: what it had, less what was taken.
             taken = {tuple(u) for u in plan["units"]}
             left = max(0, plan["left"] - len(taken))
-            info = dict(store.branch_info().get(source) or {})
-            info["partialMerges"] = list(info.get("partialMerges") or []) + [
-                {
-                    "commit": head,
-                    "into": target,
-                    "head": state["fromHead"],
-                    "at": now,
-                    "by": by,
-                    "units": len(taken),
-                }
-            ]
-            if left == 0 and target == default:
-                info.update(mergedInto=target, mergedAt=now, mergedBy=by)
+            entry = {
+                "commit": head,
+                "into": target,
+                "head": state["fromHead"],
+                "at": now,
+                "by": by,
+                "units": len(taken),
+            }
+
+            def mutate(info):
+                # Its own keys only, on the information as it is when
+                # written (audit R2D-4): a list of writers changed meanwhile,
+                # another partial merge of the branch into another target,
+                # stay.
+                info = dict(info or {})
+                info["partialMerges"] = list(info.get("partialMerges") or []) + [entry]
+                if left == 0 and target == default:
+                    info.update(mergedInto=target, mergedAt=now, mergedBy=by)
+                return info
+
             store.update_meta(
-                {source: info},
+                {source: mutate},
                 {partialmerge.record_path(head): record},
                 message=f"Partial merge of {source} into {target}",
                 author=author,
