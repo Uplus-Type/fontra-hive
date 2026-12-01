@@ -621,10 +621,10 @@ def test_rules_with_an_exception_the_sentence_and_the_numbers(browser_and_url, c
     page = open_page(browser_and_url, fake(cat))
     open_dialog(page)
     only(page)
-    assert sentence(page) == "0 of 3,005 changed glyphs · no kerning · no font settings"
+    assert sentence(page) == "Nothing taken yet: ana/round2 changed 3,005 glyphs, font info and kerning"
     assert (
         page.inner_text(".merge-only .why")
-        == "Choose what to take: a preset, a rule, or glyphs in the grid."
+        == "Nothing chosen: a preset, a rule, or glyphs in the grid."
     )
     assert page.is_disabled(".merge-only .merge-selected")
     # A rule by its controls: the block with the most changed glyphs first.
@@ -632,13 +632,13 @@ def test_rules_with_an_exception_the_sentence_and_the_numbers(browser_and_url, c
     wait_resolved(page, 2)
     assert page.input_value(".merge-only .rule-part.include .rule select.rule-type") == "unicode"
     # The block's 3,000 ideographs and the one made on the branch.
-    assert sentence(page) == "3,001 of 3,005 changed glyphs · no kerning · no font settings"
+    assert sentence(page) == "Takes 3,001 of 3,005 changed glyphs · no font info · no kerning"
     # An exception: a pattern, typed.
     page.click(".merge-only .add-rule[data-part=exclude]")
     assert page.input_value(".merge-only .rule-part.exclude .rule select.rule-value") == "starts"
     page.fill(".merge-only .rule-part.exclude .rule input.rule-text", "uni4E0")
     page.wait_for_function(
-        "document.querySelector('.merge-only .sentence').textContent.startsWith('2,985')"
+        "document.querySelector('.merge-only .sentence').textContent.startsWith('Takes 2,985')"
     )
     # Kerning of these glyphs: a rule of the "Beyond the glyph" kind.
     page.click(".merge-only .add-rule[data-part=include]")
@@ -652,7 +652,7 @@ def test_rules_with_an_exception_the_sentence_and_the_numbers(browser_and_url, c
     )
     assert (
         sentence(page)
-        == "2,985 of 3,005 changed glyphs · kerning of these glyphs · no font settings"
+        == "Takes 2,985 of 3,005 changed glyphs · kerning of these glyphs · no font info"
     )
     numbers = page.eval_on_selector_all(
         ".merge-only ul.categories li",
@@ -718,13 +718,13 @@ def test_a_preset_its_lists_and_what_it_cannot_apply_here(browser_and_url, cat):
     ]
     page.select_option(".merge-only .preset-menu", "p-jis")
     page.wait_for_function(
-        "document.querySelector('.merge-only .sentence').textContent.startsWith('134')"
+        "document.querySelector('.merge-only .sentence').textContent.startsWith('Takes 134')"
     )
     [asked] = [c for c in calls(page, "GET", "/merge-preview") if c["query"].get("preset")]
     assert asked["query"] == {"from": FROM, "into": INTO, "units": "0", "preset": "p-jis"}
     # 150 characters, less uni4E00..uni4E0F; kerning of these glyphs.
     assert (
-        sentence(page) == "134 of 3,005 changed glyphs · kerning of these glyphs · no font settings"
+        sentence(page) == "Takes 134 of 3,005 changed glyphs · kerning of these glyphs · no font info"
     )
     # The list from the preset is said, not edited; what matched nothing, as text.
     assert (
@@ -753,7 +753,7 @@ def test_a_preset_its_lists_and_what_it_cannot_apply_here(browser_and_url, cat):
         "Left out here: This project has no glyph set called GB 2312."
     )
     page.wait_for_function(
-        "document.querySelector('.merge-only .sentence').textContent.startsWith('200')"
+        "document.querySelector('.merge-only .sentence').textContent.startsWith('Takes 200')"
     )
     # Changed by hand: the preset stays, the selection goes with it.
     page.click(".merge-only .rule-part.include .rule .remove")
@@ -805,14 +805,14 @@ def test_the_grid_is_virtualized_and_draws_on_demand(browser_and_url, cat):
     page.click(".merge-only .group-header[data-group='Hiragana'] input.group-box")
     wait_resolved(page)
     page.wait_for_function(
-        "document.querySelector('.merge-only .sentence').textContent.startsWith('3 of')"
+        "document.querySelector('.merge-only .sentence').textContent.startsWith('Takes 3 of')"
     )
     assert page.evaluate("window.dialog.hiveOnly.state.selection.include") == [
         {"type": "unicode", "block": "Hiragana"}
     ]
     page.click(".merge-only .cell[data-glyph=kana1] input.cell-box")
     page.wait_for_function(
-        "document.querySelector('.merge-only .sentence').textContent.startsWith('2 of')"
+        "document.querySelector('.merge-only .sentence').textContent.startsWith('Takes 2 of')"
     )
     assert page.evaluate("window.dialog.hiveOnly.state.selection.remove") == ["kana1"]
     assert page.evaluate(

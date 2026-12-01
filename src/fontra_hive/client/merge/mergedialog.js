@@ -15,12 +15,17 @@
 //   selection is still;
 // - the conflicts of the units chosen only: one side everywhere, by group,
 //   or one by one;
-// - the button, which says what it does.
+// - the button, which says what it does, and why it cannot;
+// - what is taken beyond the glyph, area by area, in words (the server's
+//   fontdiff.py: its sentences, and its detail as Font history shows it,
+//   plugin/fonthistory.js), then the glyphs; a block that takes nothing
+//   folds into one line (R2d, the dialog's retouches).
 //
 // The selection is resolved in a worker (merge/mergeworker.js) with the
 // server's rules (merge/mergeselect.js): the page never waits for it.
-// Names of glyphs, presets, files and lists are text written by people:
-// always put in as text, never as HTML.
+// Names of glyphs, presets, files and lists, and the fields and values of
+// the font, are text written by people: always put in as text, never as
+// HTML.
 //
 // Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 
@@ -32,6 +37,7 @@ import {
   resolve,
 } from "./mergeselect.js";
 import { computeSelection, prepareCatalog } from "./mergeworker.js";
+import { changeSection, detailStyles, summaryBlock } from "../plugin/fonthistory.js";
 
 // The grid's cells (as Fontra's overview: a glyph over its name).
 export const CELL_WIDTH = 74;
@@ -102,7 +108,36 @@ const DOMAIN_LABELS = {
   kerning: "Kerning",
   plugindata: "Plug-in data",
 };
-const FONT_SETTINGS = ["fontInfo", "axesAndSources", "features", "statusDefinitions"];
+// The areas beyond the glyph (mergeunits.unit_area), in the order of the
+// dialog's block.
+export const BEYOND_AREAS = [
+  "fontInfo",
+  "axesAndSources",
+  "features",
+  "statusDefinitions",
+  "kerning",
+  "pluginData",
+  "glyphInfo",
+  "other",
+];
+// The areas of fontdiff.py (its sentences and its detail) in each area of
+// a merge: what Font info's panels and "Restore…" group the same way
+// (fonthistory.RESTORE_PARTS), the font's own custom data with the font info.
+export const FONTDIFF_AREAS = {
+  fontInfo: ["fontInfo", "customData"],
+  axesAndSources: ["axes", "mappings", "sources"],
+  features: ["features", "conditionalSubstitutions"],
+  statusDefinitions: ["statusDefinitions"],
+  kerning: ["kerning"],
+  pluginData: ["pluginData"],
+  glyphInfo: ["glyphInfo"],
+};
+export function mergeAreaOf(fontdiffArea) {
+  for (const [area, areas] of Object.entries(FONTDIFF_AREAS)) if (areas.includes(fontdiffArea)) return area;
+  return null;
+}
+// Field names said in the sentence, before "and N more".
+const FIELDS_IN_SENTENCE = 3;
 // Fontra's development status, when the font has not defined its own.
 const DEFAULT_STATUSES = [
   { value: 0, label: "In progress", color: [1, 0, 0, 1] },
@@ -245,39 +280,103 @@ export function visibleRows(rows, top, bottom) {
   return found;
 }
 
-// The selection in words, for the sentence above the grid: "312 of 1,480
-// changed glyphs · kerning of these glyphs · no font settings".
-export function selectionSentence(selection, result, areaTotals) {
-  const parts = [];
+// The selection in words, for the sentence at the head: all that will be
+// taken, glyphs and areas, then what is not. "Takes 312 of 1,480 changed
+// glyphs · kerning of these glyphs · no font info"; "Takes font info
+// (family name, version) · no glyphs · no kerning". ``fields``: area ->
+// the names of the fields the branch changed (font-diff), said in brackets.
+// Nothing taken: what the branch changed.
+export function selectionSentence(selection, result, areaTotals, { fields = {}, from = "the branch" } = {}) {
+  const taken = [];
+  const left = [];
   const counts = result.counts;
-  parts.push(`${number(counts.glyphs)} of ${plural(counts.changedGlyphs, "changed glyph")}`);
+  const areas = counts.areas || {};
   const rules = selection.include || [];
   const of = (area) => rules.some((r) => r.type === "area" && r.area === area && r.of === "selectedGlyphs");
   const whole = (area) => rules.some((r) => (r.type === "area" && r.area === area && !r.of) || r.type === "everything");
-  const areas = counts.areas || {};
-  const area = (key, words) => {
+  if (counts.glyphs) taken.push(`${number(counts.glyphs)} of ${plural(counts.changedGlyphs, "changed glyph")}`);
+  else if (counts.changedGlyphs) left.push("no glyphs");
+  for (const key of BEYOND_AREAS) {
     const total = areaTotals[key] || 0;
-    if (!total) return;
-    const taken = areas[key] || 0;
-    if (!taken) return parts.push(`no ${words}`);
-    if (whole(key)) return parts.push(`all the ${words}`);
-    if (of(key)) return parts.push(`${words} of these glyphs`);
-    if (taken === total) return parts.push(`all the ${words}`);
-    parts.push(`${words}: ${number(taken)} of ${number(total)} changes`);
-  };
-  area("kerning", "kerning");
-  const settings = FONT_SETTINGS.filter((key) => areaTotals[key]);
-  if (settings.length) {
-    const taken = settings.filter((key) => areas[key]);
-    parts.push(taken.length ? andList(taken.map((key) => AREA_WORDS[key])) : "no font settings");
+    if (!total) continue;
+    const words = AREA_WORDS[key];
+    const n = areas[key] || 0;
+    if (key === "glyphInfo") {
+      // The glyph info chosen by a rule (what travels with new glyphs is
+      // said under "What goes with it").
+      if (n && of(key)) taken.push("glyph info of these glyphs");
+      else if (n && whole(key)) taken.push("all the glyph info");
+      continue;
+    }
+    if (key === "other") {
+      if (n) taken.push(plural(n, "other file"));
+      continue;
+    }
+    if (!n) {
+      left.push(`no ${words}`);
+      continue;
+    }
+    if (of(key)) {
+      taken.push(`${words} of these glyphs`);
+      continue;
+    }
+    if (n < total && !whole(key)) {
+      taken.push(`${words}: ${number(n)} of ${number(total)} changes`);
+      continue;
+    }
+    const names = [...new Set(fields[key] || [])];
+    if (key === "kerning" || key === "pluginData" || !names.length) {
+      taken.push(key === "kerning" || key === "pluginData" ? `all the ${words}` : words);
+      continue;
+    }
+    const more = names.length - FIELDS_IN_SENTENCE;
+    const shown = names.slice(0, FIELDS_IN_SENTENCE);
+    taken.push(`${words} (${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""})`);
   }
-  area("pluginData", "plug-in data");
-  // The glyph info chosen by a rule (what travels with new glyphs is said
-  // under "What goes with it").
-  if (areas.glyphInfo && of("glyphInfo")) parts.push("glyph info of these glyphs");
-  else if (areas.glyphInfo && whole("glyphInfo")) parts.push("all the glyph info");
-  if (areas.other) parts.push(plural(areas.other, "other file"));
-  return parts.join(" · ");
+  if (!taken.length) {
+    const changed = [];
+    if (counts.changedGlyphs) changed.push(plural(counts.changedGlyphs, "glyph"));
+    for (const key of BEYOND_AREAS) {
+      if (key === "glyphInfo" || !areaTotals[key]) continue;
+      changed.push(key === "other" ? plural(areaTotals[key], "other file") : AREA_WORDS[key]);
+    }
+    return changed.length ? `Nothing taken yet: ${from} changed ${andList(changed)}` : "Nothing taken yet";
+  }
+  return [`Takes ${taken[0]}`, ...taken.slice(1), ...left].join(" · ");
+}
+
+// Why there is nothing to take, for the button: nothing chosen, or the
+// areas asked that the branch did not change, or rules that match nothing.
+export function nothingToTake(selection, areaTotals, from) {
+  const include = selection.include || [];
+  if (!include.length && !(selection.add || []).length) {
+    return "Nothing chosen: a preset, a rule, or glyphs in the grid.";
+  }
+  const unchanged = (r) => r.type === "area" && !areaTotals[r.area];
+  if (include.length && include.every(unchanged) && !(selection.add || []).length) {
+    const words = [...new Set(include.map((r) => AREA_WORDS[r.area] || (r.area === "glyphs" ? "glyphs" : String(r.area))))];
+    return `${from} changed ${andList(words.map((w) => `no ${w}`))}: nothing to take.`;
+  }
+  return `Nothing on ${from} matches what is chosen: nothing to take.`;
+}
+
+// A selection with an area taken whole (`on`) or left out: the box of an
+// area beyond the glyph. Taken: its exceptions go, a rule takes it whole
+// (unless "Everything" does). Left out: its rules go, and an exception
+// when "Everything" would still take it.
+export function toggleArea(selection, area, on) {
+  const next = clone(selection);
+  const isArea = (r) => r.type === "area" && r.area === area;
+  const everything = (r) => r.type === "everything";
+  if (on) {
+    next.exclude = next.exclude.filter((r) => !isArea(r));
+    next.include = next.include.filter((r) => !(isArea(r) && r.of));
+    if (!next.include.some((r) => isArea(r) || everything(r))) next.include.push({ type: "area", area });
+  } else {
+    next.include = next.include.filter((r) => !isArea(r));
+    if (next.include.some(everything) && !next.exclude.some(isArea)) next.exclude.push({ type: "area", area });
+  }
+  return next;
 }
 
 // What the button says: "Merge 312 glyphs and kerning into main".
@@ -433,6 +532,14 @@ export function mountOnly(container, ctx) {
     compare: null, // {name, layer}
     conflictsShown: CONFLICTS_PAGE,
     presets: null,
+    // What the branch changed beyond the glyph, field by field (font-diff
+    // from where the two branches last met to the branch): {data} | {error}.
+    fontDiff: null,
+    openDetails: new Set(), // areas whose detail is open
+    openSummaries: new Set(), // areas whose sentences are all shown
+    // A block folded or shown by the person (null: as what is taken says).
+    beyondShown: null,
+    glyphsShown: null,
     destroyed: false,
     timings: [],
   };
@@ -447,6 +554,13 @@ export function mountOnly(container, ctx) {
 
   container.replaceChildren();
   container.classList.add("merge-only");
+  // The detail's look, as in Font history (fonthistory.detailStyles).
+  if (typeof document !== "undefined" && !document.getElementById("hive-merge-detail-style")) {
+    const style = document.createElement("style");
+    style.id = "hive-merge-detail-style";
+    style.textContent = detailStyles(".merge-only .area-detail");
+    document.head.append(style);
+  }
 
   // --- reading the catalog ---------------------------------------------------------------
 
@@ -514,6 +628,46 @@ export function mountOnly(container, ctx) {
     buildGroups();
     renderRules();
     recompute();
+    loadFontDiff();
+  }
+
+  // The detail of what the branch changed beyond the glyph (the route of
+  // Font history), once per look.
+  async function loadFontDiff() {
+    const preview = state.preview;
+    const beyond = (preview.beyondTheGlyph || []).filter((c) => mergeAreaOf(c.area));
+    state.fontDiff = null;
+    if (!beyond.length) return;
+    if (!preview.base) {
+      state.fontDiff = { error: `${from} and ${into} have no version in common.` };
+      return;
+    }
+    state.fontDiff = { loading: true };
+    try {
+      const query = new URLSearchParams({ branch: from, from: preview.base, to: preview.fromHead });
+      const data = await getJSON(`${base}/font-diff?${query}`, { signal: abort?.signal });
+      if (state.destroyed || state.preview !== preview) return;
+      state.fontDiff = { data };
+    } catch (error) {
+      if (error.name === "AbortError" || state.destroyed || state.preview !== preview) return;
+      state.fontDiff = { error: error.message.replace(/^\d+ /, "") };
+    }
+    renderWords();
+  }
+
+  // The changes of the detail in an area of the merge.
+  function detailChanges(area) {
+    return (state.fontDiff?.data?.changes || []).filter((c) => mergeAreaOf(c.area) === area);
+  }
+
+  function changedFields() {
+    const fields = {};
+    for (const change of state.fontDiff?.data?.changes || []) {
+      const area = mergeAreaOf(change.area);
+      if (!area) continue;
+      (fields[area] ||= []).push(...(change.fields || []).map((f) => String(f.label)));
+    }
+    return fields;
   }
 
   // The worker, given the catalog once; on the page when none can be made.
@@ -629,6 +783,9 @@ export function mountOnly(container, ctx) {
     el("option", { value: "glyphSet" }, ["Glyph set"]),
   ]);
   const gridNote = el("span", { class: "grid-note" });
+  const beyondBox = el("div", { class: "beyond" });
+  const glyphsHead = el("div", { class: "glyphs-head" });
+  const gridBar = el("div", { class: "grid-bar" }, [el("label", { class: "inline" }, ["Group by", groupBySelect]), gridNote]);
   const grid = el("div", { class: "grid", tabindex: "0" });
   const gridSpace = el("div", { class: "grid-space" });
   grid.append(gridSpace);
@@ -655,8 +812,8 @@ export function mountOnly(container, ctx) {
     sentenceLine,
     categories,
     unmatchedBox,
-    el("div", { class: "grid-bar" }, [el("label", { class: "inline" }, ["Group by", groupBySelect]), gridNote]),
-    grid,
+    beyondBox,
+    el("div", { class: "glyphs-block" }, [glyphsHead, gridBar, grid]),
     compareBox,
     depsBox,
     conflictsBox,
@@ -775,6 +932,7 @@ export function mountOnly(container, ctx) {
         snapshot: notes.some((n) => !n.startsWith("Left out here")) ? null : presetSnapshot(),
       };
       state.preset.changed = state.preset.snapshot === null;
+      state.beyondShown = state.glyphsShown = null;
       presetNote.textContent = notes.join(" ");
       state.timings.push({ what: "preset", ms: performance.now() - started });
       renderPresetMenu();
@@ -1074,6 +1232,7 @@ export function mountOnly(container, ctx) {
           replace(of ? { type: "area", area, of } : { type: "area", area });
         });
         params.push(select);
+        if (!state.prepared.areaTotals[rule.area]) params.push(el("small", { class: "no-change" }, [`no change on ${from}`]));
         break;
       }
       default:
@@ -1120,7 +1279,7 @@ export function mountOnly(container, ctx) {
   function renderResult() {
     const result = state.result;
     if (!result) return;
-    sentenceLine.textContent = selectionSentence(state.selection, result, state.prepared.areaTotals);
+    renderWords();
     const closed = new Set(state.preview.closedDomains || []);
     const items = [];
     for (const [area, total] of Object.entries(state.prepared.areaTotals)) {
@@ -1149,11 +1308,201 @@ export function mountOnly(container, ctx) {
       })
     );
     renderByHand();
+    renderGlyphsBlock();
     refreshGrid();
     renderDeps();
     renderConflicts();
     updateButton();
     if (state.compare) renderCompareBoxes();
+  }
+
+  // The sentence and the block beyond the glyph (again once the detail is
+  // read: the fields said in brackets).
+  function renderWords() {
+    const result = state.result;
+    if (!result) return;
+    sentenceLine.textContent = selectionSentence(state.selection, result, state.prepared.areaTotals, {
+      fields: changedFields(),
+      from,
+    });
+    renderBeyond();
+  }
+
+  const selectionIsEmpty = () =>
+    !state.selection.include.length && !state.selection.add.length;
+
+  // A block's head when it takes nothing: one line, and Show.
+  function foldLine(text, onShow) {
+    return el("p", { class: "block-fold" }, [
+      `${text} · `,
+      el("button", { class: "link show-block", onclick: onShow }, ["Show"]),
+    ]);
+  }
+
+  // --- beyond the glyph: an area per row ---------------------------------------------
+
+  function renderBeyond() {
+    const result = state.result;
+    const totals = state.prepared.areaTotals;
+    const areas = result.counts.areas || {};
+    const changedAreas = BEYOND_AREAS.filter((a) => totals[a]);
+    const asked = [...new Set(state.selection.include
+      .filter((r) => r.type === "area" && r.area !== "glyphs" && !totals[r.area] && AREA_WORDS[r.area])
+      .map((r) => r.area))];
+    if (!changedAreas.length) {
+      beyondBox.replaceChildren(
+        ...(asked.length
+          ? [el("h4", { class: "block-title" }, ["Beyond the glyph"]),
+             el("p", { class: "note nothing-beyond" }, [`${from} changed nothing beyond the glyph`])]
+          : [])
+      );
+      beyondBox.hidden = !asked.length;
+      return;
+    }
+    beyondBox.hidden = false;
+    // Taken by a choice (the glyph info that goes with new glyphs does not
+    // count: it is said under "What goes with it").
+    const rules = state.selection.include;
+    const chosenBeyond = changedAreas.some((a) =>
+      a === "glyphInfo" ? areas[a] && rules.some((r) => r.type === "area" && r.area === a) : areas[a]
+    );
+    const open = state.beyondShown ?? (chosenBeyond || asked.length > 0 || selectionIsEmpty());
+    if (!open) {
+      const labels = changedAreas.map((a) => AREA_LABELS[a]);
+      beyondBox.replaceChildren(
+        foldLine(`Beyond the glyph: ${labels.join(", ")} changed, none taken`, () => {
+          state.beyondShown = true;
+          renderBeyond();
+        })
+      );
+      return;
+    }
+    const head = el("h4", { class: "block-title" }, ["Beyond the glyph"]);
+    if (!chosenBeyond && !selectionIsEmpty()) {
+      head.append(el("button", { class: "link hide-block", onclick: () => {
+        state.beyondShown = false;
+        renderBeyond();
+      } }, ["Hide"]));
+    }
+    const closed = new Set(state.preview.closedDomains || []);
+    const rows = [
+      ...changedAreas.map((area) => areaRow(area, totals[area], areas[area] || 0, closed)),
+      ...asked.map((area) => el("div", { class: "area-row unchanged", "data-area": area }, [
+        el("label", { class: "area-name" }, [el("input", { type: "checkbox", class: "area-box", disabled: "" }), el("b", {}, [AREA_LABELS[area]])]),
+        el("span", { class: "no-change" }, [`no change on ${from}`]),
+      ])),
+    ];
+    beyondBox.replaceChildren(head, el("div", { class: "beyond-rows" }, rows));
+  }
+
+  function areaRow(area, total, taken, closed) {
+    const domain = AREA_DOMAINS[area] || "edit";
+    const isClosed = closed.has(domain);
+    const s = taken === 0 ? 0 : taken >= total ? 2 : 1;
+    const box = el("input", { type: "checkbox", class: "area-box", "aria-label": `Take ${AREA_LABELS[area]}` });
+    setBox(box, s);
+    box.addEventListener("click", (event) => {
+      event.preventDefault();
+      const next = toggleArea(state.selection, area, s !== 2);
+      if (next.include.length + next.exclude.length > MAX_RULES) {
+        box.title = `${MAX_RULES} rules at most: remove a rule first.`;
+        return;
+      }
+      state.selection = next;
+      renderRules();
+      changed();
+    });
+    const lines = (state.preview.beyondTheGlyph || [])
+      .filter((c) => mergeAreaOf(c.area) === area)
+      .map((c) => String(c.summary));
+    const parts = [
+      el("label", { class: "area-name" }, [box, el("b", {}, [AREA_LABELS[area] || area])]),
+    ];
+    if (s === 1) parts.push(el("span", { class: "area-count" }, [`${number(taken)} of ${number(total)} changes taken`]));
+    parts.push(el("span", {
+      class: "domain",
+      title: isClosed ? "Closed to you on this project: leave it out to merge the rest" : "",
+    }, [DOMAIN_LABELS[domain]]));
+    const hasDetail = area !== "other" && (state.fontDiff?.loading || state.fontDiff?.error || detailChanges(area).length);
+    const detailOpen = state.openDetails.has(area);
+    if (hasDetail) {
+      parts.push(el("span", { class: "spacer" }));
+      parts.push(el("button", {
+        class: "link area-detail-toggle",
+        title: detailOpen ? "Hide the detail" : "Before and after, field by field",
+        onclick: () => {
+          if (state.openDetails.has(area)) state.openDetails.delete(area);
+          else state.openDetails.add(area);
+          renderBeyond();
+        },
+      }, [detailOpen ? "▾ Detail" : "▸ Detail"]));
+    }
+    const summary = summaryBlock(lines, {
+      isOpen: state.openSummaries.has(area),
+      onToggle: (isOpen) => {
+        if (isOpen) state.openSummaries.add(area);
+        else state.openSummaries.delete(area);
+        renderBeyond();
+      },
+    });
+    if (summary) parts.push(summary);
+    if (hasDetail && detailOpen) parts.push(areaDetail(area));
+    return el("div", {
+      class: `area-row${s === 2 ? " taken" : s === 1 ? " part" : ""}${isClosed ? " closed" : ""}`,
+      "data-area": area,
+    }, parts);
+  }
+
+  // Before and after, field by field, as Font history shows it.
+  function areaDetail(area) {
+    const detail = el("div", { class: "area-detail" });
+    if (state.fontDiff?.loading) {
+      detail.append(el("div", { class: "note" }, ["Loading…"]));
+    } else if (state.fontDiff?.error) {
+      detail.append(el("div", { class: "note error" }, [`Could not load the detail (${state.fontDiff.error}).`]));
+    } else {
+      detail.append(el("div", { class: "note" }, [`From where ${from} and ${into} last met to ${from} now.`]));
+      for (const change of detailChanges(area)) detail.append(changeSection(change));
+    }
+    return detail;
+  }
+
+  // --- the glyphs: the grid, its height as its content, folded when it
+  // takes nothing ------------------------------------------------------------------
+
+  function renderGlyphsBlock() {
+    const counts = state.result.counts;
+    const changedGlyphs = counts.changedGlyphs || 0;
+    if (!changedGlyphs) {
+      glyphsHead.replaceChildren(el("p", { class: "block-fold" }, [`No glyph changed on ${from}.`]));
+      gridBar.hidden = grid.hidden = true;
+      return;
+    }
+    const open = state.glyphsShown ?? (counts.glyphs > 0 || selectionIsEmpty());
+    if (!open) {
+      glyphsHead.replaceChildren(
+        foldLine(`${plural(changedGlyphs, "changed glyph")}, none taken`, () => {
+          state.glyphsShown = true;
+          renderGlyphsBlock();
+        })
+      );
+      gridBar.hidden = grid.hidden = true;
+      return;
+    }
+    const head = el("h4", { class: "block-title" }, [
+      "Glyphs",
+      el("small", {}, [`${number(counts.glyphs)} of ${plural(changedGlyphs, "changed glyph")} taken`]),
+    ]);
+    if (!counts.glyphs && !selectionIsEmpty()) {
+      head.append(el("button", { class: "link hide-block", onclick: () => {
+        state.glyphsShown = false;
+        renderGlyphsBlock();
+      } }, ["Hide"]));
+    }
+    glyphsHead.replaceChildren(head);
+    const wasHidden = grid.hidden;
+    gridBar.hidden = grid.hidden = false;
+    if (wasHidden) relayout();
   }
 
   // --- the grid -------------------------------------------------------------------
@@ -1926,7 +2275,11 @@ export function mountOnly(container, ctx) {
     // leaves it alone: then the server's dry run says (403 otherwise).
     const closedOnly = (state.preview?.closedDomains || []).length > 0;
     if (!state.preview?.canMerge && !closedOnly) why = state.preview?.cannotMerge || `You cannot merge into ${into}.`;
-    else if (!result || !units) why = "Choose what to take: a preset, a rule, or glyphs in the grid.";
+    else if (!result || !units) {
+      why = result
+        ? nothingToTake(state.selection, state.prepared.areaTotals, from)
+        : "Nothing chosen: a preset, a rule, or glyphs in the grid.";
+    }
     else if (state.stale) why = state.stale;
     else if (state.dryPending) why = "Checking what the merge would do…";
     else if (state.dryError) why = state.dryError;
@@ -1937,7 +2290,8 @@ export function mountOnly(container, ctx) {
     mergeButton.textContent = result && units ? mergeLabel(result, { from, into, take: ctx.take }) : ctx.take ? "Take" : "Merge";
     mergeButton.disabled = !!why;
     whyLine.textContent = why;
-    whyLine.classList.toggle("problem", !!why && !/^Checking|^Choose what/.test(why));
+    // Nothing chosen, nothing to take: said, not a problem.
+    whyLine.classList.toggle("problem", !!why && !/^Checking|^Nothing chosen|nothing to take\.$/.test(why));
     container.dataset.ready = why ? "" : "yes";
   }
 
@@ -2117,6 +2471,7 @@ export function mountOnly(container, ctx) {
     },
     setSelection(selection) {
       state.selection = selection;
+      state.beyondShown = state.glyphsShown = null;
       renderRules();
       changed();
     },

@@ -183,12 +183,12 @@ def test_a_preset_with_a_glyph_set_on_the_projects_page(browser_and_url):  # noq
     assert page.evaluate("typeof window.editorController") == "undefined"
     page.select_option(".merge-only .preset-menu", "o-jis1")
     page.wait_for_function(
-        "document.querySelector('.merge-only .sentence').textContent.startsWith('130 of')"
+        "document.querySelector('.merge-only .sentence').textContent.startsWith('Takes 130 of')"
     )
     # The glyph set applied: its 130 ideographs (the header, the comment and
     # the line of nothing are not glyphs), and the kerning of these glyphs.
     assert page.inner_text(".merge-only .sentence").startswith(
-        "130 of 605 changed glyphs · kerning of these glyphs"
+        "Takes 130 of 605 changed glyphs · kerning of these glyphs"
     )
     assert page.inner_text(".merge-only .preset-note") == ""
     assert page.eval_on_selector_all(

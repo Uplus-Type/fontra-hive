@@ -581,9 +581,42 @@ const STYLE = `
   .merge-only ul.categories li.closed .domain { color: #c0392b; opacity: 1; font-weight: 600; }
   .merge-only details.unmatched { font-size: 0.88em; margin: 2px 0; }
   .merge-only details.unmatched ul { max-height: 7em; overflow: auto; columns: 10em; margin: 4px 0; }
+  /* Two blocks: beyond the glyph, then the glyphs; one that takes nothing
+     folds into a line (R2d, the dialog's retouches). */
+  .merge-only .block-title { display: flex; align-items: baseline; gap: 10px; margin: 12px 0 6px; font-size: 0.95em; }
+  .merge-only .block-title small { font-weight: normal; opacity: 0.6; }
+  .merge-only .block-fold { margin: 10px 0 4px; font-size: 0.92em; }
+  .merge-only button.link { font: inherit; font-size: 0.92em; border: none; background: none; color: #46f;
+    cursor: pointer; padding: 0; }
+  .merge-only .block-title button.link { font-weight: normal; }
+  .merge-only .beyond-rows { display: flex; flex-direction: column; gap: 4px; }
+  .merge-only .area-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 5px 10px;
+    border: 1px solid #8883; border-radius: 6px; }
+  .merge-only .area-row.taken { border-color: #46f8; }
+  .merge-only .area-row.part { border-color: #46f5; }
+  .merge-only .area-row.unchanged { opacity: 0.5; }
+  .hive-dialog .merge-only label.area-name { display: flex; flex-direction: row; align-items: baseline; gap: 7px; margin: 0;
+    font-size: 0.95em; }
+  .hive-dialog .merge-only label.area-name input { display: inline-block; width: auto; margin: 0; }
+  .merge-only .area-row .area-count, .merge-only .area-row .no-change { font-size: 0.85em; opacity: 0.65; }
+  .merge-only .rule small.no-change { font-style: normal; }
+  .merge-only .area-row .domain { font-size: 0.8em; opacity: 0.6; }
+  .merge-only .area-row.closed { border-color: #c0392b; }
+  .merge-only .area-row.closed .domain { color: #c0392b; opacity: 1; font-weight: 600; }
+  .merge-only .area-row .spacer { flex: 1; }
+  .merge-only .area-row .font-summary { flex-basis: 100%; min-width: 0; padding: 0 0 0 1.6em; font-size: 0.88em;
+    line-height: 1.4em; }
+  .merge-only .area-row .font-summary-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .merge-only .area-row .font-summary-line::before { content: "›"; display: inline-block; width: 0.9em; opacity: 0.5; }
+  .merge-only .area-row button.font-summary-more { border: none; padding: 0 0 0 0.9em; font: inherit; font-size: 0.95em;
+    opacity: 0.65; background: none; color: inherit; cursor: pointer; }
+  .merge-only .area-row .area-detail { flex-basis: 100%; max-height: 320px; overflow: auto; margin: 4px 0 2px;
+    padding: 0 0 0 1.6em; font-size: 0.92em; }
+  .merge-only .area-row .area-detail section:first-of-type { margin-top: 4px; }
   .merge-only .grid-bar { display: flex; align-items: center; gap: 14px; margin: 10px 0 6px; }
   .merge-only .grid-note { opacity: 0.6; font-size: 0.85em; }
-  .merge-only .grid { display: block; position: relative; height: 340px; overflow-y: auto; border: 1px solid #8883;
+  /* Its height as its content, 340 px at most (R2d, the dialog's retouches). */
+  .merge-only .grid { display: block; position: relative; max-height: 340px; overflow-y: auto; border: 1px solid #8883;
     border-radius: 6px; outline: none; }
   .merge-only .grid-space { position: relative; }
   .merge-only .grid-row { position: absolute; left: 0; right: 0; box-sizing: border-box; padding: 0 4px; }

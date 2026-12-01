@@ -655,13 +655,28 @@ thousands of glyphs:
   a Google sheet or doc by its export, `data:`; with their options), on
   Fontra's pages from the open font, on the project page from the
   addresses the server gives (the server never fetches them);
-- a **sentence** that says the selection ("312 of 1,480 changed glyphs ·
-  kerning of these glyphs · no font settings") and the numbers of each
-  area, with its domain, in red when it is closed to the person: a part
-  that leaves it alone can still be merged;
+- a **sentence** that says all that will be taken, glyphs and areas, then
+  what is not ("Takes 312 of 1,480 changed glyphs · kerning of these
+  glyphs · no font info"; "Takes font info (family name, version) · no
+  glyphs · no kerning"), and the numbers of each area, with its domain, in
+  red when it is closed to the person: a part that leaves it alone can
+  still be merged;
+- **Beyond the glyph**, then the glyphs: a row per area the branch changed
+  (font info, axes and sources, features, development status, kerning,
+  plug-in data, glyph info), with its box, its domain (red when closed to
+  the person) and the sentences of `fontdiff` (two, the rest behind
+  "▸ N more"); *▸ Detail* shows it field by field as *Font history* does
+  (`changeSection` of `plugin/fonthistory.js`, from `font-diff` between
+  where the two branches last met and the branch); an area a rule or a
+  preset asks that the branch did not change is greyed, "no change on
+  MyStuff"; the block is not there when the branch changed nothing beyond
+  the glyph, and says so when a rule asks for it. A block that takes
+  nothing while something else is chosen folds into one line ("2 changed
+  glyphs, none taken · Show");
 - the selection is resolved in a **worker** (`client/merge/mergeworker.js`,
   with `mergeselect.js`): the page never waits for it;
-- the **grid** of the changed glyphs, grouped by Unicode block or glyph
+- the **grid** of the changed glyphs, as high as its content (340 px at
+  most), grouped by Unicode block or glyph
   set, a three-state box per group (a rule) and per glyph (by hand); only
   the rows in view exist, each glyph drawn when it comes into view
   (`drawVersionGlyph`), each version loaded once per commit and kept per
@@ -676,7 +691,8 @@ thousands of glyphs:
   or one by one, drawn;
 - the **button** says what it does ("Merge 312 glyphs and kerning into
   main"), greyed with the reason while something is left to choose or
-  blocks; after the merge, "partly merged · 150 changes left" and *Open
+  blocks, or when there is nothing to take ("MyStuff changed no kerning:
+  nothing to take."; "Nothing chosen: …" only when nothing is); after the merge, "partly merged · 150 changes left" and *Open
   main*; a 409 (the heads, the preset changed) gives *Look again*, which
   keeps the selection;
 - *Save as preset…*: in the project or the organization, as the person's
