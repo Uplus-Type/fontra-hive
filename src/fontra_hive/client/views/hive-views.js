@@ -7,7 +7,7 @@
 //
 //   - the people currently on the same project (an avatar stack; a heartbeat
 //     every few seconds tells the server where we are: view, branch, glyph);
-//   - the signed-in user's chip, with a menu (name, role, My projects,
+//   - the signed-in user's chip, with a menu (name, role, My projects, Profile,
 //     Sign out);
 //   - a "Read only" badge when the role cannot edit (Fontra already shows its
 //     lock icon, from isReadOnly());
@@ -1530,6 +1530,7 @@ export class HiveViews {
       ),
       el("hr"),
       el("a", { href: "/" }, ["My projects"]),
+      ...this.profileLink(),
       this.me.billingUrl ? el("a", { href: this.me.billingUrl }, ["Plan and billing"]) : null,
       this.project ? el("a", { onclick: () => { this.closeMenu(); this.openShare(); } }, ["Share…"]) : null,
       this.mayOpenSettings() ? el("a", { href: projectSettingsURL(this.project.name) }, ["Project settings"]) : null,
@@ -1538,6 +1539,16 @@ export class HiveViews {
       el("a", { href: "/hive/logout" }, ["Sign out"]), // a page that signs out, then goes home
     ]);
     this.showMenu(this.chip, rect);
+  }
+
+  // The profile on Hive's home page (hive-api's accounts only): name, keyboard
+  // shortcuts, emails, password. From an editor tab it opens in another tab:
+  // the font stays where it is, and a shortcut set chosen there reaches the
+  // editor at once (localStorage, shared by the two tabs).
+  profileLink() {
+    if (this.source !== "hive-api") return [];
+    const target = this.project ? { target: "_blank", rel: "noopener" } : {};
+    return [el("a", { href: "/#profile", ...target }, ["Profile"])];
   }
 
   // The site stays within reach once signed in (hive-api's pages, served by the

@@ -221,7 +221,7 @@ def test_the_site_stays_within_reach(browser_and_url):  # noqa: F811
         ".map(a => [a.textContent, a.getAttribute('href'), a.target])"
     )
     assert links == (
-        [["My projects", "/", ""]]
+        [["My projects", "/", ""], ["Profile", "/#profile", ""]]
         + [[label, href, ""] for label, href in SITE_LINKS]
         + [["Sign out", "/hive/logout", ""]]
     )

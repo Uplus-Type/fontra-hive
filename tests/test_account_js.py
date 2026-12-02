@@ -709,6 +709,7 @@ def test_project_settings_in_the_user_menu(browser_and_url):
     )
     assert links == [
         ["My projects", "/"],
+        ["Profile", "/#profile"],
         ["Share…", None],
         ["Project settings", "/#project/uplustype/Mutator"],
         ["What's new", "/changelog"],
@@ -718,10 +719,11 @@ def test_project_settings_in_the_user_menu(browser_and_url):
         ["Your fonts stay yours", "/charter"],
         ["Sign out", "/hive/logout"],
     ]
-    # In an editor tab the site opens in another tab: the font stays where it is.
+    # In an editor tab the site and the profile open in another tab: the font
+    # stays where it is.
     assert page.evaluate(
         "[...document.querySelectorAll('.hive-menu a')].filter(a => a.target == '_blank').length"
-    ) == 5
+    ) == 6
     assert page.evaluate(
         "hiveModule.projectSettingsURL('u+type/My Font')"
     ) == "/#project/u%2Btype/My%20Font"
