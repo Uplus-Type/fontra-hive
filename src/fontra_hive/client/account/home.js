@@ -2370,7 +2370,7 @@ const SHORTCUT_SETS = [
   {
     value: "robofont",
     label: "RoboFont",
-    what: "⌘1 to ⌘4 for the tools; ⌘( and ⌘) change glyph; ⌘J or J finds a glyph; ⌥⌘S opens the metrics tool.",
+    what: "⌘( and ⌘) change glyph; ⌘J or J finds a glyph; ⌥⌘S opens the metrics tool. Fontra's keys for the rest.",
   },
 ];
 

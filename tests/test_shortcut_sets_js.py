@@ -47,8 +47,18 @@ def test_the_sets_are_up_to_date_and_without_collision():
         text=True,
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "glyphs: 23 actions, no collision" in done.stdout
-    assert "robofont: 9 actions, no collision" in done.stdout
+    assert "glyphs: 22 actions, no collision" in done.stdout
+    assert "robofont: 5 actions, no collision" in done.stdout
+
+
+def test_keys_a_browser_keeps_are_not_in_the_sets():
+    """Cmd-1 to Cmd-4 switch tabs (Safari, Chrome, Firefox): not in RoboFont's,
+    on either layout; Join Contours keeps Cmd-J in Glyphs' (not in the set)."""
+    keys = [(s["baseKey"], s.get("commandKey", False)) for v in ROBOFONT.values() for s in v]
+    for k in ("1", "2", "3", "4", "&", "é", '"', "'"):
+        assert (k, True) not in keys
+    assert "action.join-contours" not in GLYPHS
+    assert ROBOFONT["action.join-contours"] == []
 
 
 def test_every_action_has_a_title_and_a_command():
@@ -137,7 +147,7 @@ def test_another_set_resets_then_writes_the_set(bare):
     assert pointer["titleKey"] == "editor.pointer-tool"
     union = stored(bare, "fontra-actions-action.selection-transformation.path-operations.union")
     assert union == {"customShortCuts": [{"baseKey": "o", "commandKey": True, "shiftKey": True}]}
-    assert stored(bare, "fontra-actions-action.join-contours") == {"customShortCuts": []}
+    assert stored(bare, "fontra-actions-action.join-contours") is None  # Fontra's Cmd-J
     for action, shortCuts in GLYPHS.items():
         assert stored(bare, f"fontra-actions-{action}")["customShortCuts"] == shortCuts
 
@@ -217,10 +227,8 @@ def test_robofont_after_glyphs_leaves_nothing_of_glyphs(bare):
     sync(bare, "glyphs")
     sync(bare, "robofont")
     assert stored(bare, "fontra-actions-actions.tools.hand-tool")["customShortCuts"] is None
-    assert stored(bare, "fontra-actions-actions.tools.pointer-tool")["customShortCuts"] == [
-        {"baseKey": "1", "commandKey": True},
-        {"baseKey": "&", "commandKey": True},
-    ]
+    assert stored(bare, "fontra-actions-actions.tools.pointer-tool")["customShortCuts"] is None
+    assert stored(bare, "fontra-actions-action.join-contours")["customShortCuts"] == []
 
 
 def test_the_first_time_fontra_keeps_what_the_person_changed(bare):
@@ -285,7 +293,7 @@ def test_the_changes_are_announced_to_the_page(bare):
     result = sync(bare, "robofont")
     heard = bare.evaluate("heard")
     assert heard == result["changed"]
-    assert "fontra-actions-actions.tools.pointer-tool" in heard
+    assert "fontra-actions-actions.tools.metrics-tool" in heard
     assert sync(bare, "robofont")["changed"] == []
     assert bare.evaluate("heard.length") == len(heard)
 
@@ -346,6 +354,9 @@ def open_editor(context, server):  # noqa: F811
     )
     page.mouse.click(700, 650)  # the canvas has the keys
     return page
+
+
+METRICS_TOOLS = ("metrics-tool", "sidebearing-tool", "kerning-tool")
 
 
 def tool(page):
@@ -441,9 +452,9 @@ def test_robofont_applied_before_the_editor_opens(server, browser):  # noqa: F81
     assert bare.evaluate("HiveShortcutSets.sync('robofont')")["action"] == "set"
     bare.close()
     page = open_editor(context, server)
-    press(page, "ControlOrMeta+Digit2")
-    assert tool(page) == "pen-tool-cubic"
-    press(page, "ControlOrMeta+Digit1")
+    press(page, "ControlOrMeta+Alt+KeyS")
+    assert tool(page) in METRICS_TOOLS
+    press(page, "Digit1")  # Fontra's own
     assert tool(page) == "pointer-tool"
     # Cmd-( and Cmd-): Shift-9 and Shift-0 on a US keyboard.
     press(page, "ControlOrMeta+Shift+Digit9")
@@ -496,7 +507,7 @@ def test_hive_views_applies_the_set_and_names_it_in_fontras_settings(bare):
 
 
 def test_robofont_on_a_french_keyboard(server, browser):  # noqa: F811
-    """AZERTY: the keys 1 and 2 are & and é, ( and ) keys of their own."""
+    """AZERTY: ( and ) are keys of their own."""
     needsFontra()
     context = new_context(browser, "azerty")
     bare = context.new_page()
@@ -505,10 +516,8 @@ def test_robofont_on_a_french_keyboard(server, browser):  # noqa: F811
     bare.evaluate("HiveShortcutSets.sync('robofont')")
     bare.close()
     page = open_editor(context, server)
-    press(page, "ControlOrMeta+Digit2")
-    assert tool(page) == "pen-tool-cubic"
-    press(page, "ControlOrMeta+Digit1")
-    assert tool(page) == "pointer-tool"
+    press(page, "ControlOrMeta+Alt+KeyS")
+    assert tool(page) in METRICS_TOOLS
     press(page, "ControlOrMeta+Digit5")  # (
     press(page, "ControlOrMeta+Minus")  # )
     assert page.evaluate("performed") == ["previous-glyph", "next-glyph"]

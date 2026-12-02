@@ -15,7 +15,6 @@
     "action.copy-glyphname": "Copy Glyph Name",
     "action.reverse-contour": "Reverse Contour Direction",
     "action.break-contour": "Break Contour",
-    "action.join-contours": "Join Contours",
     "action.selection-transformation.path-operations.union": "Remove overlaps",
     "action.select-previous-glyph": "Select previous glyph",
     "action.select-next-glyph": "Select next glyph",
@@ -23,7 +22,8 @@
     "action.sidebars.toggle.selection-transformation": "Selection Transformation panel",
     "actions.glyph-editor-appearance.fontra.lineMetrics": "Line metrics",
     "actions.glyph-editor-appearance.fontra.guidelines": "Guidelines",
-    "action.sidebars.toggle.glyph-search": "Glyph Search panel"
+    "action.sidebars.toggle.glyph-search": "Glyph Search panel",
+    "action.join-contours": "Join Contours"
   },
   "commands": {
     "glyphs": {
@@ -42,7 +42,6 @@
       "action.copy-glyphname": "frees Cmd-Shift-C",
       "action.reverse-contour": "Reverse Contours (Cmd-Opt-Ctrl-R)",
       "action.break-contour": "Break path at node (Shift-Delete)",
-      "action.join-contours": "frees Cmd-J (Selection to Background in Glyphs)",
       "action.selection-transformation.path-operations.union": "Remove Overlap (Cmd-Shift-O)",
       "action.select-previous-glyph": "Previous glyph (Home, Fn-Left)",
       "action.select-next-glyph": "Next glyph (End, Fn-Right)",
@@ -52,10 +51,6 @@
       "actions.glyph-editor-appearance.fontra.guidelines": "Show Guides (Cmd-Shift-L)"
     },
     "robofont": {
-      "actions.tools.pointer-tool": "Editing Tool (Cmd-1)",
-      "actions.tools.pen-tool-cubic": "Bezier Tool (Cmd-2)",
-      "actions.tools.knife-tool": "Slice Tool (Cmd-3)",
-      "actions.tools.power-ruler-tool": "Measurement Tool (Cmd-4)",
       "actions.tools.metrics-tool": "Space Center (Opt-Cmd-S)",
       "action.select-previous-glyph": "Previous Glyph (Cmd-()",
       "action.select-next-glyph": "Next Glyph (Cmd-))",

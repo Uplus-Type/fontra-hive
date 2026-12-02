@@ -122,7 +122,8 @@ GLYPHS = [
     ("action.copy-glyphname", [], "frees Cmd-Shift-C"),
     ("action.reverse-contour", [cmd("r", altKey=True, ctrlKey=True)], "Reverse Contours (Cmd-Opt-Ctrl-R)"),
     ("action.break-contour", [sc("Backspace", shiftKey=True), sc("Delete", shiftKey=True)], "Break path at node (Shift-Delete)"),
-    ("action.join-contours", [], "frees Cmd-J (Selection to Background in Glyphs)"),
+    # Join Contours keeps Fontra's Cmd-J (Jérémie, 2 Dec. 2026): Fontra has no
+    # Selection to Background, Glyphs' Cmd-J.
     ("action.selection-transformation.path-operations.union", [cmd("o", shiftKey=True)], "Remove Overlap (Cmd-Shift-O)"),
     # View
     ("action.select-previous-glyph", [sc("Home")], "Previous glyph (Home, Fn-Left)"),
@@ -157,7 +158,20 @@ PRESETS = {"glyphs": GLYPHS, "robofont": ROBOFONT}
 # taken out of the sets, with the browser that keeps them. Filled in from the
 # checks by hand in Chrome, Safari and Firefox (claude/preset-raccourcis-glyphs.md,
 # "Journal — session raccourcis"). Each entry: (set, action, shortcut, browsers).
-BROWSER_KEPT = []
+BROWSER_KEPT = [
+    # Cmd-1 to Cmd-4 switch tabs (Safari, 2 Dec. 2026; Chrome and Firefox do
+    # the same): RoboFont's tool keys are out, on both layouts.
+    *(
+        ("robofont", action, cmd(key), "Safari, Chrome, Firefox: switches tabs")
+        for action, keys in (
+            ("actions.tools.pointer-tool", ("1", "&")),
+            ("actions.tools.pen-tool-cubic", ("2", "é")),
+            ("actions.tools.knife-tool", ("3", '"')),
+            ("actions.tools.power-ruler-tool", ("4", "'")),
+        )
+        for key in keys
+    ),
+]
 
 
 def key(s):
@@ -176,6 +190,10 @@ def withoutBrowserKept(name, preset):
     for setName, action, shortcut, _ in BROWSER_KEPT:
         if setName == name and action in preset:
             preset[action] = [s for s in preset[action] if key(s) != key(shortcut)]
+            left = preset[action]
+            same = sorted(map(key, left)) == sorted(map(key, DEFAULTS.get(action, [])))
+            if not left or same:  # nothing of the set left: Fontra's own again
+                del preset[action]
     return preset
 
 
@@ -204,7 +222,7 @@ def build():
         if problems:
             raise SystemExit(name + " collisions:\n" + "\n".join(problems))
         files[f"fontra-shortcuts-{name}.json"] = json.dumps(preset, indent=2) + "\n"
-        labels["commands"][name] = {a: what for a, _, what in entries}
+        labels["commands"][name] = {a: what for a, _, what in entries if a in preset}
         for action in preset:
             if action not in TITLES:
                 raise SystemExit(f"{name}: no title for {action}")
@@ -231,7 +249,7 @@ def main(argv):
     if stale:
         raise SystemExit("out of date (run python3 tools/build_preset.py): " + ", ".join(stale))
     for name, entries in PRESETS.items():
-        print(f"{name}: {len(entries)} actions, no collision")
+        print(f"{name}: {len(withoutBrowserKept(name, presetOf(entries)))} actions, no collision")
 
 
 if __name__ == "__main__":
