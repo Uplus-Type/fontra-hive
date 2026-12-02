@@ -218,7 +218,8 @@ def test_robofont_after_glyphs_leaves_nothing_of_glyphs(bare):
     sync(bare, "robofont")
     assert stored(bare, "fontra-actions-actions.tools.hand-tool")["customShortCuts"] is None
     assert stored(bare, "fontra-actions-actions.tools.pointer-tool")["customShortCuts"] == [
-        {"baseKey": "1", "commandKey": True}
+        {"baseKey": "1", "commandKey": True},
+        {"baseKey": "&", "commandKey": True},
     ]
 
 
@@ -292,6 +293,34 @@ def test_the_changes_are_announced_to_the_page(bare):
 # --- in Fontra's editor -------------------------------------------------------
 
 
+# Fontra takes a key from the keyboard's layout (navigator.keyboard's
+# getLayoutMap): headless Chromium gives the system's, so on a French Mac the
+# key "2" is "é". The tests set the layout themselves.
+LAYOUT_SCRIPT = """
+(() => {
+  const layouts = {
+    us: {Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5",
+         Digit6: "6", Digit7: "7", Digit8: "8", Digit9: "9", Digit0: "0", Minus: "-"},
+    azerty: {Digit1: "&", Digit2: "é", Digit3: '"', Digit4: "'", Digit5: "(",
+             Digit6: "§", Digit7: "è", Digit8: "!", Digit9: "ç", Digit0: "à", Minus: ")"},
+  };
+  const map = new Map(Object.entries(layouts[LAYOUT]));
+  for (const c of "abcdefghijklmnopqrstuvwxyz") map.set("Key" + c.toUpperCase(), c);
+  if (LAYOUT === "azerty") {
+    for (const [code, c] of [["KeyQ", "a"], ["KeyA", "q"], ["KeyW", "z"], ["KeyZ", "w"]]) map.set(code, c);
+  }
+  const keyboard = {getLayoutMap: () => Promise.resolve(map), lock() {}, unlock() {}};
+  Object.defineProperty(Navigator.prototype, "keyboard", {configurable: true, get: () => keyboard});
+})();
+"""
+
+
+def new_context(browser, layout="us"):  # noqa: F811
+    context = browser.new_context(viewport={"width": 1400, "height": 850})
+    context.add_init_script(LAYOUT_SCRIPT.replace("LAYOUT", json.dumps(layout)))
+    return context
+
+
 def needsFontra():
     if Handler.fontraClient is None:
         pytest.skip("Fontra's built client is not installed")
@@ -332,7 +361,7 @@ def test_every_action_of_the_sets_exists_in_the_editor(server, browser):  # noqa
     """Fontra writes every action it registers into localStorage
     (fontra-actions-<id>): in a new browser, those are getActionIdentifiers()."""
     needsFontra()
-    context = browser.new_context(viewport={"width": 1400, "height": 850})
+    context = new_context(browser)
     page = open_editor(context, server)
     known = set(
         page.evaluate(
@@ -348,7 +377,7 @@ def test_every_action_of_the_sets_exists_in_the_editor(server, browser):  # noqa
 
 def test_glyphs_while_the_editor_is_open(server, browser):  # noqa: F811
     needsFontra()
-    context = browser.new_context(viewport={"width": 1400, "height": 850})
+    context = new_context(browser)
     page = open_editor(context, server)
     page.add_script_tag(url="/hive/shortcuts/shortcut-sets.js")
     assert page.evaluate("HiveShortcutSets.sync('glyphs')")["action"] == "set"
@@ -405,7 +434,7 @@ def test_glyphs_while_the_editor_is_open(server, browser):  # noqa: F811
 
 def test_robofont_applied_before_the_editor_opens(server, browser):  # noqa: F811
     needsFontra()
-    context = browser.new_context(viewport={"width": 1400, "height": 850})
+    context = new_context(browser)
     bare = context.new_page()
     bare.goto(f"{server}/bare.html")
     bare.add_script_tag(url="/hive/shortcuts/shortcut-sets.js")
@@ -464,3 +493,24 @@ def test_hive_views_applies_the_set_and_names_it_in_fontras_settings(bare):
         "document.querySelector('#shortcuts-panel').firstElementChild.className"
     ) == "hive-shortcut-set-line"
     assert line.locator("a").get_attribute("href") == "/#profile"
+
+
+def test_robofont_on_a_french_keyboard(server, browser):  # noqa: F811
+    """AZERTY: the keys 1 and 2 are & and é, ( and ) keys of their own."""
+    needsFontra()
+    context = new_context(browser, "azerty")
+    bare = context.new_page()
+    bare.goto(f"{server}/bare.html")
+    bare.add_script_tag(url="/hive/shortcuts/shortcut-sets.js")
+    bare.evaluate("HiveShortcutSets.sync('robofont')")
+    bare.close()
+    page = open_editor(context, server)
+    press(page, "ControlOrMeta+Digit2")
+    assert tool(page) == "pen-tool-cubic"
+    press(page, "ControlOrMeta+Digit1")
+    assert tool(page) == "pointer-tool"
+    press(page, "ControlOrMeta+Digit5")  # (
+    press(page, "ControlOrMeta+Minus")  # )
+    assert page.evaluate("performed") == ["previous-glyph", "next-glyph"]
+    assert page.errors == []
+    context.close()

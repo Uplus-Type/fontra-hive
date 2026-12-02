@@ -3,11 +3,19 @@
     {
       "baseKey": "1",
       "commandKey": true
+    },
+    {
+      "baseKey": "&",
+      "commandKey": true
     }
   ],
   "actions.tools.pen-tool-cubic": [
     {
       "baseKey": "2",
+      "commandKey": true
+    },
+    {
+      "baseKey": "\u00e9",
       "commandKey": true
     }
   ],
@@ -17,12 +25,20 @@
       "commandKey": true
     },
     {
+      "baseKey": "\"",
+      "commandKey": true
+    },
+    {
       "baseKey": "3"
     }
   ],
   "actions.tools.power-ruler-tool": [
     {
       "baseKey": "4",
+      "commandKey": true
+    },
+    {
+      "baseKey": "'",
       "commandKey": true
     },
     {

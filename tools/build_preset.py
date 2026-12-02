@@ -137,10 +137,12 @@ GLYPHS = [
 ROBOFONT = [
     # Glyph menu: Cmd-1..4 tools (digits kept), Cmd-( / Cmd-) glyphs, Cmd-J / J jump to glyph,
     # Cmd-I Inspector, Opt-Cmd-S Space Center, Opt-Cmd-Up/Down layers (same as Fontra).
-    ("actions.tools.pointer-tool", [cmd("1")], "Editing Tool (Cmd-1)"),
-    ("actions.tools.pen-tool-cubic", [cmd("2")], "Bezier Tool (Cmd-2)"),
-    ("actions.tools.knife-tool", [cmd("3"), sc("3")], "Slice Tool (Cmd-3)"),
-    ("actions.tools.power-ruler-tool", [cmd("4"), sc("6")], "Measurement Tool (Cmd-4)"),
+    # Fontra reads the key of the layout (navigator.keyboard): on AZERTY the
+    # keys 1 to 4 are & é " ', so each is written for both layouts.
+    ("actions.tools.pointer-tool", [cmd("1"), cmd("&")], "Editing Tool (Cmd-1)"),
+    ("actions.tools.pen-tool-cubic", [cmd("2"), cmd("é")], "Bezier Tool (Cmd-2)"),
+    ("actions.tools.knife-tool", [cmd("3"), cmd('"'), sc("3")], "Slice Tool (Cmd-3)"),
+    ("actions.tools.power-ruler-tool", [cmd("4"), cmd("'"), sc("6")], "Measurement Tool (Cmd-4)"),
     ("actions.tools.metrics-tool", [cmd("s", altKey=True), sc("5")], "Space Center (Opt-Cmd-S)"),
     # ( and ) : US layout = Shift-9 / Shift-0 ; AZERTY = keys of their own.
     ("action.select-previous-glyph", [cmd("("), cmd("9", shiftKey=True), cmd("ArrowLeft")], "Previous Glyph (Cmd-()"),
