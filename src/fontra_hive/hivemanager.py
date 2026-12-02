@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import shutil
 import tempfile
 from importlib import resources
@@ -82,6 +83,28 @@ ACCOUNT_PAGES = {
     "/forgot-password": "forgot-password.html",
     "/reset-password": "reset-password.html",
 }
+
+# Fontra's own POST /api/<function> (fontra.core.serverutils, 81fd957), as
+# hive-api's Caddyfile lists them.
+FONTRA_API_FUNCTIONS = ("unionPath", "subtractPath", "intersectPath", "excludePath", "parseClipboard")
+
+
+def relayedApiPath() -> str:
+    """The route of the relay to hive-api: every /api/* path but Fontra's own
+    functions (``POST /api/unionPath``… of fontra.core.serverutils, Remove
+    overlaps and the other path operations, and pasting from another app),
+    which then reach the Fontra server's route, registered after this one.
+    The same split as hive-api's Caddyfile in production (R-14, 16 Nov. 2026);
+    without it they went to hive-api and answered 404."""
+    try:
+        from fontra.core.serverutils import apiFunctions
+    except ImportError:  # skia-pathops missing: Fontra's own list, as the Caddyfile has it
+        apiFunctions = FONTRA_API_FUNCTIONS
+    names = "|".join(sorted(re.escape(name) for name in apiFunctions))
+    return "/api/{path:" + (f"(?!(?:{names})$)" if names else "") + ".*}"
+
+
+RELAYED_API_PATH = relayedApiPath()
 
 # Not relayed: hop-by-hop headers, and what the relay recomputes.
 _SKIP_REQUEST_HEADERS = {
@@ -718,7 +741,7 @@ class HiveProjectManager(DevHiveProjectManager):
             *self.projectRoutes(),
         ]
         if self.proxy:
-            routes.append(web.route("*", "/api/{path:.*}", self.apiProxyHandler))
+            routes.append(web.route("*", RELAYED_API_PATH, self.apiProxyHandler))
         return routes
 
     def accountFile(self, name: str) -> str:
