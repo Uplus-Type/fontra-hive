@@ -171,6 +171,15 @@ BROWSER_KEPT = [
         )
         for key in keys
     ),
+    # Cmd-Shift-M does nothing in Safari nor in Chrome (Chrome: switch
+    # profile), checked by Jérémie, 2 Dec. 2026: Show Metrics is out; Line
+    # metrics stays in View › Glyph editor appearance.
+    (
+        "glyphs",
+        "actions.glyph-editor-appearance.fontra.lineMetrics",
+        cmd("m", shiftKey=True),
+        "Safari, Chrome: kept by the browser",
+    ),
 ]
 
 

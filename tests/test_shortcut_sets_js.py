@@ -47,7 +47,7 @@ def test_the_sets_are_up_to_date_and_without_collision():
         text=True,
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "glyphs: 22 actions, no collision" in done.stdout
+    assert "glyphs: 21 actions, no collision" in done.stdout
     assert "robofont: 5 actions, no collision" in done.stdout
 
 
@@ -58,6 +58,7 @@ def test_keys_a_browser_keeps_are_not_in_the_sets():
     for k in ("1", "2", "3", "4", "&", "é", '"', "'"):
         assert (k, True) not in keys
     assert "action.join-contours" not in GLYPHS
+    assert "actions.glyph-editor-appearance.fontra.lineMetrics" not in GLYPHS
     assert ROBOFONT["action.join-contours"] == []
 
 

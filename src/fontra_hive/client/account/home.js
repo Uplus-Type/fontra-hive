@@ -2365,7 +2365,7 @@ const SHORTCUT_SETS = [
     label: "Glyphs",
     what:
       "V, P, E, F, T, L, H for the tools; ⌘⇧O removes overlaps; Home and End change glyph; " +
-      "⌘⇧C adds a component; ⌘⇧M and ⌘⇧L show metrics and guides.",
+      "⌘⇧C adds a component; ⌘⇧L shows the guides.",
   },
   {
     value: "robofont",

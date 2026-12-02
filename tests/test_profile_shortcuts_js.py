@@ -83,7 +83,7 @@ def test_the_full_list_of_a_set(browser_and_url):  # noqa: F811
     page.click(".shortcuts-panel details[data-set=glyphs] summary")
     page.wait_for_selector(".shortcuts-panel details[data-set=glyphs] table")
     rows = page.locator(".shortcuts-panel details[data-set=glyphs] table tr").all_inner_texts()
-    assert len(rows) == 1 + 22
+    assert len(rows) == 1 + 21
     union = next(r for r in rows if r.startswith("Remove overlaps"))
     assert "⌘⇧O" in union and "Glyphs: Remove Overlap (Cmd-Shift-O)" in union
     assert not any(r.startswith("Join Contours") for r in rows)  # Fontra's Cmd-J

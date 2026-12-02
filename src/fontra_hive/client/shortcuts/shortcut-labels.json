@@ -20,7 +20,6 @@
     "action.select-next-glyph": "Select next glyph",
     "action.sidebars.toggle.selection-info": "Selection Info panel",
     "action.sidebars.toggle.selection-transformation": "Selection Transformation panel",
-    "actions.glyph-editor-appearance.fontra.lineMetrics": "Line metrics",
     "actions.glyph-editor-appearance.fontra.guidelines": "Guidelines",
     "action.sidebars.toggle.glyph-search": "Glyph Search panel",
     "action.join-contours": "Join Contours"
@@ -47,7 +46,6 @@
       "action.select-next-glyph": "Next glyph (End, Fn-Right)",
       "action.sidebars.toggle.selection-info": "Show Info (Cmd-Shift-I); frees Cmd-I (Font Info)",
       "action.sidebars.toggle.selection-transformation": "Palette (Cmd-Opt-P)",
-      "actions.glyph-editor-appearance.fontra.lineMetrics": "Show Metrics (Cmd-Shift-M)",
       "actions.glyph-editor-appearance.fontra.guidelines": "Show Guides (Cmd-Shift-L)"
     },
     "robofont": {

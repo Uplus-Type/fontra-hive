@@ -131,13 +131,6 @@
       "altKey": true
     }
   ],
-  "actions.glyph-editor-appearance.fontra.lineMetrics": [
-    {
-      "baseKey": "m",
-      "commandKey": true,
-      "shiftKey": true
-    }
-  ],
   "actions.glyph-editor-appearance.fontra.guidelines": [
     {
       "baseKey": "l",
