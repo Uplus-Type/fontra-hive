@@ -2349,6 +2349,134 @@ function emailsPanel(user) {
   ]);
 }
 
+// The editor's keyboard shortcuts, a setting of the account (hive-api:
+// shortcutSet): Fontra's own, or a set close to Glyphs or RoboFont. Saving
+// applies it in this browser at once (../shortcuts/shortcut-sets.js, same
+// origin as the editor); the editor applies it in the other browsers when it
+// opens there.
+const SHORTCUT_SETS = [
+  {
+    value: "fontra",
+    label: "Fontra (default)",
+    what: "Fontra's own: 1 to 7 for the tools, ⌘← and ⌘→ change glyph, ⌘J joins contours.",
+  },
+  {
+    value: "glyphs",
+    label: "Glyphs",
+    what:
+      "V, P, E, F, T, L, H for the tools; ⌘⇧O removes overlaps; Home and End change glyph; " +
+      "⌘⇧C adds a component; ⌘⇧M and ⌘⇧L show metrics and guides.",
+  },
+  {
+    value: "robofont",
+    label: "RoboFont",
+    what: "⌘1 to ⌘4 for the tools; ⌘( and ⌘) change glyph; ⌘J or J finds a glyph; ⌥⌘S opens the metrics tool.",
+  },
+];
+
+async function shortcutSets() {
+  if (!window.HiveShortcutSets) await import("../shortcuts/shortcut-sets.js"); // a classic script: sets the global
+  return window.HiveShortcutSets;
+}
+
+// Every change a set makes, from its file: Fontra's action, the keys, and
+// the command of the other application it stands for.
+async function shortcutSetList(set, label) {
+  const sets = await shortcutSets();
+  const [{ preset }, labels] = await Promise.all([sets.load(set), sets.labels()]);
+  const titles = labels.titles || {};
+  const commands = (labels.commands || {})[set] || {};
+  const rows = Object.entries(preset).map(([action, shortCuts]) =>
+    el("tr", {}, [
+      el("td", {}, [titles[action] || action]),
+      el("td", { class: "keys" }, [
+        shortCuts.length ? shortCuts.map((s) => sets.shortCutText(s)).join("  or  ") : "none: Fontra's shortcut is taken off",
+      ]),
+      el("td", { class: "note" }, [commands[action] ? `${label}: ${commands[action]}` : ""]),
+    ])
+  );
+  return el("table", { class: "people shortcut-list" }, [
+    el("tr", {}, [el("th", {}, ["In Fontra"]), el("th", {}, ["Keys"]), el("th", {}, ["Stands for"])]),
+    ...rows,
+  ]);
+}
+
+function shortcutsPanel(user) {
+  const chosen = SHORTCUT_SETS.some((s) => s.value === user.shortcutSet) ? user.shortcutSet : "fontra";
+  const radios = SHORTCUT_SETS.map((s) => {
+    const input = el("input", { type: "radio", name: "shortcut-set", value: s.value });
+    input.checked = s.value === chosen;
+    return el("label", { class: "check shortcut-set" }, [
+      input,
+      el("span", {}, [el("b", {}, [s.label]), el("small", {}, [s.what])]),
+    ]);
+  });
+  const selected = () => radios.map((r) => r.querySelector("input")).find((i) => i.checked)?.value || "fontra";
+  const labelOf = (value) => SHORTCUT_SETS.find((s) => s.value === value).label;
+  const lists = SHORTCUT_SETS.filter((s) => s.value !== "fontra").map((s) => {
+    const details = el("details", { class: "shortcut-list", "data-set": s.value }, [
+      el("summary", {}, [`Every shortcut the ${s.label} set changes`]),
+    ]);
+    details.addEventListener("toggle", async () => {
+      if (!details.open || details.querySelector("table, .error")) return;
+      try {
+        details.append(await shortcutSetList(s.value, s.label));
+      } catch (error) {
+        details.append(el("div", { class: "error" }, [error.message]));
+      }
+    });
+    return details;
+  });
+  const resetError = el("div", { class: "error reset-error" });
+  const resetOk = el("div", { class: "ok reset-ok" });
+  const reset = el("button", { type: "button", class: "secondary", name: "reset-shortcuts" }, ["Reset this browser to this set"]);
+  reset.addEventListener("click", async () => {
+    const set = me.shortcutSet || "fontra";
+    if (
+      !confirm(
+        `Use the ${labelOf(set)} shortcuts again in this browser? ` +
+          "Shortcuts you changed in Fontra's settings here will be lost."
+      )
+    )
+      return;
+    resetError.textContent = resetOk.textContent = "";
+    try {
+      await (await shortcutSets()).sync(set, { force: true });
+      resetOk.textContent = `This browser has the ${labelOf(set)} shortcuts again.`;
+    } catch (error) {
+      resetError.textContent = error.message;
+    }
+  });
+  return el("div", { class: "panel shortcuts-panel" }, [
+    el("h3", { style: "margin-top:0" }, ["Keyboard shortcuts"]),
+    form(
+      [
+        el("fieldset", { class: "shortcut-sets" }, radios),
+        ...lists,
+        el("p", { class: "note" }, [
+          "Applies in every browser where you open Hive. Changes you make in Fontra's Shortcuts " +
+            "settings stay in that browser until you choose another set.",
+        ]),
+      ],
+      "Save",
+      async () => {
+        const set = selected();
+        const { user: saved } = await call("/api/me", { shortcutSet: set }, "PATCH");
+        me = { ...me, ...saved };
+        try {
+          await (await shortcutSets()).sync(saved.shortcutSet);
+        } catch (error) {
+          return `Saved. This browser will take the ${labelOf(saved.shortcutSet)} shortcuts when the editor opens.`;
+        }
+        return `Saved. The ${labelOf(saved.shortcutSet)} shortcuts are on in this browser; other browsers take them when Hive opens there.`;
+      }
+    ),
+    el("div", { class: "row" }, [reset]),
+    resetError,
+    resetOk,
+  ]);
+}
+
 async function profileSection() {
   const { user } = await get("/api/me");
   me = { ...me, ...user };
@@ -2392,6 +2520,7 @@ async function profileSection() {
         return "Saved.";
       }),
     ]),
+    shortcutsPanel(user),
     emailsPanel(user),
     el("div", { class: "panel" }, [
       el("h3", { style: "margin-top:0" }, ["Password"]),

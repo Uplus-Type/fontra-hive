@@ -240,3 +240,16 @@ button.busy { display: inline-flex; align-items: center; gap: 0.5em; }
 .merge-presets .file-choice .file-chosen.quiet { opacity: 0.6; }
 .merge-presets details.unmatched ul { max-height: 10em; overflow: auto; margin: 0.3em 0; font-size: 0.9em; columns: 12em; }
 .merge-presets table.presets td.preset-actions button { white-space: nowrap; }
+
+/* Keyboard shortcuts (profile) */
+fieldset.shortcut-sets { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.6em; }
+label.shortcut-set { align-items: flex-start; }
+label.shortcut-set input { margin-top: 0.25em; }
+label.shortcut-set span { display: flex; flex-direction: column; gap: 0.15em; }
+details.shortcut-list { margin-top: 0.6em; }
+details.shortcut-list summary { cursor: pointer; opacity: 0.75; }
+table.shortcut-list { margin-top: 0.5em; font-size: 0.92em; }
+table.shortcut-list th { text-align: left; font-weight: 600; opacity: 0.7; }
+table.shortcut-list td.keys { white-space: pre; font-variant-numeric: tabular-nums; }
+.shortcuts-panel > .row { margin-top: 0.6em; }
+table.shortcut-list td:nth-child(3) { white-space: normal; width: auto; }
