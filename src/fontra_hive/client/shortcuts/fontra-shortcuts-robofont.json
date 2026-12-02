@@ -1,0 +1,86 @@
+{
+  "actions.tools.pointer-tool": [
+    {
+      "baseKey": "1",
+      "commandKey": true
+    }
+  ],
+  "actions.tools.pen-tool-cubic": [
+    {
+      "baseKey": "2",
+      "commandKey": true
+    }
+  ],
+  "actions.tools.knife-tool": [
+    {
+      "baseKey": "3",
+      "commandKey": true
+    },
+    {
+      "baseKey": "3"
+    }
+  ],
+  "actions.tools.power-ruler-tool": [
+    {
+      "baseKey": "4",
+      "commandKey": true
+    },
+    {
+      "baseKey": "6"
+    }
+  ],
+  "actions.tools.metrics-tool": [
+    {
+      "baseKey": "s",
+      "commandKey": true,
+      "altKey": true
+    },
+    {
+      "baseKey": "5"
+    }
+  ],
+  "action.select-previous-glyph": [
+    {
+      "baseKey": "(",
+      "commandKey": true
+    },
+    {
+      "baseKey": "9",
+      "commandKey": true,
+      "shiftKey": true
+    },
+    {
+      "baseKey": "ArrowLeft",
+      "commandKey": true
+    }
+  ],
+  "action.select-next-glyph": [
+    {
+      "baseKey": ")",
+      "commandKey": true
+    },
+    {
+      "baseKey": "0",
+      "commandKey": true,
+      "shiftKey": true
+    },
+    {
+      "baseKey": "ArrowRight",
+      "commandKey": true
+    }
+  ],
+  "action.sidebars.toggle.glyph-search": [
+    {
+      "baseKey": "j",
+      "commandKey": true
+    },
+    {
+      "baseKey": "j"
+    },
+    {
+      "baseKey": "f",
+      "commandKey": true
+    }
+  ],
+  "action.join-contours": []
+}

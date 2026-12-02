@@ -1,0 +1,149 @@
+{
+  "actions.tools.pointer-tool": [
+    {
+      "baseKey": "v"
+    }
+  ],
+  "actions.tools.pointer-tool-scale": [
+    {
+      "baseKey": "s"
+    }
+  ],
+  "actions.tools.pen-tool-cubic": [
+    {
+      "baseKey": "p"
+    }
+  ],
+  "actions.tools.shape-tool-rectangle": [
+    {
+      "baseKey": "f"
+    }
+  ],
+  "actions.tools.shape-tool-ellipse": [
+    {
+      "baseKey": "f",
+      "shiftKey": true
+    }
+  ],
+  "actions.tools.knife-tool": [
+    {
+      "baseKey": "e"
+    },
+    {
+      "baseKey": "e",
+      "shiftKey": true
+    },
+    {
+      "baseKey": "3"
+    }
+  ],
+  "actions.tools.metrics-tool": [
+    {
+      "baseKey": "t"
+    },
+    {
+      "baseKey": "5"
+    }
+  ],
+  "actions.tools.power-ruler-tool": [
+    {
+      "baseKey": "l"
+    },
+    {
+      "baseKey": "6"
+    }
+  ],
+  "actions.tools.hand-tool": [
+    {
+      "baseKey": "h"
+    },
+    {
+      "baseKey": "7"
+    }
+  ],
+  "designspace-navigation.edit-all-compatible-sources": [
+    {
+      "baseKey": "v",
+      "shiftKey": true
+    }
+  ],
+  "action.select-none": [
+    {
+      "baseKey": "a",
+      "commandKey": true,
+      "altKey": true
+    }
+  ],
+  "action.add-component": [
+    {
+      "baseKey": "c",
+      "commandKey": true,
+      "shiftKey": true
+    }
+  ],
+  "action.copy-glyphname": [],
+  "action.reverse-contour": [
+    {
+      "baseKey": "r",
+      "commandKey": true,
+      "altKey": true,
+      "ctrlKey": true
+    }
+  ],
+  "action.break-contour": [
+    {
+      "baseKey": "Backspace",
+      "shiftKey": true
+    },
+    {
+      "baseKey": "Delete",
+      "shiftKey": true
+    }
+  ],
+  "action.join-contours": [],
+  "action.selection-transformation.path-operations.union": [
+    {
+      "baseKey": "o",
+      "commandKey": true,
+      "shiftKey": true
+    }
+  ],
+  "action.select-previous-glyph": [
+    {
+      "baseKey": "Home"
+    }
+  ],
+  "action.select-next-glyph": [
+    {
+      "baseKey": "End"
+    }
+  ],
+  "action.sidebars.toggle.selection-info": [
+    {
+      "baseKey": "i",
+      "commandKey": true,
+      "shiftKey": true
+    }
+  ],
+  "action.sidebars.toggle.selection-transformation": [
+    {
+      "baseKey": "p",
+      "commandKey": true,
+      "altKey": true
+    }
+  ],
+  "actions.glyph-editor-appearance.fontra.lineMetrics": [
+    {
+      "baseKey": "m",
+      "commandKey": true,
+      "shiftKey": true
+    }
+  ],
+  "actions.glyph-editor-appearance.fontra.guidelines": [
+    {
+      "baseKey": "l",
+      "commandKey": true,
+      "shiftKey": true
+    }
+  ]
+}

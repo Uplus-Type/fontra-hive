@@ -28,6 +28,10 @@
 //     when the page opens);
 //   - in Font info, a History section: the changes of the panel open, in
 //     words, each with its detail (fonthistory.js) and "Restore this panel";
+//   - the person's keyboard shortcut set (Fontra, Glyphs or RoboFont, a
+//     setting of their account): applied in this browser when it changed
+//     (../shortcuts/shortcut-sets.js), and named at the top of Fontra's
+//     Shortcuts settings, with a link to the profile where it is chosen;
 //   - an edit the server refuses (a domain the project keeps to some people)
 //     is said in one sentence and the page goes back to the server's state
 //     (installEditGuard); the project's glyph sets are greyed without
@@ -2878,6 +2882,55 @@ export function defaultFileMenuItems(controller) {
   ];
 }
 
+// --- keyboard shortcut sets ------------------------------------------------------
+
+// The sets one may choose in the profile (hive-api: shortcutSet in /api/me).
+export const SHORTCUT_SET_NAMES = { fontra: "Fontra (default)", glyphs: "Glyphs", robofont: "RoboFont" };
+const SHORTCUT_SETS_SCRIPT = "../shortcuts/shortcut-sets.js"; // next to this module
+
+async function shortcutSets() {
+  if (!window.HiveShortcutSets) await import(SHORTCUT_SETS_SCRIPT); // a classic script: sets the global
+  return window.HiveShortcutSets;
+}
+
+// The account's set, in this browser: nothing when it is the one applied
+// here already (the person's own changes in Fontra's settings stay); else
+// written to localStorage and announced to the page, which reads the keys
+// again (shortcut-sets.js). Never throws: the shortcuts are not worth a
+// broken page.
+export async function applyShortcutSet(set) {
+  if (!(set in SHORTCUT_SET_NAMES)) return null;
+  try {
+    return await (await shortcutSets()).sync(set);
+  } catch (error) {
+    console.warn("Hive: the shortcut set could not be applied", error);
+    return null;
+  }
+}
+
+// At the top of Fontra's Shortcuts settings (#shortcuts-panel, which Fontra
+// fills again when it shows it): the set chosen, and where to change it.
+export function shortcutSetLine(set) {
+  return el("div", { class: "hive-shortcut-set-line", style: "display:flex;gap:0.4em;align-items:baseline;flex-wrap:wrap" }, [
+    el("span", {}, ["Shortcut set: "]),
+    el("b", {}, [SHORTCUT_SET_NAMES[set] || SHORTCUT_SET_NAMES.fontra]),
+    el("span", { style: "opacity:0.7" }, ["·"]),
+    el("a", { href: "/#profile", target: "_blank", rel: "noopener" }, ["change it in your Hive profile"]),
+  ]);
+}
+
+export async function mountShortcutSetLine(set, { timeout = WAIT_TIMEOUT_MS } = {}) {
+  const panel = await waitFor(() => document.getElementById("shortcuts-panel"), timeout);
+  if (!panel) return null;
+  const place = () => {
+    if (panel.querySelector(".hive-shortcut-set-line") || !panel.firstChild) return;
+    panel.prepend(shortcutSetLine(set));
+  };
+  place();
+  new MutationObserver(place).observe(panel, { childList: true });
+  return panel;
+}
+
 // Try Fontra, a font kept in the browser (try-banner.js starts it): the
 // branch pill only, served by Hive's routes in the browser.
 export async function startTry() {
@@ -2916,7 +2969,11 @@ export async function start() {
         trial: full.trial, // {endsAt, daysLeft} during the free period
         billingUrl: full.billingUrl, // the plan page, when there is one
         freeProject: full.freeProject, // Free: the project kept editable ("owner/name")
+        shortcutSet: full.shortcutSet, // "fontra", "glyphs" or "robofont"
       });
+      // Keyboard shortcuts: the account's set, if this browser has another.
+      applyShortcutSet(full.shortcutSet);
+      if (currentView() === "applicationsettings") mountShortcutSetLine(full.shortcutSet);
     } catch (error) {
       // keep what the token says
     }
