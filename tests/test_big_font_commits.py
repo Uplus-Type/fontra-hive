@@ -19,6 +19,7 @@ import threading
 import time
 
 import pytest
+from dulwich.object_store import iter_tree_contents
 from dulwich.objects import Blob, Tree
 
 from conftest import run
@@ -132,7 +133,7 @@ def test_a_tree_git_would_write_otherwise_is_built_from_the_listing(cjk_store):
     assert built == store.full_tree(new_root.id, changes)
     modes = {
         e.path: e.mode
-        for e in store.repo.object_store.iter_tree_contents(built)
+        for e in iter_tree_contents(store.repo.object_store, built)
         if e.path.startswith(b"background-images/")
     }
     assert set(modes.values()) == {0o100644}
