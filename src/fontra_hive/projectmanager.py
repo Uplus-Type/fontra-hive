@@ -125,6 +125,7 @@ class DevHiveProjectManagerFactory:
         parser.add_argument("--author-name", default="Fontra Hive dev")
         parser.add_argument("--author-email", default="dev@fontrahive.local")
         parser.add_argument("--commit-delay", type=float, default=2.0, help="seconds")
+        addCommitMaxIntervalArgument(parser)
         parser.add_argument(
             "--users",
             type=pathlib.Path,
@@ -143,8 +144,25 @@ class DevHiveProjectManagerFactory:
             readOnly=arguments.read_only,
             author=Signature(arguments.author_name, arguments.author_email),
             commitDelay=arguments.commit_delay,
+            commitMaxInterval=arguments.commit_max_interval,
             directory=DevDirectory(usersPath) if usersPath.exists() else None,
         )
+
+
+# At most one commit by one person in this many seconds: the edits in
+# between go into their next commit (--commit-max-interval).
+DEFAULT_COMMIT_MAX_INTERVAL = 30.0
+
+
+def addCommitMaxIntervalArgument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--commit-max-interval",
+        type=float,
+        default=DEFAULT_COMMIT_MAX_INTERVAL,
+        help="at most one commit by one person in this many seconds (default "
+        f"{DEFAULT_COMMIT_MAX_INTERVAL:g}; 0: a commit after each pause of "
+        "--commit-delay seconds)",
+    )
 
 
 DEV_USERS_FILE = "hive-dev-users.json"
@@ -197,15 +215,18 @@ class DevHiveProjectManager(CommentRoutesMixin):
         readOnly: bool = False,
         author: Signature | None = None,
         commitDelay: float = 2.0,
+        commitMaxInterval: float = 0.0,
         directory: DevDirectory | None = None,
     ):
         self.rootPath = rootPath
         self.readOnly = readOnly
         self.author = author
         self.commitDelay = commitDelay
+        self.commitMaxInterval = commitMaxInterval
         # None: no accounts (single author, everyone may edit everything).
         self.directory = directory
         self.fontHandlers: dict[str, FontHandler] = {}
+        self._openings: dict[str, asyncio.Future] = {}  # key -> opening in progress
         # project name -> client id -> presence entry (see presenceHandler)
         self.presence: dict[str, dict[str, dict]] = {}
         self.runsRoot = runner.runsFolder(rootPath)
@@ -675,17 +696,64 @@ class DevHiveProjectManager(CommentRoutesMixin):
         fontHandler = self.fontHandlers.get(key)
         if fontHandler is not None:
             return fontHandler
-        store = GitRepoStore.open(repoPath)
-        if store.head(branch) is None:
-            store.close()
-            return None
-        backend = GitFontraBackend(
-            store,
-            branch,
-            author=self.author,
-            commit_delay=self.commitDelay,
-            read_only=self.readOnly or readOnly,
+        # Two people opening the branch at once share one opening.
+        opening = self._openings.get(key)
+        if opening is not None:
+            return await asyncio.shield(opening)
+        opening = asyncio.ensure_future(
+            self._makeFontHandler(
+                repoPath,
+                branch,
+                key=key,
+                identifier=identifier,
+                accessForToken=accessForToken,
+                readOnly=readOnly,
+                defaultBranch=defaultBranch,
+            )
         )
+        self._openings[key] = opening
+        try:
+            return await asyncio.shield(opening)
+        finally:
+            if self._openings.get(key) is opening and opening.done():
+                del self._openings[key]
+
+    async def _makeFontHandler(
+        self,
+        repoPath: pathlib.Path,
+        branch: str,
+        *,
+        key: str,
+        identifier: str,
+        accessForToken,
+        readOnly: bool,
+        defaultBranch: str,
+    ) -> FontHandler | None:
+        def openBackend():
+            # In a thread: the listing of the commit (63,000 files for a CJK
+            # font) and Fontra's reading of glyph-info.csv would hold the
+            # event loop, and every editor of the server, meanwhile.
+            store = GitRepoStore.open(repoPath)
+            if store.head(branch) is None:
+                store.close()
+                return None
+            try:
+                return GitFontraBackend(
+                    store,
+                    branch,
+                    author=self.author,
+                    commit_delay=self.commitDelay,
+                    commit_max_interval=self.commitMaxInterval,
+                    read_only=self.readOnly or readOnly,
+                )
+            except BaseException:
+                store.close()
+                raise
+
+        backend = await asyncio.get_running_loop().run_in_executor(None, openBackend)
+        if backend is None:
+            return None
+        store = backend.store
 
         async def closeFontHandler():
             logger.info("closing FontHandler for %r", identifier)

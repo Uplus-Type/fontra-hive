@@ -49,7 +49,12 @@ from .hiveapi import (
 )
 from .runner import HiveApiRunRegistry
 from .remotesync import NoRemote, RemoteNotUsable, RemoteSync
-from .projectmanager import DevHiveProjectManager, _htmlResponse, _sameOrigin
+from .projectmanager import (
+    DevHiveProjectManager,
+    _htmlResponse,
+    _sameOrigin,
+    addCommitMaxIntervalArgument,
+)
 from .writedomains import WRITE_DOMAINS, refusal
 
 logger = logging.getLogger(__name__)
@@ -178,6 +183,7 @@ class HiveProjectManagerFactory:
             help="do not relay /api/* to hive-api (a reverse proxy does it)",
         )
         parser.add_argument("--commit-delay", type=float, default=2.0, help="seconds")
+        addCommitMaxIntervalArgument(parser)
 
     @staticmethod
     def getProjectManager(arguments: SimpleNamespace) -> HiveProjectManager:
@@ -188,6 +194,7 @@ class HiveProjectManagerFactory:
             rootPath=root,
             api=HiveApi(arguments.api, arguments.service_key, issuer=arguments.issuer),
             commitDelay=arguments.commit_delay,
+            commitMaxInterval=arguments.commit_max_interval,
             proxy=not arguments.no_proxy,
         )
 
@@ -220,10 +227,16 @@ class HiveProjectManager(DevHiveProjectManager):
         *,
         api: HiveApi,
         commitDelay: float = 2.0,
+        commitMaxInterval: float = 0.0,
         proxy: bool = True,
         remoteAllowLocal: bool = False,
     ):
-        super().__init__(rootPath, commitDelay=commitDelay, author=SERVER_SIGNATURE)
+        super().__init__(
+            rootPath,
+            commitDelay=commitDelay,
+            commitMaxInterval=commitMaxInterval,
+            author=SERVER_SIGNATURE,
+        )
         self.api = api
         self.directory = api  # accounts are on (the base class checks this)
         self.proxy = proxy

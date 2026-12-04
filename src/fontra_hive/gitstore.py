@@ -847,21 +847,18 @@ class GitRepoStore:
         if expected_head is not ... and expected_head != current:
             raise RefMovedError(branch, expected_head, current)
 
-        entries: dict[str, str] = self.list_tree(current) if current else {}
         store = self.repo.object_store
-
+        blobs: dict[str, bytes | None] = {}
         for path, data in changes.items():
             path = _normalize_path(path)
             if data is None:
-                entries.pop(path, None)
+                blobs[path] = None
             else:
                 blob = Blob.from_string(data)
                 store.add_object(blob)
-                entries[path] = _s(blob.id)
-
-        tree_id = commit_tree(
-            store, ((_b(p), _b(sha), FILE_MODE) for p, sha in sorted(entries.items()))
-        )
+                blobs[path] = blob.id
+        base_tree = self.repo[_b(current)].tree if current else None
+        tree_id = self.build_tree(base_tree, blobs)
 
         now = int(time.time()) if timestamp is None else timestamp
         c = Commit()
@@ -881,6 +878,45 @@ class GitRepoStore:
         if not swap_ref(self.repo.refs, ref, old, c.id):
             raise RefMovedError(branch, current, self.head(branch))
         return _s(c.id)
+
+    def build_tree(
+        self, base_tree: bytes | None, changes: Mapping[str, bytes | None]
+    ) -> bytes:
+        """The tree of ``base_tree`` (a tree id, None: empty) with ``changes``
+        (``path -> blob id`` to write, None to delete), every file as a plain
+        file (:data:`FILE_MODE`): the tree a commit holds.
+
+        Only the folders the changes touch are written again (on a CJK font,
+        ``glyphs/`` and the root); the others are kept by their id. The
+        result is the very tree :meth:`full_tree` makes from the whole
+        listing (the commits of Hive before 2026-12), byte for byte; where
+        the base holds something that one would write differently (a link,
+        an executable, a submodule, an empty folder) or a path changes from
+        a file to a folder, :meth:`full_tree` makes it."""
+        try:
+            return _TreeBuilder(self).build(base_tree, changes)
+        except _NotPlain:
+            return self.full_tree(base_tree, changes)
+
+    def full_tree(
+        self, base_tree: bytes | None, changes: Mapping[str, bytes | None]
+    ) -> bytes:
+        """The tree of ``base_tree`` with ``changes``, built from the whole
+        listing of its files (every folder written again)."""
+        store = self.repo.object_store
+        entries: dict[bytes, bytes] = {}
+        if base_tree is not None:
+            for entry in iter_tree_contents(store, base_tree):
+                pause()
+                entries[entry.path] = entry.sha
+        for path, blob_id in changes.items():
+            if blob_id is None:
+                entries.pop(_b(path), None)
+            else:
+                entries[_b(path)] = blob_id
+        return commit_tree(
+            store, ((p, sha, FILE_MODE) for p, sha in sorted(entries.items()))
+        )
 
     def import_directory(
         self,
@@ -1504,3 +1540,236 @@ def iter_glyph_paths(paths: Iterable[str]) -> Iterator[str]:
     for path in paths:
         if path.startswith("glyphs/") and path.endswith(".json"):
             yield path
+
+
+# --- writing a tree folder by folder (GitRepoStore.build_tree) ----------------
+
+DIR_MODE_TEXT = b"40000"
+FILE_MODE_TEXT = b"100644"
+
+# The trees build_tree read or wrote, raw, with where each name's id is in
+# them: a CJK font's glyphs/ (63,000 files, 2.7 MB raw) is then never parsed
+# again to change one glyph. Kept per (repository, tree id), bounded in
+# bytes: about two trees of glyphs/ for 63,000 glyphs per branch edited.
+RAW_TREE_BYTES = 64 * 1024 * 1024
+RAW_TREE_ENTRIES = 256
+RAW_TREES = SizedCache(RAW_TREE_BYTES, RAW_TREE_ENTRIES)
+
+
+class _NotPlain(Exception):
+    """The tree holds what build_tree would not write as it is: the whole
+    listing decides (GitRepoStore.full_tree)."""
+
+
+class _RawTree:
+    """A tree as git stores it (``raw``), with ``where``: name -> (offset of
+    the entry's id in ``raw``, is a folder). ``plain``: every file of it, and
+    of its folders, has :data:`FILE_MODE`, every folder ``40000`` and holds
+    something: the tree full_tree would make of its files."""
+
+    __slots__ = ("raw", "where", "plain")
+
+    def __init__(self, raw: bytes, where: dict[bytes, tuple[int, bool]], plain):
+        self.raw = raw
+        self.where = where
+        self.plain = plain
+
+    @classmethod
+    def parse(cls, raw: bytes) -> "_RawTree":
+        where: dict[bytes, tuple[int, bool]] = {}
+        files_plain = True
+        position, end = 0, len(raw)
+        while position < end:
+            space = raw.index(b" ", position)
+            nul = raw.index(b"\0", space)
+            mode = raw[position:space]
+            is_dir = mode == DIR_MODE_TEXT
+            if not is_dir and mode != FILE_MODE_TEXT:
+                files_plain = False
+            where[raw[space + 1 : nul]] = (nul + 1, is_dir)
+            position = nul + 21
+        # Folders are checked when needed (_TreeBuilder._plain).
+        return cls(raw, where, None if files_plain else False)
+
+    def id_of(self, name: bytes) -> bytes | None:
+        found = self.where.get(name)
+        if found is None:
+            return None
+        offset = found[0]
+        return self.raw[offset : offset + 20].hex().encode("ascii")
+
+    def __len__(self) -> int:
+        return len(self.raw)
+
+
+def _tree_sort_key(item: tuple[bytes, bool]) -> bytes:
+    name, is_dir = item
+    return name + b"/" if is_dir else name
+
+
+class _RawObject:
+    """An object already serialized, as DiskObjectStore.add_object takes it
+    (``id``, ``get_id``, ``as_legacy_object``): a tree of 63,000 entries is
+    written without dulwich parsing it back."""
+
+    def __init__(self, type_name: bytes, raw: bytes):
+        import hashlib
+
+        self._header = type_name + b" " + str(len(raw)).encode("ascii") + b"\0"
+        self._raw = raw
+        self.id = hashlib.sha1(self._header + raw).hexdigest().encode("ascii")
+
+    def get_id(self, object_format=None) -> bytes:
+        return self.id
+
+    def as_legacy_object(self, compression_level: int = -1) -> bytes:
+        compressor = zlib.compressobj(compression_level)
+        return (
+            compressor.compress(self._header)
+            + compressor.compress(self._raw)
+            + compressor.flush()
+        )
+
+
+class _TreeBuilder:
+    def __init__(self, store: "GitRepoStore"):
+        self.store = store
+        self.objects = store.repo.object_store
+        self.key = os.fspath(store.repo.path)
+        self.reader = store._raw_reader()
+
+    # --- reading -------------------------------------------------------------
+
+    def tree(self, tree_id: bytes) -> _RawTree:
+        key = (self.key, tree_id)
+        found = RAW_TREES.get(key)
+        if found is None:
+            found = _RawTree.parse(self.reader(tree_id))
+            RAW_TREES.set(key, found, size=256 + len(found.raw) + 120 * len(found.where))
+        return found
+
+    def _plain(self, tree_id: bytes) -> bool:
+        """Whether a folder kept as it is would be written the same by
+        full_tree (checked once per tree id)."""
+        tree = self.tree(tree_id)
+        if tree.plain is None:
+            plain = bool(tree.where)
+            for name, (offset, is_dir) in tree.where.items():
+                if is_dir and not self._plain(
+                    tree.raw[offset : offset + 20].hex().encode("ascii")
+                ):
+                    plain = False
+                    break
+            tree.plain = plain
+        return tree.plain
+
+    # --- writing -------------------------------------------------------------
+
+    def build(self, base: bytes | None, changes: Mapping[str, bytes | None]) -> bytes:
+        nested: dict = {}
+        for path, blob_id in changes.items():
+            parts = _b(path).split(b"/")
+            if not all(parts):
+                raise _NotPlain(path)
+            node = nested
+            for part in parts[:-1]:
+                node = node.setdefault(part, {})
+                if not isinstance(node, dict):
+                    raise _NotPlain(path)  # a file and a folder of one name
+            if isinstance(node.get(parts[-1]), dict):
+                raise _NotPlain(path)
+            node[parts[-1]] = blob_id
+        tree_id = self._write(base, nested)
+        if tree_id is None:  # nothing left: the empty tree, as full_tree
+            tree_id = self._add(b"")
+        return tree_id
+
+    def _write(self, base: bytes | None, changes: dict) -> bytes | None:
+        """The id of the folder ``base`` with ``changes`` (name -> blob id,
+        None, or a dict for a subfolder), None when it ends up empty."""
+        tree = self.tree(base) if base is not None else None
+        if tree is not None and tree.plain is False:
+            raise _NotPlain(base)
+        files_only = all(not isinstance(v, dict) for v in changes.values())
+        if (
+            tree is not None
+            and files_only
+            and self._only_replaces(tree, changes)
+            and self._plain(base)
+        ):
+            # The usual edit: the same names, new ids. The entries stay
+            # where they are; only their 20 bytes change.
+            raw = bytearray(tree.raw)
+            for name, blob_id in changes.items():
+                offset = tree.where[name][0]
+                raw[offset : offset + 20] = bytes.fromhex(blob_id.decode("ascii"))
+            raw = bytes(raw)
+            tree_id = self._add(raw)
+            # Same names at the same places: the index is shared, not copied.
+            self._keep(tree_id, _RawTree(raw, tree.where, True), shared=True)
+            return tree_id
+
+        entries: dict[bytes, tuple[bool, bytes]] = {}  # name -> (is_dir, id hex)
+        if tree is not None:
+            for name, (offset, is_dir) in tree.where.items():
+                entries[name] = (is_dir, tree.raw[offset : offset + 20].hex().encode())
+        for name, change in changes.items():
+            old = entries.get(name)
+            if isinstance(change, dict):
+                if old is not None and not old[0]:
+                    raise _NotPlain(name)  # a file becomes a folder
+                sub = self._write(old[1] if old else None, change)
+                if sub is None:
+                    entries.pop(name, None)
+                else:
+                    entries[name] = (True, sub)
+            else:
+                if old is not None and old[0]:
+                    raise _NotPlain(name)  # a folder becomes a file
+                if change is None:
+                    entries.pop(name, None)
+                else:
+                    entries[name] = (False, change)
+        if not entries:
+            return None
+        for name, (is_dir, sub) in entries.items():
+            if is_dir and name not in changes and not self._plain(sub):
+                raise _NotPlain(name)
+        parts = []
+        where: dict[bytes, tuple[int, bool]] = {}
+        position = 0
+        for name, is_dir in sorted(
+            ((name, value[0]) for name, value in entries.items()), key=_tree_sort_key
+        ):
+            head = (DIR_MODE_TEXT if is_dir else FILE_MODE_TEXT) + b" " + name + b"\0"
+            parts.append(head)
+            parts.append(bytes.fromhex(entries[name][1].decode("ascii")))
+            where[name] = (position + len(head), is_dir)
+            position += len(head) + 20
+        raw = b"".join(parts)
+        tree_id = self._add(raw)
+        self._keep(tree_id, _RawTree(raw, where, True))
+        return tree_id
+
+    @staticmethod
+    def _only_replaces(tree: _RawTree, changes: dict) -> bool:
+        for name, blob_id in changes.items():
+            found = tree.where.get(name)
+            if blob_id is None or found is None or found[1]:
+                return False
+        return True
+
+    def _add(self, raw: bytes) -> bytes:
+        if hasattr(self.objects, "path"):  # on disk: written as it is
+            obj = _RawObject(b"tree", raw)
+            self.objects.add_object(obj)
+            return obj.id
+        from dulwich.objects import Tree
+
+        tree = Tree.from_raw_string(Tree.type_num, raw)
+        self.objects.add_object(tree)
+        return tree.id
+
+    def _keep(self, tree_id: bytes, tree: _RawTree, shared: bool = False) -> None:
+        index = 0 if shared else 120 * len(tree.where)
+        RAW_TREES.set((self.key, tree_id), tree, size=256 + len(tree.raw) + index)
