@@ -151,7 +151,7 @@ class DevHiveProjectManagerFactory:
 
 # At most one commit by one person in this many seconds: the edits in
 # between go into their next commit (--commit-max-interval).
-DEFAULT_COMMIT_MAX_INTERVAL = 30.0
+DEFAULT_COMMIT_MAX_INTERVAL = 5.0
 
 
 def addCommitMaxIntervalArgument(parser: argparse.ArgumentParser) -> None:

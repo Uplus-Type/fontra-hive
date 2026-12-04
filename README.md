@@ -116,7 +116,7 @@ git --git-dir repos/MyFont.git log --stat          # it is a normal git repo
 
 Edits made in the editor are committed about two seconds after the last
 change (`--commit-delay`), one commit per user, and at most one commit per
-user every 30 seconds (`--commit-max-interval`; the edits in between go into
+user every 5 seconds (`--commit-max-interval`; the edits in between go into
 the next one, `0` for a commit after each pause). A snapshot, a merge, a
 restoration or closing the project commits at once. Open
 `MyFont@bold-extension` to edit the branch.
