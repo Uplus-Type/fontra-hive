@@ -12,6 +12,7 @@ Examples::
                       --path MyFont.designspace
     fontra-hive push  repos/MyFont.git https://github.com/me/MyFont.git \\
                       --path MyFont.designspace -m "Proofs for the client"
+    fontra-hive gc    repos/MyFont.git
 
 ``pull``/``push``/``remote-status`` read a token from ``$GITHUB_TOKEN`` (or
 the variable named by ``--token-env``), never from the command line.
@@ -130,6 +131,13 @@ def main(argv: list[str] | None = None) -> int:
     remote_args(p)
     p.add_argument("--branch", default=DEFAULT_BRANCH)
 
+    p = sub.add_parser(
+        "gc",
+        help="pack a repository's objects into one pack (safe while the server "
+        "runs; objects no reference reaches are removed after two weeks)",
+    )
+    p.add_argument("repo", type=pathlib.Path, nargs="+")
+
     p = sub.add_parser("diff", help="list files that differ between two refs")
     p.add_argument("repo", type=pathlib.Path)
     p.add_argument("old")
@@ -140,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "repo-of":
         return _repoOf(args)
+
+    if args.command == "gc":
+        return _gc(args.repo)
 
     if args.command == "init":
         store = GitRepoStore.create(args.repo)
@@ -260,6 +271,20 @@ def _remote(store, args, author) -> int:
         print(f"fontra-hive: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _gc(repos: list[pathlib.Path]) -> int:
+    from . import compaction
+
+    status = 0
+    for repo in repos:
+        if not (repo / "objects").is_dir():
+            print(f"fontra-hive: {repo} is not a bare repository", file=sys.stderr)
+            status = 1
+            continue
+        result = compaction.gc(repo)
+        print(f"{repo}: {result.before} -> {result.after} in {result.seconds:.1f} s")
+    return status
 
 
 def _repoOf(args) -> int:

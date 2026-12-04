@@ -115,8 +115,34 @@ git --git-dir repos/MyFont.git log --stat          # it is a normal git repo
 ```
 
 Edits made in the editor are committed about two seconds after the last
-change (`--commit-delay`), one commit per user. Open `MyFont@bold-extension`
-to edit the branch.
+change (`--commit-delay`), one commit per user, and at most one commit per
+user every 30 seconds (`--commit-max-interval`; the edits in between go into
+the next one, `0` for a commit after each pause). A snapshot, a merge, a
+restoration or closing the project commits at once. Open
+`MyFont@bold-extension` to edit the branch.
+
+### Big fonts (CJK) and the size of the repository
+
+A commit is computed in a thread: the editors of the server go on meanwhile,
+even on a font of 60,000 glyphs. Its objects are first written one file each
+("loose"); on a CJK font the folder of the glyphs alone is 1.5 MB per commit
+until git packs it, after which two versions cost a few dozen bytes. The
+server packs a repository by itself every few dozen commits, with the `git`
+command when it is installed (install it: without git, the objects are
+packed without deltas, which saves little room).
+
+If you host Hive yourself, you may also pack every project by hand, or each
+night, while the server runs:
+
+```bash
+fontra-hive gc repos/*.git
+```
+
+`gc` puts everything into one pack; an object no reference reaches (an
+abandoned commit) is kept and removed after two weeks, as git does. A
+repository that grew before this version (a gigabyte a day on a CJK font)
+shrinks back to about the size of the font with one `fontra-hive gc`, or by
+itself the first time it is edited after the update.
 
 ## Accounts and roles (development)
 
@@ -818,7 +844,11 @@ thread of replies, open or resolved. What concerns no glyph in particular
   the glyph's other sources. A click opens the post-it (the thread, a reply
   box — Enter sends, Shift+Enter makes a new line —, Resolve or Reopen,
   edit and delete); dragging a pin moves it. The pins are a visualization
-  layer, "Hive: comments", that the View menu can switch off.
+  layer, "Hive: comments": the eye in the Comments panel's header, the View
+  menu (Glyph editor appearance) or the "Toggle comments" shortcut (no key
+  until you give it one in Fontra's Shortcuts settings) switch it off, and
+  the post-it with it (a draft with text is kept until the layer is back).
+  While the space bar is held (Fontra's preview), the post-it is hidden too.
 - **The "Comments" panel** (right sidebar): the selected glyph's topics,
   open then resolved, or the whole project's when no glyph is selected; a
   click goes to the glyph and its source and opens the post-it. "Resolved"
@@ -1252,6 +1282,12 @@ install chromium`) and is skipped otherwise.
 - **External changes.** The branch head is polled (`poll_interval`); a tree
   diff between the known and the new head yields exactly the glyphs to reload,
   through the same code path Fontra uses for changed files on disk.
+- **Commits off the event loop.** The commit (blobs, the trees it touches,
+  the message) runs in a thread with a repository object of its own; only
+  the folders a commit touches are written again (`GitRepoStore.build_tree`,
+  byte for byte the tree the whole listing gives), the one of `glyphs/`
+  by changing the ids of its entries in place. Edits made meanwhile wait for
+  the next commit; a forced flush waits for the one in flight.
 
 ## How this is built
 
