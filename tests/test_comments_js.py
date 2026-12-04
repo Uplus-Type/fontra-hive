@@ -640,12 +640,12 @@ def test_opening_a_topic_asks_before_dropping_a_draft(page):
     assert p.evaluate("comments.openNumber") == 1
 
 
-def test_the_card_follows_a_pan_even_with_the_layer_off(page):
+def test_the_card_follows_a_pan_even_when_nothing_redraws(page):
+    # (With the layer off, the post-it now closes: test_comments_hide_js.py.)
     p = page(issues=[topic(1)])
     p.evaluate("comments.open(1)")
     p.evaluate("frame()")
     before = p.evaluate("card().offsetLeft")
-    p.evaluate("editor.visualizationLayers.toggle('hive.comments', false)")
     p.evaluate("editor.canvasController.origin.x += 40")  # the Hand tool: no event
     p.evaluate("frame()")
     p.evaluate("frame()")

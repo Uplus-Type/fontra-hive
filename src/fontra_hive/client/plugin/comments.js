@@ -35,6 +35,60 @@
 
 const POLL_INTERVAL_MS = 3000;
 const LAYER_ID = "hive.comments";
+const TOGGLE_ACTION = "actions.hive.toggle-comments";
+
+// The post-it's host, hidden: while Fontra's preview is on (its own rule,
+// .cleanable-overlay.overlay-layer-hidden, repeated here for pages without
+// editor.css) and while the comments layer is off.
+function addDocumentStyle() {
+  if (document.getElementById("hive-comments-document-style")) return;
+  const style = document.createElement("style");
+  style.id = "hive-comments-document-style";
+  style.textContent =
+    ".hive-comments-overlay.overlay-layer-hidden, .hive-comments-overlay.layer-off " +
+    "{ display: none !important; }";
+  document.head.append(style);
+}
+
+function readActionInfo(storage, key) {
+  try {
+    const value = JSON.parse(storage.getItem(key));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+// A shortcut as Fontra keeps it ({baseKey, commandKey, metaKey, ctrlKey,
+// altKey, shiftKey}) against a key press: the key as Fontra names it (a
+// letter or digit by its key, lower case; otherwise the code), outside a
+// text field unless with ⌘ or Ctrl.
+export function matchesShortCut(shortCut, event, mac = /Mac/.test(navigator.platform)) {
+  if (!shortCut || typeof shortCut !== "object") return false;
+  const keys = new Set([event.code]);
+  if (event.key && [...event.key].length === 1) {
+    keys.add(event.key === " " ? "Space" : event.key.toLowerCase());
+  }
+  if (/^Key[A-Z]$/.test(event.code)) keys.add(event.code.slice(3).toLowerCase());
+  if (/^Digit[0-9]$/.test(event.code)) keys.add(event.code.slice(5));
+  if (!keys.has(shortCut.baseKey)) return false;
+  const want = {
+    metaKey: !!shortCut.metaKey || (mac && !!shortCut.commandKey),
+    ctrlKey: !!shortCut.ctrlKey || (!mac && !!shortCut.commandKey),
+    altKey: !!shortCut.altKey,
+    shiftKey: !!shortCut.shiftKey,
+  };
+  for (const modifier of Object.keys(want)) {
+    if (!!event[modifier] !== want[modifier]) return false;
+  }
+  const active = document.activeElement;
+  const typing =
+    active?.isContentEditable ||
+    ["INPUT", "TEXTAREA"].includes(active?.tagName) ||
+    (active?.shadowRoot && ["INPUT", "TEXTAREA"].includes(active.shadowRoot.activeElement?.tagName));
+  if (typing && !want.metaKey && !want.ctrlKey) return false;
+  return true;
+}
 const TOOL_ID = "hive-comment-tool";
 const PIN_RADIUS = 10; // screen pixels
 const PIN_LIFT = 16; // the pin's circle sits this far above the point it marks
@@ -578,6 +632,25 @@ const PANEL_STYLES = `
     white-space: nowrap;
     opacity: 0.8;
   }
+  .header .layer-toggle {
+    align-self: center;
+    display: inline-flex;
+    padding: 0.1em;
+    border: none;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0.8;
+  }
+  .header .layer-toggle.off {
+    opacity: 0.45;
+  }
+  .header .layer-toggle .svg-icon,
+  .header .layer-toggle svg {
+    width: 1.15em;
+    height: 1.15em;
+    display: block;
+  }
   .hint {
     font-size: 0.85em;
     opacity: 0.6;
@@ -794,6 +867,12 @@ const ICON_PATHS = {
     "M13 18l-.397 .534a5.068 5.068 0 0 1 -7.127 0a4.972 4.972 0 0 1 0 -7.071l.524 -.463",
   ],
   pencil: ["M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4", "M13.5 6.5l4 4"],
+  // Tabler's eye-off (MIT, see TABLER-ICONS-LICENSE.txt): not in Fontra's set.
+  "eye-off": [
+    "M10.585 10.587a2 2 0 0 0 2.829 2.828",
+    "M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87",
+    "M3 3l18 18",
+  ],
   eye: [
     "M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0",
     "M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6",
@@ -1073,6 +1152,7 @@ export class HiveComments {
     this.installOverlay();
     this.installTool();
     this.installCanvasListeners();
+    this.installToggleAction();
     const settings = this.editor.sceneController?.sceneSettingsController;
     settings?.addKeyListener?.(["viewBox", "positionedLines"], () => this.scheduleOverlay());
     settings?.addKeyListener?.(["selectedGlyphName"], () => {
@@ -1720,6 +1800,18 @@ export class HiveComments {
     let index = layers.definitions.findIndex((d) => definition.zIndex < d.zIndex);
     if (index === -1) index = layers.definitions.length;
     layers.definitions.splice(index, 0, definition);
+    // Switched on or off (the View menu, the panel's button, the "Toggle
+    // comments" action all end in Fontra's layers.toggle): the post-it
+    // follows.
+    if (typeof layers.toggle === "function" && !layers.hiveCommentsToggle) {
+      const toggle = layers.toggle.bind(layers);
+      layers.toggle = (id, on) => {
+        const result = toggle(id, on);
+        if (id === LAYER_ID) this.layerSwitched();
+        return result;
+      };
+      layers.hiveCommentsToggle = true;
+    }
     // On unless switched off in the View menu before (Fontra keeps that
     // choice in localStorage; this adds our layer to what it keeps).
     const settings = this.editor.visualizationLayersSettings;
@@ -1734,6 +1826,78 @@ export class HiveComments {
     }
     layers.toggle(LAYER_ID, on);
     this.addToAppearanceMenu(definition.name);
+  }
+
+  // Show or hide the comments on the canvas, as the View menu does (through
+  // Fontra's setting, kept in localStorage, when there is one).
+  setLayerShown(on) {
+    const model = this.editor.visualizationLayersSettings?.model;
+    if (model && typeof model === "object") model[LAYER_ID] = !!on;
+    else this.editor.visualizationLayers?.toggle?.(LAYER_ID, !!on);
+    this.editor.canvasController?.requestUpdate?.();
+  }
+
+  toggleLayer() {
+    this.setLayerShown(!this.layerVisible());
+  }
+
+  // The layer was switched: off, the post-it goes away (a draft with text
+  // stays, hidden, and comes back with the layer, as a click elsewhere
+  // keeps it); on, it comes back.
+  layerSwitched() {
+    const on = this.layerVisible();
+    if (!on) {
+      if (this.openNumber !== null) this.close();
+      if (this.draft && !this.draft.text?.trim() && !this.draft.title?.trim()) {
+        this.cancelDraft();
+      }
+    }
+    this.overlayHost?.classList.toggle("layer-off", !on);
+    this.changed();
+  }
+
+  // "Toggle comments" in Fontra's shortcuts (Application settings ›
+  // Shortcuts, with the View menu's actions; no key unless one is given
+  // there). A plug-in cannot register an action in Fontra's own list: Fontra
+  // reads every "fontra-actions-*" key of localStorage at the start of a
+  // page, so the action is written there (the key it is given, kept), and
+  // the key is matched here.
+  installToggleAction() {
+    const storage = (() => {
+      try {
+        return window.localStorage;
+      } catch (error) {
+        return null;
+      }
+    })();
+    if (!storage || this.toggleActionInstalled) return;
+    this.toggleActionInstalled = true;
+    const key = `fontra-actions-${TOGGLE_ACTION}`;
+    let info = readActionInfo(storage, key);
+    const wanted = {
+      ...info,
+      topic: "0060-action-topics.glyph-editor-appearance",
+      titleKey: "Toggle comments",
+      customShortCuts: info?.customShortCuts ?? null,
+    };
+    if (JSON.stringify(wanted) !== JSON.stringify(info)) {
+      try {
+        storage.setItem(key, JSON.stringify(wanted));
+        // A page already running reads the key again (as another tab's change).
+        window.dispatchEvent(
+          new StorageEvent("storage", { key, newValue: storage.getItem(key), storageArea: storage })
+        );
+      } catch (error) {
+        // a full or refused localStorage: no shortcut, the button stays
+      }
+    }
+    window.addEventListener("keydown", (event) => {
+      const shortCuts = readActionInfo(storage, key)?.customShortCuts;
+      if (!Array.isArray(shortCuts) || !shortCuts.length || event.repeat) return;
+      if (!shortCuts.some((shortCut) => matchesShortCut(shortCut, event))) return;
+      event.preventDefault();
+      this.toggleLayer();
+    });
   }
 
   // Fontra makes an action for each switchable layer when the editor starts,
@@ -1845,7 +2009,11 @@ export class HiveComments {
 
   installOverlay(container = this.editor.canvasController?.canvas?.parentElement) {
     if (!container) return;
-    this.overlayHost = el("div", { class: "hive-comments-overlay" });
+    // "cleanable-overlay": Fontra hides it while the space bar is held (its
+    // preview, editor.js enterCleanViewAndHandTool), as its sidebars; the
+    // post-it and a draft come back as they were, text typed included.
+    this.overlayHost = el("div", { class: "hive-comments-overlay cleanable-overlay" });
+    addDocumentStyle();
     this.overlayRoot = this.overlayHost.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = CARD_STYLES;
@@ -3250,6 +3418,16 @@ export class HiveCommentsPanel extends HTMLElement {
           ["See all comments"]
         )
       : null;
+    this.layerButton = el(
+      "button",
+      {
+        class: "layer-toggle",
+        title: "Show comments on the canvas",
+        "aria-label": "Show comments on the canvas",
+        onclick: () => comments.toggleLayer(),
+      },
+      [icon("eye")]
+    );
     this.hintElement = el("div", { class: "hint" });
     this.listElement = el("div", { class: "list" });
     shadow.append(
@@ -3262,6 +3440,7 @@ export class HiveCommentsPanel extends HTMLElement {
             this.resolvedToggle,
             " Resolved",
           ]),
+          this.layerButton,
         ]),
         el("div", { class: "panel-actions" }, [this.newTopicButton, this.seeAllLink]),
         this.hintElement,
@@ -3281,9 +3460,21 @@ export class HiveCommentsPanel extends HTMLElement {
     }
   }
 
+  renderLayerButton() {
+    const shown = this.comments.layerVisible();
+    const name = shown ? "eye" : "eye-off";
+    if (this.layerButton.dataset.icon !== name) {
+      this.layerButton.replaceChildren(icon(name));
+      this.layerButton.dataset.icon = name;
+    }
+    this.layerButton.setAttribute("aria-pressed", String(shown));
+    this.layerButton.classList.toggle("off", !shown);
+  }
+
   render() {
     const comments = this.comments;
     const glyphName = comments.selectedGlyphName;
+    this.renderLayerButton();
     this.resolvedToggle.checked = comments.showResolved;
     this.newTopicButton.hidden = !comments.can.comment;
     const issues = glyphName ? comments.issuesOf(glyphName) : comments.issues;
