@@ -109,29 +109,29 @@ def test_hivetest_without_its_template(tmp_path):
 
 def test_hivetest_without_its_template_compiles_to_the_same_drawing(tmp_path):
     """glyf, gvar, hmtx, cmap, GSUB, GPOS: the same as the binary of
-    HiveTest.glyphs, the same glyphs in the order of the .fontra (the
-    template's glyphOrder parameter is not a setting: the skeleton has the
-    package's order), compared in the original's order. The other tables
-    that differ are printed, for the journal (one line each there)."""
+    HiveTest.glyphs. The template's glyphOrder parameter is not a setting:
+    a skeleton has the package's order, and fontc numbers the kerning
+    classes by glyph order. So the package is given the original's order
+    first (a font born in Hive in that order). The other tables that
+    differ are printed, for the journal (one line each there)."""
     needs_glyphs()
     fontc = find_fontc()
     if fontc is None:
         pytest.skip("fontc is not installed")
     package = without_template(tmp_path)
+    order = next(
+        p["value"] for p in glyphsdiff.load(HIVETEST)["customParameters"] if p["name"] == "glyphOrder"
+    )
+    info = package / "glyph-info.csv"
+    header, *lines = info.read_text("utf-8").splitlines()
+    rank = {name: i for i, name in enumerate(order)}
+    lines.sort(key=lambda line: rank.get(line.split(";", 1)[0], len(rank)))
+    info.write_text("\n".join([header, *lines]) + "\n", "utf-8")
     out = tmp_path / "HiveTest.glyphs"
     skeleton_export(package, out)
     compile_with_fontc(fontc, HIVETEST, tmp_path / "original.ttf")
     compile_with_fontc(fontc, out, tmp_path / "skeleton.ttf")
-    from fontTools.ttLib import TTFont
-    from fontTools.ttLib.reorderGlyphs import reorderGlyphs
-
-    order = TTFont(str(tmp_path / "original.ttf")).getGlyphOrder()
-    font = TTFont(str(tmp_path / "skeleton.ttf"))
-    assert sorted(font.getGlyphOrder()) == sorted(order)
-    reorderGlyphs(font, order)
-    font.save(str(tmp_path / "skeleton-reordered.ttf"))
-    original = tables(tmp_path / "original.ttf")
-    skeleton = tables(tmp_path / "skeleton-reordered.ttf")
+    original, skeleton = tables(tmp_path / "original.ttf"), tables(tmp_path / "skeleton.ttf")
     for tag in ("GlyphOrder", "glyf", "gvar", "hmtx", "cmap", "GSUB", "GPOS"):
         assert original.get(tag) == skeleton.get(tag), tag
     others = sorted(t for t in set(original) | set(skeleton) if original.get(t) != skeleton.get(t))
@@ -218,7 +218,11 @@ def test_a_discrete_axis_gives_one_file_per_value(tmp_path):
         archive.extractall(folder)
     upright = glyphsdiff.load(folder / "HiveBorn-Italic-0.glyphs")
     italic = glyphsdiff.load(folder / "HiveBorn-Italic-1.glyphs")
-    assert [m["name"] for m in upright["fontMaster"]] == ["Light", "Bold", "Light Wide"]
+    # Fontra writes the sources in the order of their ids: Light is not the
+    # first master any more, Variable Font Origin says it is the default.
+    assert sorted(m["name"] for m in upright["fontMaster"]) == ["Bold", "Light", "Light Wide"]
+    origin = next(p for p in upright["customParameters"] if p["name"] == "Variable Font Origin")
+    assert origin["value"] == "light"
     assert [m["name"] for m in italic["fontMaster"]] == ["Light Italic"]
     # All that they have in common, in each: glyphs, settings.
     for data in (upright, italic):
