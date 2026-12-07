@@ -1,5 +1,6 @@
 // Fontra Hive editor plug-in: the history sidebar panel ("Glyph history" when
-// a glyph is selected, "Font history" when none is).
+// a glyph is selected, "Font history" when none is); the comments
+// (comments.js) and the GlyphsApp panel (glyphsapp.js) start from here too.
 //
 // Loaded by Fontra's editor plug-in mechanism (Application settings → Plugins,
 // address "/hive/plugin"): the editor fetches plugin.json, imports this module
@@ -35,6 +36,7 @@
 // Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 
 import { initComments } from "./comments.js";
+import { initGlyphsApp } from "./glyphsapp.js";
 import {
   appendContour,
   drawVersionGlyph,
@@ -1972,5 +1974,12 @@ export function init(editor, pluginPath) {
     });
   } catch (error) {
     console.error("Fontra Hive: comments could not start", error);
+  }
+  // What a font of Glyphs keeps that Fontra's panels do not show
+  // (glyphsapp.js): export, colors, brackets, instances, parameters.
+  try {
+    initGlyphsApp(editor, pluginPath, { projectName: panel.projectName, branch: panel.branch });
+  } catch (error) {
+    console.error("Fontra Hive: the GlyphsApp panel could not start", error);
   }
 }

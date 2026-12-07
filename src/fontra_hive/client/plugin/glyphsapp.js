@@ -1,0 +1,1254 @@
+// Fontra Hive editor plug-in: the "GlyphsApp" sidebar panel.
+//
+// What a font that comes from (or goes to) Glyphs keeps that Fontra's own
+// panels do not show, and only that (D7 of the Glyphs export, G2):
+//
+//   - for the selected glyph: whether it is exported (public.skipExportGlyphs
+//     in the font's customData: a font setting, D12), its color on all its
+//     sources at once (Fontra's development statuses), its bracket glyphs
+//     ("dollar [600]", with their range), and in a bracket glyph a banner
+//     back to its parent with the range, changeable there (the rule in the
+//     font's conditional substitutions: a font setting);
+//   - on the canvas of a parent, a notice when the position on the axes is
+//     in the range of one of its brackets;
+//   - with no glyph selected, the font: its instances and the custom
+//     parameters Fontra has no field for (the keys com.fontrahive.glyphs.*
+//     of the import, fontra_hive.glyphssettings), the default master when it
+//     is not the first of an exported file, and (D16) that the fonts of the
+//     Download are built without the instances and parameters of Glyphs
+//     when the version has no Glyphs source.
+//
+// Everything else (font info, axes, sources, statuses by source, the rules
+// themselves) stays in Fontra's panels. The export to Glyphs
+// (fontra_hive.glyphsexport) writes what this panel changes.
+//
+// Plain JavaScript, the editor's public objects only (see init.js).
+//
+// Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
+
+export const SKIP_EXPORT = "public.skipExportGlyphs";
+export const BRACKET = "com.fontrahive.bracket";
+export const STATUS = "fontra.development.status";
+export const STATUS_DEFINITIONS = "fontra.sourceStatusFieldDefinitions";
+export const INSTANCES = "com.fontrahive.glyphs.instances";
+export const CUSTOM_PARAMETERS = "com.fontrahive.glyphs.customParameters";
+// The parameters the export makes itself (glyphssettings.FONT_MADE, MASTER_MADE).
+export const MADE_BY_THE_EXPORT = ["glyphOrder", "Axis Mappings", "Variable Font Origin", "Axis Location"];
+// A bracket glyph's name: its parent's, then .BRACKET.varAlt01, 02…
+export const REPLACEMENT_NAME = /^(.+)\.BRACKET\.varAlt[0-9]{2,}$/s;
+const EPSILON = 1e-6;
+
+// Glyphs' twelve colors, by index (glyphsimport.GLYPHS_COLOR_NAMES, GLYPHS_COLORS).
+export const GLYPHS_COLORS = [
+  ["Red", [0.85, 0.26, 0.06, 1]],
+  ["Orange", [0.99, 0.62, 0.11, 1]],
+  ["Brown", [0.65, 0.48, 0.2, 1]],
+  ["Yellow", [0.97, 1, 0, 1]],
+  ["Light green", [0.67, 0.95, 0.38, 1]],
+  ["Dark green", [0.04, 0.57, 0.04, 1]],
+  ["Light blue", [0, 0.67, 0.91, 1]],
+  ["Dark blue", [0.18, 0.16, 0.78, 1]],
+  ["Purple", [0.5, 0.09, 0.79, 1]],
+  ["Magenta", [0.98, 0.36, 0.67, 1]],
+  ["Light gray", [0.75, 0.75, 0.75, 1]],
+  ["Charcoal", [0.25, 0.25, 0.25, 1]],
+];
+
+// The words of a font setting kept to some people (hive-views.js,
+// closedDomainBadge), and of a person who may not edit at all.
+export const KEPT_SETTINGS = {
+  label: "Font settings · ask a manager",
+  title: "On this project, the font settings are kept to some people: you can look at them, not change them",
+};
+export const READ_ONLY = { label: "Read only", title: "You can look at this project, not change it" };
+
+// --- numbers, axes, ranges -----------------------------------------------------
+
+function num(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Glyphs writes numbers without a needless ".0".
+export function formatNumber(value) {
+  const n = num(value);
+  if (n === null) return String(value);
+  return String(Math.round(n * 1000) / 1000);
+}
+
+// Piecewise linear mapping of an axis ([[user, source], ...]).
+export function interpolate(mapping, value, userToSource = true) {
+  const points = (mapping || [])
+    .map(([a, b]) => (userToSource ? [a, b] : [b, a]))
+    .sort((p, q) => p[0] - q[0]);
+  if (!points.length) return value;
+  if (value <= points[0][0]) return points[0][1];
+  for (let i = 0; i + 1 < points.length; i++) {
+    const [x0, y0] = points[i];
+    const [x1, y1] = points[i + 1];
+    if (x0 <= value && value <= x1) return x1 === x0 ? y0 : y0 + ((y1 - y0) * (value - x0)) / (x1 - x0);
+  }
+  return points[points.length - 1][1];
+}
+
+// The continuous axes of the font in source (design) coordinates, as the
+// rules and Glyphs use them: [{name, tag, min, default, max}].
+export function designAxes(axes) {
+  return (axes || [])
+    .filter((a) => a && !Array.isArray(a.values))
+    .map((a) => {
+      const map = (v) => (a.mapping?.length ? interpolate(a.mapping, v) : v);
+      return { name: a.name, tag: a.tag, min: map(a.minValue), default: map(a.defaultValue), max: map(a.maxValue) };
+    });
+}
+
+// Glyphs' short name of an axis in a bracket layer's name ("[600‹wg]").
+export function axisShortName(axis) {
+  return { wght: "wg", wdth: "wd" }[axis.tag] || axis.tag || axis.name;
+}
+
+// The region of a rule's conditions: {axis: [min, max]} for the axes it
+// narrows, open ends at the axis' extremes (glyphsexport._box).
+export function ruleBox(conditions, axes) {
+  const box = {};
+  for (const c of conditions || []) {
+    const axis = axes.find((a) => a.name === c.name);
+    if (!axis) continue;
+    const lo = c.minValue ?? axis.min;
+    const hi = c.maxValue ?? axis.max;
+    if (Math.abs(lo - axis.min) > EPSILON || Math.abs(hi - axis.max) > EPSILON) box[axis.name] = [lo, hi];
+  }
+  return box;
+}
+
+// The box of the import's record (Glyphs 3's axisRules, one per axis).
+export function axisRulesBox(axisRules, axes) {
+  if (!Array.isArray(axisRules)) return null;
+  const conditions = [];
+  axisRules.forEach((rule, i) => {
+    if (rule && typeof rule === "object" && axes[i]) {
+      conditions.push({ name: axes[i].name, minValue: num(rule.min), maxValue: num(rule.max) });
+    }
+  });
+  return ruleBox(conditions, axes);
+}
+
+// A bracket's label as Glyphs names its layers: "[600]" in a font of one
+// axis with a lower bound only; else Glyphs 3's "[600‹wg]", "[wg‹300]",
+// "[300‹wg‹600]", axes in the font's order, separated by ", ".
+export function bracketLabel(box, axes) {
+  const names = axes.filter((a) => box[a.name]).map((a) => a.name);
+  if (!names.length) return "[]";
+  if (axes.length === 1 && names.length === 1) {
+    const axis = axes[0];
+    const [lo, hi] = box[axis.name];
+    if (Math.abs(hi - axis.max) <= EPSILON) return `[${formatNumber(lo)}]`;
+  }
+  const parts = names.map((name) => {
+    const axis = axes.find((a) => a.name === name);
+    const [lo, hi] = box[name];
+    const short = axisShortName(axis);
+    const hasLo = Math.abs(lo - axis.min) > EPSILON;
+    const hasHi = Math.abs(hi - axis.max) > EPSILON;
+    return (hasLo ? `${formatNumber(lo)}‹` : "") + short + (hasHi ? `‹${formatNumber(hi)}` : "");
+  });
+  return `[${parts.join(", ")}]`;
+}
+
+// The range in words: "Weight 600–900" (axes separated by "; ").
+export function bracketRange(box, axes) {
+  return axes
+    .filter((a) => box[a.name])
+    .map((a) => `${a.name} ${formatNumber(box[a.name][0])}–${formatNumber(box[a.name][1])}`)
+    .join("; ");
+}
+
+export function insideBox(location, box, axes) {
+  return Object.entries(box).every(([name, [lo, hi]]) => {
+    const axis = axes.find((a) => a.name === name);
+    const value = location?.[name] ?? axis?.default;
+    return value !== undefined && value >= lo - EPSILON && value <= hi + EPSILON;
+  });
+}
+
+// The canvas notice of a parent at a position in a bracket's range.
+export function bracketNotice(parent, box, axes) {
+  const label = `${parent} ${bracketLabel(box, axes)}`;
+  const names = axes.filter((a) => box[a.name]);
+  if (names.length === 1) {
+    const axis = names[0];
+    const [lo, hi] = box[axis.name];
+    const hasLo = Math.abs(lo - axis.min) > EPSILON;
+    const hasHi = Math.abs(hi - axis.max) > EPSILON;
+    if (hasLo && !hasHi) return `Beyond ${formatNumber(lo)}, ${label} is used`;
+    if (hasHi && !hasLo) return `Up to ${formatNumber(hi)}, ${label} is used`;
+    return `From ${formatNumber(lo)} to ${formatNumber(hi)}, ${label} is used`;
+  }
+  return `Here, ${label} is used`;
+}
+
+// --- brackets ------------------------------------------------------------------
+
+export function parentOf(name) {
+  return REPLACEMENT_NAME.exec(name || "")?.[1] ?? null;
+}
+
+// The bracket glyphs of ``parent``: those the rules send it to, and those
+// named after it without a rule (a glyph not exported has none), with
+// ``box`` from the rule (null without one).
+export function bracketsOf(parent, rules, glyphNames, axes) {
+  const found = new Map();
+  for (const rule of rules || []) {
+    const replacement = rule?.substitutions?.[parent];
+    if (!replacement || found.has(replacement)) continue;
+    const box = rule.conditionSets?.length ? ruleBox(rule.conditionSets[0].conditions, axes) : null;
+    found.set(replacement, { name: replacement, box });
+  }
+  for (const name of glyphNames || []) {
+    if (parentOf(name) === parent && !found.has(name)) found.set(name, { name, box: null });
+  }
+  return [...found.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+// glyphsimport.rule_name: "BRACKET.Weight_600_900".
+export function ruleName(box) {
+  return (
+    "BRACKET." +
+    Object.keys(box)
+      .sort()
+      .map((name) => `${name}_${formatNumber(box[name][0])}_${formatNumber(box[name][1])}`)
+      .join(".")
+  );
+}
+
+function sameBox(a, b) {
+  const ka = Object.keys(a).sort();
+  const kb = Object.keys(b).sort();
+  return (
+    ka.length === kb.length &&
+    ka.every((k, i) => k === kb[i] && Math.abs(a[k][0] - b[k][0]) <= EPSILON && Math.abs(a[k][1] - b[k][1]) <= EPSILON)
+  );
+}
+
+// The rules once ``parent`` → ``replacement`` is used in ``box``: the pair
+// leaves the rule it was in (the rule goes when it has nothing left) and
+// joins the rule of that box, or a new one at the end (as the import makes
+// them, one per box). The other pairs of a shared rule keep their range.
+export function rulesWithRange(rules, parent, replacement, box, axes) {
+  const result = [];
+  let target = null;
+  for (const rule of rules || []) {
+    const copy = JSON.parse(JSON.stringify(rule));
+    if (copy.substitutions?.[parent] === replacement) delete copy.substitutions[parent];
+    if (Object.keys(copy.substitutions || {}).length === 0 && rule.substitutions?.[parent] === replacement) continue;
+    const ruleBoxNow = copy.conditionSets?.length === 1 ? ruleBox(copy.conditionSets[0].conditions, axes) : null;
+    if (!target && ruleBoxNow && sameBox(ruleBoxNow, box) && !copy.substitutions[parent]) target = copy;
+    result.push(copy);
+  }
+  if (target) {
+    target.substitutions[parent] = replacement;
+  } else {
+    result.push({
+      name: ruleName(box),
+      conditionSets: [
+        {
+          conditions: axes
+            .filter((a) => box[a.name])
+            .map((a) => ({ name: a.name, minValue: box[a.name][0], maxValue: box[a.name][1] })),
+        },
+      ],
+      substitutions: { [parent]: replacement },
+    });
+  }
+  return result;
+}
+
+// --- export, colors --------------------------------------------------------------
+
+// The list once ``names`` are exported (``exported``) or not; the font's
+// order kept, new names at the end.
+export function skipListWith(list, names, exported) {
+  const current = Array.isArray(list) ? [...list] : [];
+  if (exported) return current.filter((n) => !names.includes(n));
+  for (const name of names) if (!current.includes(name)) current.push(name);
+  return current;
+}
+
+// The status all the sources of a glyph share: a value, undefined (none on
+// any), or null (they differ).
+export function commonStatus(sources) {
+  const values = (sources || []).map((s) => s?.customData?.[STATUS]);
+  if (!values.length) return undefined;
+  return values.every((v) => v === values[0]) ? values[0] : null;
+}
+
+// glyphsimport.next_status_value: the place in the list, never a value taken.
+export function nextStatusValue(definitions) {
+  const taken = (definitions || []).map((d) => d?.value).filter((v) => Number.isInteger(v));
+  return Math.max(definitions.length, ...taken.map((v) => v + 1));
+}
+
+function sameRGBA(a, b) {
+  return a?.length === b?.length && a.every((x, i) => Math.abs(x - b[i]) <= 1 / 512);
+}
+
+// One of Glyphs' twelve colors as a status: the definition the font has for
+// it, or a new one at the end (``added``).
+export function definitionsWithGlyphsColor(definitions, index) {
+  const [label, color] = GLYPHS_COLORS[index];
+  const list = Array.isArray(definitions) ? definitions.map((d) => ({ ...d })) : [];
+  const found = list.find((d) => sameRGBA(d.color, color));
+  if (found) return { definitions: list, value: found.value, added: false };
+  const value = nextStatusValue(list);
+  list.push({ color: [...color], label, value });
+  return { definitions: list, value, added: true };
+}
+
+// The statuses whose value is not their place in the list: Fontra's grid
+// reads definitions[status], its sources panel the value; they then show
+// different colors (a definition deleted in Font info).
+export function misplacedStatuses(definitions) {
+  return (definitions || []).filter((d, i) => d?.value !== i).map((d) => d?.label ?? String(d?.value));
+}
+
+export function cssColor(rgba) {
+  const [r, g, b, a = 1] = rgba || [0, 0, 0, 0];
+  return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
+}
+
+// --- Glyphs' notation of a value (OpenStep property lists, as Glyphs writes them)
+
+const BARE = /^[A-Za-z0-9._\/-]+$/;
+const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+
+function quote(text) {
+  return (
+    '"' +
+    text.replace(/[\\"\n\t]/g, (c) => ({ "\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t" })[c]) +
+    '"'
+  );
+}
+
+export function formatGlyphsValue(value) {
+  if (value === true) return "1";
+  if (value === false) return "0";
+  if (typeof value === "number") return formatNumber(value);
+  if (typeof value === "string") return BARE.test(value) && !NUMBER.test(value) ? value : quote(value);
+  if (Array.isArray(value)) return `(${value.map(formatGlyphsValue).join(", ")})`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value).map(([k, v]) => `${formatGlyphsValue(k)} = ${formatGlyphsValue(v)};`).join(" ")}}`;
+  }
+  return '""';
+}
+
+// The value of a text in Glyphs' notation; throws an Error saying where it
+// cannot be read. A bare word that is a number is a number.
+export function parseGlyphsValue(text) {
+  let i = 0;
+  const s = String(text ?? "");
+  const fail = (what) => {
+    throw new Error(`${what} at character ${i + 1}`);
+  };
+  const space = () => {
+    while (i < s.length) {
+      if (/\s/.test(s[i])) i++;
+      else if (s.startsWith("//", i)) while (i < s.length && s[i] !== "\n") i++;
+      else if (s.startsWith("/*", i)) {
+        const end = s.indexOf("*/", i + 2);
+        if (end === -1) fail("unclosed comment");
+        i = end + 2;
+      } else break;
+    }
+  };
+  const value = () => {
+    space();
+    if (i >= s.length) fail("a value is missing");
+    const c = s[i];
+    if (c === "(") {
+      i++;
+      const items = [];
+      space();
+      if (s[i] === ")") {
+        i++;
+        return items;
+      }
+      for (;;) {
+        items.push(value());
+        space();
+        if (s[i] === ",") {
+          i++;
+          space();
+          if (s[i] === ")") {
+            i++;
+            return items;
+          }
+        } else if (s[i] === ")") {
+          i++;
+          return items;
+        } else fail("“,” or “)” expected");
+      }
+    }
+    if (c === "{") {
+      i++;
+      const dict = {};
+      for (;;) {
+        space();
+        if (s[i] === "}") {
+          i++;
+          return dict;
+        }
+        const key = value();
+        if (typeof key !== "string" && typeof key !== "number") fail("a key must be a word or a string");
+        space();
+        if (s[i] !== "=") fail("“=” expected");
+        i++;
+        dict[String(key)] = value();
+        space();
+        if (s[i] !== ";") fail("“;” expected");
+        i++;
+      }
+    }
+    if (c === '"') {
+      i++;
+      let out = "";
+      while (i < s.length && s[i] !== '"') {
+        if (s[i] === "\\") {
+          const e = s[i + 1];
+          if (e === "U" && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) {
+            out += String.fromCharCode(parseInt(s.slice(i + 2, i + 6), 16));
+            i += 6;
+            continue;
+          }
+          out += { n: "\n", t: "\t", r: "\r" }[e] ?? e;
+          i += 2;
+        } else out += s[i++];
+      }
+      if (i >= s.length) fail("unclosed string");
+      i++;
+      return out;
+    }
+    const start = i;
+    while (i < s.length && /[A-Za-z0-9._\/+\-$:]/.test(s[i])) i++;
+    if (i === start) fail(`unexpected “${c}”`);
+    const word = s.slice(start, i);
+    return NUMBER.test(word) ? Number(word) : word;
+  };
+  const result = value();
+  space();
+  if (i < s.length) fail("more text after the value");
+  return result;
+}
+
+// --- instances ---------------------------------------------------------------------
+
+// One instance per master, as the export makes them for a font that keeps
+// none (glyphssettings.build_skeleton): name and position of each master.
+export function instancesOfMasters(sources, axes) {
+  const design = designAxes(axes);
+  const atDiscreteDefaults = (s) =>
+    (axes || []).every(
+      (a) => !Array.isArray(a.values) || (s.location?.[a.name] ?? a.defaultValue) === a.defaultValue
+    );
+  // A source off a discrete axis' default is no master of the (first) file.
+  return Object.values(sources || {})
+    .filter((s) => s && !s.isSparse && atDiscreteDefaults(s))
+    .map((s) => ({ name: s.name, axesValues: design.map((a) => s.location?.[a.name] ?? a.default) }));
+}
+
+// An instance changed by the panel: ``field`` set to ``value`` (null or ""
+// removes it). A new position drops the interpolation Glyphs computed for
+// the old one, unless it was set by hand.
+export function instanceWith(instance, field, value) {
+  const copy = JSON.parse(JSON.stringify(instance || {}));
+  if (field === "exports") {
+    if (value) delete copy.exports;
+    else copy.exports = 0;
+    return copy;
+  }
+  if (field === "isBold" || field === "isItalic") {
+    if (value) copy[field] = 1;
+    else delete copy[field];
+    return copy;
+  }
+  if (value === null || value === "" || value === undefined) delete copy[field];
+  else copy[field] = value;
+  if (field === "axesValues" && !copy.manualInterpolation) delete copy.instanceInterpolations;
+  return copy;
+}
+
+export function duplicateName(name, names) {
+  let candidate = `${name} copy`;
+  for (let n = 2; names.includes(candidate); n++) candidate = `${name} copy ${n}`;
+  return candidate;
+}
+
+export function newInstanceName(names) {
+  let candidate = "Instance";
+  for (let n = 2; names.includes(candidate); n++) candidate = `Instance ${n}`;
+  return candidate;
+}
+
+// The custom parameters once one changes; a name the export makes, or one
+// already there, is refused (an Error says why).
+export function parametersWith(parameters, index, entry) {
+  const list = JSON.parse(JSON.stringify(Array.isArray(parameters) ? parameters : []));
+  if (entry === null) {
+    list.splice(index, 1);
+    return list;
+  }
+  const name = String(entry.name || "").trim();
+  if (!name) throw new Error("A parameter needs a name");
+  if (MADE_BY_THE_EXPORT.includes(name)) throw new Error(`${name} is written by the export itself`);
+  if (list.some((p, i) => i !== index && p.name === name)) throw new Error(`There is already a parameter ${name}`);
+  const made = { name, value: entry.value };
+  if (entry.disabled) made.disabled = 1;
+  if (index === -1) list.push(made);
+  else list[index] = made;
+  return list;
+}
+
+// --- what may be changed -------------------------------------------------------------
+
+// null: may change the font settings; else the words of the refusal.
+export function settingsRefusal(capabilities) {
+  if (!capabilities || capabilities.includes("*")) return null;
+  if (!capabilities.includes("edit")) return READ_ONLY;
+  if (!capabilities.includes("fontsettings")) return KEPT_SETTINGS;
+  return null;
+}
+
+export function glyphRefusal(capabilities) {
+  if (!capabilities || capabilities.includes("*")) return null;
+  return capabilities.includes("edit") ? null : READ_ONLY;
+}
+
+// The panel's lines about the exported files (glyphs-file route):
+// D16, and the default master when it is not the first of a file.
+export function fileNotes(answer) {
+  const notes = [];
+  if (!answer) return notes;
+  for (const file of answer.files || []) {
+    if (file.default && file.masters?.length && file.masters[0] !== file.default) {
+      notes.push(
+        `Default master: ${file.default}. It is not the first master of ${file.file}; the file says it with Variable Font Origin.`
+      );
+    }
+  }
+  const kept = [];
+  if (answer.instances) kept.push(`${answer.instances} instance${answer.instances === 1 ? "" : "s"}`);
+  if (answer.customParameters) {
+    kept.push(`${answer.customParameters} custom parameter${answer.customParameters === 1 ? "" : "s"}`);
+  }
+  if (!answer.template && kept.length) {
+    notes.push(
+      `This font has ${kept.join(" and ")} of Glyphs. They go into its .glyphs, not into the fonts of the Download (TTF, WOFF2), which are built from the font itself.`
+    );
+  }
+  return notes;
+}
+
+// ---------------------------------------------------------------------------
+// The panel
+
+const NOTICE_LAYER_ID = "hive.glyphsapp.bracket-notice";
+
+const STYLES = `
+  :host {
+    display: block;
+    height: 100%;
+    overflow: auto;
+    font-size: 0.9em;
+    --hive-glyphsapp-muted: rgba(128, 128, 128, 0.9);
+  }
+  .panel { padding: 0.8em 1em 1.2em; display: grid; gap: 0.7em; align-content: start; }
+  .header { display: flex; align-items: center; gap: 0.45em; font-weight: bold; }
+  .header img { width: 1.25em; height: 1.25em; }
+  .header .subject { font-weight: normal; color: var(--hive-glyphsapp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  section { display: grid; gap: 0.35em; }
+  h4 { margin: 0.3em 0 0; font-size: 0.95em; }
+  .row { display: flex; align-items: center; gap: 0.5em; flex-wrap: wrap; }
+  .note { color: var(--hive-glyphsapp-muted); font-size: 0.92em; line-height: 1.35; }
+  .badge { font-size: 0.85em; padding: 0.05em 0.45em; border-radius: 0.6em; background: rgba(128,128,128,0.18); }
+  .swatch { width: 0.9em; height: 0.9em; border-radius: 0.2em; border: 1px solid rgba(128,128,128,0.5); display: inline-block; }
+  .bracket { display: grid; text-align: left; background: none; border: 1px solid rgba(128,128,128,0.3);
+             border-radius: 0.4em; padding: 0.3em 0.5em; cursor: pointer; color: inherit; font: inherit; }
+  .bracket:hover { background: rgba(128,128,128,0.12); }
+  .bracket .technical { font-size: 0.8em; color: var(--hive-glyphsapp-muted); }
+  .banner { border-radius: 0.4em; padding: 0.5em 0.6em; background: rgba(0, 120, 200, 0.12); display: grid; gap: 0.4em; }
+  .range { display: grid; grid-template-columns: auto 1fr 1fr; gap: 0.25em 0.4em; align-items: center; }
+  input[type=number] { width: 5.5em; }
+  input[type=text], textarea { width: 100%; box-sizing: border-box; font: inherit; }
+  textarea { font-family: monospace; min-height: 2.2em; }
+  .instance, .parameter { border: 1px solid rgba(128,128,128,0.3); border-radius: 0.4em; padding: 0.4em 0.5em; display: grid; gap: 0.3em; }
+  .error { color: #d23; font-size: 0.9em; }
+  button[disabled], input[disabled], select[disabled], textarea[disabled] { opacity: 0.55; }
+`;
+
+function el(tag, attrs = {}, children = []) {
+  const element = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith("on")) element.addEventListener(key.slice(2), value);
+    else if (key === "class") element.className = value;
+    else if (key in element && typeof value !== "string") element[key] = value;
+    else element.setAttribute(key, value === true ? "" : value);
+  }
+  for (const child of [].concat(children)) {
+    if (child === null || child === undefined || child === false) continue;
+    element.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return element;
+}
+
+export class HiveGlyphsAppPanel extends HTMLElement {
+  identifier = "hive-glyphsapp";
+  iconPath = "/hive/plugin/glyphsapp.svg";
+
+  constructor(editor, { projectName = "", branch = "main" } = {}) {
+    super();
+    this.editor = editor;
+    this.projectName = projectName;
+    this.branch = branch;
+    this.visible = false;
+    this.capabilities = null; // unknown: allowed, the server still says no
+    this.fileAnswer = null; // the glyphs-file route's answer
+    this.rendering = Promise.resolve();
+    this.renderQueued = false;
+    this.problem = ""; // the last refusal, shown under the header
+
+    const shadow = this.attachShadow({ mode: "open" });
+    shadow.append(el("style", {}, [STYLES]));
+    this.titleIcon = el("img", { alt: "", src: this.iconPath });
+    this.subjectElement = el("span", { class: "subject" });
+    this.problemElement = el("div", { class: "error", role: "status" });
+    this.body = el("div", { class: "body" });
+    shadow.append(
+      el("div", { class: "panel" }, [
+        el("div", { class: "header" }, [this.titleIcon, el("span", {}, ["GlyphsApp"]), this.subjectElement]),
+        this.problemElement,
+        this.body,
+      ])
+    );
+
+    const settings = editor.sceneController?.sceneSettingsController;
+    settings?.addKeyListener(["selectedGlyphName"], () => this.scheduleRender());
+    const font = editor.fontController;
+    font?.addChangeListener?.({ customData: null, conditionalSubstitutions: null, glyphs: null, sources: null }, () => {
+      this.scheduleRender();
+    });
+    this.installNoticeLayer();
+    this.loadCapabilities();
+  }
+
+  setIcon(path) {
+    this.iconPath = path;
+    this.titleIcon.src = path;
+  }
+
+  get fontController() {
+    return this.editor.fontController;
+  }
+
+  get selectedGlyphName() {
+    return this.editor.sceneController?.sceneSettings?.selectedGlyphName || null;
+  }
+
+  apiURL(route) {
+    const url = new URL(`/api/hive/projects/${encodeURIComponent(this.projectName)}/${route}`, window.location.origin);
+    url.searchParams.set("branch", this.branch);
+    return url;
+  }
+
+  async loadCapabilities() {
+    try {
+      const response = await fetch(this.apiURL("access"));
+      if (!response.ok) return;
+      const { capabilities } = await response.json();
+      if (Array.isArray(capabilities)) {
+        this.capabilities = capabilities;
+        this.scheduleRender();
+      }
+    } catch (error) {
+      // unknown: the server still says no if it must
+    }
+  }
+
+  async loadFile() {
+    try {
+      const response = await fetch(this.apiURL("glyphs-file"));
+      this.fileAnswer = response.ok ? await response.json() : null;
+    } catch (error) {
+      this.fileAnswer = null;
+    }
+  }
+
+  // --- sidebar protocol ----------------------------------------------------
+
+  async toggle(on, focus) {
+    this.visible = on;
+    if (on) {
+      this.fileLoaded = false;
+      this.scheduleRender();
+    }
+  }
+
+  scheduleRender() {
+    if (!this.visible || this.renderQueued) return;
+    this.renderQueued = true;
+    this.rendering = this.rendering.then(async () => {
+      this.renderQueued = false;
+      try {
+        await this.render();
+      } catch (error) {
+        console.error("Fontra Hive: GlyphsApp panel", error);
+      }
+    });
+  }
+
+  // For tests and for whoever waits for the panel to show what is now.
+  async settled() {
+    let last;
+    do {
+      last = this.rendering;
+      await last;
+    } while (last !== this.rendering);
+  }
+
+  // --- what the font has -----------------------------------------------------
+
+  axes() {
+    return this.fontController?.axes?.axes || [];
+  }
+
+  async rules() {
+    try {
+      return (await this.fontController.getConditionalSubstitutions())?.rules || [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  glyphNames() {
+    return Object.keys(this.fontController?.glyphMap || {});
+  }
+
+  async glyph(name) {
+    try {
+      return (await this.fontController.getGlyph(name))?.glyph || null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // --- render ------------------------------------------------------------------
+
+  async render() {
+    const name = this.selectedGlyphName;
+    const content = name ? await this.glyphView(name) : await this.fontView();
+    this.subjectElement.textContent = name ? `· ${name}` : "· font";
+    this.problemElement.textContent = this.problem;
+    this.body.replaceChildren(...content);
+  }
+
+  refusalBadge(refusal) {
+    return refusal ? el("span", { class: "badge", title: refusal.title }, [refusal.label]) : null;
+  }
+
+  async glyphView(name) {
+    const axes = designAxes(this.axes());
+    const glyph = await this.glyph(name);
+    const rules = await this.rules();
+    const customData = this.fontController.customData || {};
+    const skip = customData[SKIP_EXPORT] || [];
+    const parent = parentOf(name);
+    const isReplacement = parent !== null && (glyph?.customData?.[BRACKET] || bracketsOf(parent, rules, [], axes).some((b) => b.name === name));
+    const parts = [];
+
+    // Export (a font setting, D12); a bracket glyph follows its parent.
+    const settingsRefusal_ = settingsRefusal(this.capabilities);
+    const exportBox = el("input", {
+      type: "checkbox",
+      class: "export",
+      checked: !skip.includes(isReplacement ? parent : name),
+      disabled: !!settingsRefusal_ || isReplacement,
+      onchange: (event) => this.setExported(name, event.target.checked),
+    });
+    parts.push(
+      el("section", {}, [
+        el("label", { class: "row" }, [
+          exportBox,
+          "Export",
+          isReplacement ? el("span", { class: "note" }, [`follows ${parent}`]) : null,
+          this.refusalBadge(settingsRefusal_),
+        ]),
+      ])
+    );
+
+    // Color, on all the sources at once.
+    if (glyph) parts.push(this.colorSection(name, glyph));
+
+    // Brackets of a parent.
+    if (!isReplacement) {
+      const brackets = bracketsOf(name, rules, this.glyphNames(), axes);
+      if (brackets.length) {
+        const rows = [];
+        for (const bracket of brackets) {
+          let box = bracket.box;
+          if (!box) box = axisRulesBox((await this.glyph(bracket.name))?.customData?.[BRACKET]?.axisRules, axes);
+          const label = box ? `${name} ${bracketLabel(box, axes)}` : bracket.name;
+          const range = box ? bracketRange(box, axes) : "";
+          rows.push(
+            el("button", { class: "bracket", "data-glyph": bracket.name, onclick: () => this.openGlyph(bracket.name) }, [
+              el("span", { class: "label" }, [range ? `${label} · ${range}` : label]),
+              el("span", { class: "technical" }, [bracket.name]),
+            ])
+          );
+        }
+        parts.push(el("section", { class: "brackets" }, [el("h4", {}, ["Brackets"]), ...rows]));
+      }
+    } else {
+      parts.push(this.bracketBanner(name, parent, glyph, rules, axes, skip.includes(parent)));
+    }
+    return parts;
+  }
+
+  colorSection(name, glyph) {
+    const definitions = this.fontController.customData?.[STATUS_DEFINITIONS] || [];
+    const common = commonStatus(glyph.sources);
+    const refusal = glyphRefusal(this.capabilities);
+    const settingsRefused = settingsRefusal(this.capabilities);
+    const current = definitions.find((d) => d.value === common);
+    const select = el(
+      "select",
+      { class: "color", "aria-label": "Color of all the sources", disabled: !!refusal, onchange: (event) => this.pickColor(name, event.target.value) },
+      [
+        el("option", { value: "", selected: true, disabled: true }, [
+          common === null ? "Several colors" : current ? current.label : "No color",
+        ]),
+        ...definitions.map((d) => el("option", { value: `status:${d.value}` }, [d.label ?? String(d.value)])),
+        el("option", { value: "none" }, ["No color"]),
+        el(
+          "optgroup",
+          { label: "Other Glyphs color…" },
+          GLYPHS_COLORS.map(([label, color], index) =>
+            definitions.some((d) => sameRGBA(d.color, color))
+              ? null
+              : el("option", { value: `glyphs:${index}`, disabled: !!settingsRefused, title: settingsRefused?.title }, [label])
+          ).filter(Boolean)
+        ),
+      ]
+    );
+    const misplaced = misplacedStatuses(definitions);
+    return el("section", {}, [
+      el("div", { class: "row" }, [
+        el("span", { class: "swatch", style: `background: ${current ? cssColor(current.color) : "transparent"}` }),
+        "Color",
+        select,
+        this.refusalBadge(refusal),
+      ]),
+      el("div", { class: "note" }, ["On all the sources of the glyph. One source at a time: Fontra's Sources panel."]),
+      misplaced.length
+        ? el("div", { class: "note misplaced" }, [
+            `The overview's grid shows other colors than this panel for ${misplaced.join(", ")}: these statuses are not at their place in Font info's list.`,
+          ])
+        : null,
+    ]);
+  }
+
+  bracketBanner(name, parent, glyph, rules, axes, parentSkipped) {
+    const ruled = bracketsOf(parent, rules, [], axes).find((b) => b.name === name);
+    const box = ruled?.box || axisRulesBox(glyph?.customData?.[BRACKET]?.axisRules, axes) || {};
+    const narrowed = axes.filter((a) => box[a.name]);
+    const used =
+      narrowed.length === 1
+        ? `used from ${formatNumber(box[narrowed[0].name][0])} to ${formatNumber(box[narrowed[0].name][1])}`
+        : narrowed.length
+        ? `used where ${bracketRange(box, axes)}`
+        : "used everywhere";
+    const refusal = settingsRefusal(this.capabilities);
+    const banner = el("section", { class: "banner" }, [
+      el("div", {}, [`Bracket of ${parent}, ${used}`]),
+      el("div", { class: "row" }, [
+        el("button", { class: "back", onclick: () => this.openGlyph(parent) }, [`← ${parent}`]),
+        el("span", { class: "note" }, [`${parent} ${bracketLabel(box, axes)}`]),
+      ]),
+    ]);
+    if (parentSkipped || !ruled) {
+      banner.append(el("div", { class: "note" }, [`${parent} is not exported: its bracket has no rule to change.`]));
+      return banner;
+    }
+    const inputs = {};
+    const grid = el("div", { class: "range" });
+    for (const axis of axes) {
+      const [lo, hi] = box[axis.name] || [axis.min, axis.max];
+      inputs[axis.name] = [
+        el("input", { type: "number", "data-axis": axis.name, "data-end": "min", value: formatNumber(lo), min: axis.min, max: axis.max, disabled: !!refusal }),
+        el("input", { type: "number", "data-axis": axis.name, "data-end": "max", value: formatNumber(hi), min: axis.min, max: axis.max, disabled: !!refusal }),
+      ];
+      grid.append(el("span", {}, [axis.name]), ...inputs[axis.name]);
+    }
+    banner.append(
+      grid,
+      el("div", { class: "row" }, [
+        el(
+          "button",
+          {
+            class: "apply-range",
+            disabled: !!refusal,
+            onclick: () => {
+              const newBox = {};
+              for (const axis of axes) {
+                const lo = num(inputs[axis.name][0].value) ?? axis.min;
+                const hi = num(inputs[axis.name][1].value) ?? axis.max;
+                if (lo > hi || lo < axis.min - EPSILON || hi > axis.max + EPSILON) {
+                  this.showProblem(`${axis.name}: from ${formatNumber(axis.min)} to ${formatNumber(axis.max)}, the lower first.`);
+                  return;
+                }
+                if (Math.abs(lo - axis.min) > EPSILON || Math.abs(hi - axis.max) > EPSILON) newBox[axis.name] = [lo, hi];
+              }
+              if (!Object.keys(newBox).length) {
+                this.showProblem("A bracket needs a range narrower than the whole axis.");
+                return;
+              }
+              this.setRange(parent, name, newBox, axes);
+            },
+          },
+          ["Change the range"]
+        ),
+        this.refusalBadge(refusal),
+      ])
+    );
+    return banner;
+  }
+
+  async fontView() {
+    if (!this.fileLoaded) {
+      await this.loadFile();
+      this.fileLoaded = true;
+    }
+    const customData = this.fontController.customData || {};
+    const refusal = settingsRefusal(this.capabilities);
+    const parts = fileNotes(this.fileAnswer).map((text) => el("div", { class: "note file-note" }, [text]));
+    const fromTemplate = this.fileAnswer?.template === true;
+
+    // Instances.
+    const kept = customData[INSTANCES];
+    const instances = Array.isArray(kept) ? kept : null;
+    const section = el("section", { class: "instances" }, [el("h4", {}, ["Instances"]), this.refusalBadge(refusal)]);
+    if (instances === null && fromTemplate) {
+      section.append(
+        el("div", { class: "note" }, [
+          "As in the Glyphs file this font was imported from (before Hive kept its instances). Import that file again into a new branch to change them here.",
+        ])
+      );
+    } else {
+      const shown = instances ?? instancesOfMasters(this.fontController.sources, this.axes());
+      if (instances === null) {
+        section.append(el("div", { class: "note" }, ["One instance per master. A change keeps them all."]));
+      }
+      shown.forEach((instance, index) => section.append(this.instanceBlock(shown, instance, index, refusal)));
+      section.append(
+        el(
+          "button",
+          {
+            class: "add-instance",
+            disabled: !!refusal,
+            onclick: () => {
+              const axes = designAxes(this.axes());
+              this.setInstances([...shown, { name: newInstanceName(shown.map((i) => i.name)), axesValues: axes.map((a) => a.default) }]);
+            },
+          },
+          ["Add an instance"]
+        )
+      );
+    }
+    parts.push(section);
+
+    // Custom parameters without a field in Fontra.
+    const parameters = customData[CUSTOM_PARAMETERS];
+    const paramSection = el("section", { class: "parameters" }, [el("h4", {}, ["Custom parameters"])]);
+    if (!Array.isArray(parameters) && fromTemplate) {
+      paramSection.append(
+        el("div", { class: "note" }, ["As in the Glyphs file this font was imported from. Import that file again into a new branch to change them here."])
+      );
+    } else {
+      const list = Array.isArray(parameters) ? parameters : [];
+      paramSection.append(
+        el("div", { class: "note" }, ["Those Fontra has no field for; the others are in Font info. Values as Glyphs writes them."])
+      );
+      list.forEach((parameter, index) => paramSection.append(this.parameterBlock(list, parameter, index, refusal)));
+      paramSection.append(this.parameterBlock(list, null, -1, refusal));
+    }
+    parts.push(paramSection);
+    return parts;
+  }
+
+  instanceBlock(list, instance, index, refusal) {
+    const axes = designAxes(this.axes());
+    const change = (field, value) => {
+      const next = list.map((i) => JSON.parse(JSON.stringify(i)));
+      next[index] = instanceWith(instance, field, value);
+      this.setInstances(next);
+    };
+    const disabled = !!refusal;
+    const values = Array.isArray(instance.axesValues) ? instance.axesValues : [];
+    return el("div", { class: "instance", "data-index": String(index) }, [
+      el("input", { type: "text", class: "name", "aria-label": "Name", value: instance.name ?? "", disabled, onchange: (e) => change("name", e.target.value.trim() || instance.name) }),
+      el(
+        "div",
+        { class: "range" },
+        axes.flatMap((axis, i) => [
+          el("span", {}, [axis.name]),
+          el("input", {
+            type: "number", class: "axis", "data-axis": axis.name, value: formatNumber(values[i] ?? axis.default), disabled,
+            onchange: (e) => {
+              const v = num(e.target.value);
+              if (v === null) return;
+              const next = axes.map((a, j) => (j === i ? v : num(values[j]) ?? a.default));
+              change("axesValues", next);
+            },
+          }),
+          el("span", {}),
+        ])
+      ),
+      el("div", { class: "row" }, [
+        "Weight class",
+        el("input", { type: "number", class: "weightClass", value: instance.weightClass ?? "", disabled, onchange: (e) => change("weightClass", num(e.target.value)) }),
+        "Width class",
+        el("input", { type: "number", class: "widthClass", value: instance.widthClass ?? "", disabled, onchange: (e) => change("widthClass", num(e.target.value)) }),
+      ]),
+      el("div", { class: "row" }, [
+        "Style linking",
+        el("input", { type: "text", class: "linkStyle", value: instance.linkStyle ?? "", placeholder: "e.g. Regular", disabled, style: "width: 8em", onchange: (e) => change("linkStyle", e.target.value.trim()) }),
+        el("label", {}, [el("input", { type: "checkbox", class: "isBold", checked: !!num(instance.isBold), disabled, onchange: (e) => change("isBold", e.target.checked) }), "Bold"]),
+        el("label", {}, [el("input", { type: "checkbox", class: "isItalic", checked: !!num(instance.isItalic), disabled, onchange: (e) => change("isItalic", e.target.checked) }), "Italic"]),
+      ]),
+      el("div", { class: "row" }, [
+        el("label", {}, [el("input", { type: "checkbox", class: "exports", checked: num(instance.exports) !== 0, disabled, onchange: (e) => change("exports", e.target.checked) }), "Export"]),
+        el("button", {
+          class: "duplicate", disabled,
+          onclick: () => {
+            const copy = JSON.parse(JSON.stringify(instance));
+            copy.name = duplicateName(instance.name ?? "Instance", list.map((i) => i.name));
+            const next = [...list.map((i) => JSON.parse(JSON.stringify(i)))];
+            next.splice(index + 1, 0, copy);
+            this.setInstances(next);
+          },
+        }, ["Duplicate"]),
+        el("button", {
+          class: "delete", disabled,
+          onclick: () => this.setInstances(list.filter((_, j) => j !== index).map((i) => JSON.parse(JSON.stringify(i)))),
+        }, ["Delete"]),
+      ]),
+    ]);
+  }
+
+  parameterBlock(list, parameter, index, refusal) {
+    const disabled = !!refusal;
+    const isNew = parameter === null;
+    const name = el("input", { type: "text", class: "name", "aria-label": "Parameter", placeholder: isNew ? "New parameter" : "", value: parameter?.name ?? "", disabled });
+    const value = el("textarea", { class: "value", "aria-label": "Value", rows: 1, disabled }, [isNew ? "" : formatGlyphsValue(parameter.value)]);
+    const off = el("input", { type: "checkbox", class: "disabled-parameter", checked: !!num(parameter?.disabled), disabled });
+    const error = el("div", { class: "error" });
+    const save = () => {
+      if (isNew && !name.value.trim()) return;
+      let parsed;
+      try {
+        parsed = parseGlyphsValue(value.value);
+      } catch (e) {
+        error.textContent = `Not written: ${e.message}.`;
+        return;
+      }
+      try {
+        this.setParameters(parametersWith(list, index, { name: name.value, value: parsed, disabled: off.checked }));
+        error.textContent = "";
+      } catch (e) {
+        error.textContent = `Not written: ${e.message}.`;
+      }
+    };
+    const block = el("div", { class: "parameter", "data-index": String(index) }, [
+      name,
+      value,
+      el("div", { class: "row" }, [
+        el("label", {}, [off, "Off"]),
+        isNew
+          ? el("button", { class: "add-parameter", disabled, onclick: save }, ["Add"])
+          : el("button", { class: "delete", disabled, onclick: () => this.setParameters(parametersWith(list, index, null)) }, ["Delete"]),
+      ]),
+      error,
+    ]);
+    if (!isNew) {
+      name.addEventListener("change", save);
+      value.addEventListener("change", save);
+      off.addEventListener("change", save);
+    }
+    return block;
+  }
+
+  showProblem(text) {
+    this.problem = text;
+    this.problemElement.textContent = text;
+  }
+
+  // --- edits --------------------------------------------------------------------
+
+  // A font setting: the server refuses it to whoever may not change them,
+  // whatever this panel shows.
+  async editFont(label, rootKey, func) {
+    this.showProblem("");
+    try {
+      await this.fontController.performEdit(label, rootKey, func, this);
+    } catch (error) {
+      this.showProblem(`Not changed: ${error.message || error}`);
+    }
+    this.scheduleRender();
+  }
+
+  async setExported(name, exported) {
+    const rules = await this.rules();
+    const axes = designAxes(this.axes());
+    // A bracket glyph follows its parent (as the import makes it).
+    const names = [name, ...bracketsOf(name, rules, this.glyphNames(), axes).map((b) => b.name)];
+    const now = this.fontController.customData?.[SKIP_EXPORT];
+    const next = skipListWith(now, names, exported);
+    await this.editFont(exported ? `export ${name}` : `do not export ${name}`, "customData", (root) => {
+      if (next.length || now !== undefined) root.customData[SKIP_EXPORT] = next;
+    });
+  }
+
+  async pickColor(name, choice) {
+    let value;
+    if (choice === "none") value = undefined;
+    else if (choice.startsWith("status:")) value = Number(choice.slice(7));
+    else if (choice.startsWith("glyphs:")) {
+      const found = definitionsWithGlyphsColor(this.fontController.customData?.[STATUS_DEFINITIONS], Number(choice.slice(7)));
+      if (found.added) {
+        await this.editFont("add a status", "customData", (root) => {
+          root.customData[STATUS_DEFINITIONS] = found.definitions;
+        });
+      }
+      value = found.value;
+    } else return;
+    await this.setStatus(name, value);
+  }
+
+  // One change of the glyph, so one undo: the status of every source.
+  async setStatus(name, value) {
+    this.showProblem("");
+    try {
+      await this.editor.sceneController.editNamedGlyphAndRecordChanges(name, (glyph) => {
+        for (const source of glyph.sources) {
+          if (value === undefined) delete source.customData[STATUS];
+          else source.customData[STATUS] = value;
+        }
+        return "color of all sources";
+      }, this);
+    } catch (error) {
+      this.showProblem(`Not changed: ${error.message || error}`);
+    }
+    this.scheduleRender();
+  }
+
+  async setRange(parent, replacement, box, axes) {
+    const rules = await this.rules();
+    const next = rulesWithRange(rules, parent, replacement, box, axes);
+    await this.editFont(`range of ${replacement}`, "conditionalSubstitutions", (root) => {
+      root.conditionalSubstitutions.rules = next;
+    });
+    this.editor.canvasController?.requestUpdate();
+  }
+
+  async setInstances(instances) {
+    await this.editFont("instances", "customData", (root) => {
+      root.customData[INSTANCES] = instances;
+    });
+  }
+
+  async setParameters(parameters) {
+    await this.editFont("custom parameters", "customData", (root) => {
+      root.customData[CUSTOM_PARAMETERS] = parameters;
+    });
+  }
+
+  // Show another glyph in the place of the selected one, as the glyph
+  // search does.
+  openGlyph(name) {
+    const editor = this.editor;
+    const info = editor.sceneController?.glyphInfoFromGlyphName?.(name) ?? { glyphName: name, character: undefined };
+    if (typeof editor.insertGlyphInfos === "function") editor.insertGlyphInfos([info], 0, true);
+    else if (editor.sceneController?.sceneSettings) editor.sceneController.sceneSettings.selectedGlyphName = name;
+  }
+
+  // --- the canvas notice --------------------------------------------------------
+
+  // The notice of the glyph at this place of the canvas, if a bracket of
+  // it is used there (rules read once per change of the font).
+  noticeFor(glyphName, location) {
+    const rules = this.cachedRules || [];
+    const axes = designAxes(this.axes());
+    for (const bracket of bracketsOf(glyphName, rules, [], axes)) {
+      if (bracket.box && Object.keys(bracket.box).length && insideBox(location, bracket.box, axes)) {
+        return bracketNotice(glyphName, bracket.box, axes);
+      }
+    }
+    return null;
+  }
+
+  async refreshRules() {
+    this.cachedRules = await this.rules();
+    this.editor.canvasController?.requestUpdate();
+  }
+
+  installNoticeLayer() {
+    const layers = this.editor.visualizationLayers;
+    if (!layers?.definitions || layers.definitions.some((d) => d.identifier === NOTICE_LAYER_ID)) return;
+    this.refreshRules();
+    this.fontController?.addChangeListener?.({ conditionalSubstitutions: null }, () => this.refreshRules());
+    const definition = {
+      identifier: NOTICE_LAYER_ID,
+      name: "Hive: bracket in use",
+      userSwitchable: false,
+      zIndex: 600,
+      colors: { textColor: "rgba(0, 110, 190, 0.95)" },
+      colorsDarkMode: { textColor: "rgba(110, 190, 255, 0.95)" },
+      selectionFunc: (visContext) => visContext.glyphsBySelectionMode?.editing || [],
+      draw: (...args) => {
+        const first = args[0];
+        const { context, positionedGlyph, parameters } =
+          first && typeof first === "object" && "context" in first ? first : { context: args[0], positionedGlyph: args[1], parameters: args[2] };
+        if (!context || !positionedGlyph) return;
+        const model = this.editor.sceneModel || this.editor.sceneController?.sceneModel;
+        let location = null;
+        try {
+          location = model?.getLocationForGlyph?.(positionedGlyph.glyphName) ?? null;
+        } catch (error) {
+          location = null;
+        }
+        const text = this.noticeFor(positionedGlyph.glyphName, location);
+        if (!text) return;
+        const upm = this.fontController?.unitsPerEm || 1000;
+        context.save();
+        context.scale(1, -1);
+        context.fillStyle = parameters?.textColor || "rgba(0, 110, 190, 0.95)";
+        context.font = `${Math.round(upm * 0.045)}px sans-serif`;
+        context.fillText(text, 0, upm * 0.36);
+        context.restore();
+      },
+    };
+    let index = layers.definitions.findIndex((d) => definition.zIndex < d.zIndex);
+    if (index === -1) index = layers.definitions.length;
+    layers.definitions.splice(index, 0, definition);
+    layers.toggle?.(NOTICE_LAYER_ID, true);
+  }
+}
+
+if (!customElements.get("hive-glyphsapp-panel")) {
+  customElements.define("hive-glyphsapp-panel", HiveGlyphsAppPanel);
+}
+
+export function initGlyphsApp(editor, pluginPath, { projectName, branch }) {
+  const panel = new HiveGlyphsAppPanel(editor, { projectName, branch });
+  panel.setIcon(`${pluginPath}/glyphsapp.svg`);
+  editor.addSidebarPanel(panel, "right");
+  return panel;
+}
