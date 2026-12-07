@@ -1022,6 +1022,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
             raise web.HTTPConflict(text=export.EXPORT_IN_PROGRESS)
         self.exportsInProgress.add(who)
         try:
+            if format == "glyphs":
+                # One Glyphs file per combination of the values of the
+                # discrete axes: refused before the run beyond the most
+                # (audit G2-1; the export refuses as well).
+                refusal = await asyncio.to_thread(_combinationsRefusal, repoPath, head)
+                if refusal:
+                    raise web.HTTPUnprocessableEntity(text=refusal)
             token = await self.authorize(request)
             # The browser's own identifier, to be asked about while this goes on.
             tracked = request.query.get("run")
@@ -1073,7 +1080,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                         result.log[-2000:],
                     )
                     message = export.failure_message(result)
-                    if message == export.FEATURES_REFUSED:
+                    if message in (export.FEATURES_REFUSED, export.TOO_MANY_COMBINATIONS):
                         raise web.HTTPUnprocessableEntity(text=message)
                     if message == export.EXPORT_TOO_LONG:
                         raise web.HTTPGatewayTimeout(text=message)
@@ -3582,52 +3589,45 @@ class DevHiveProjectManager(CommentRoutesMixin):
         (:func:`fontra_hive.glyphssettings.exported_files`). ``instances``:
         how many the font keeps (None: none kept, one per master);
         ``customParameters``: how many it keeps that Fontra has no field
-        for (the font's and its masters')."""
-        from . import export, glyphssettings as gs
+        for (the font's and its masters'). ``refused`` (only then): the
+        discrete axes make more combinations than the export writes files
+        (:data:`fontra_hive.export.TOO_MANY_COMBINATIONS`), ``files`` is
+        empty.
+
+        Computed in the history's executor (HistoryWork: its limit per
+        person, identical requests shared, a time limit), never on the
+        event loop (audit G2-1, G2-3)."""
+        from . import export
 
         name = request.match_info["name"]
-        repoPath, _ = await self._project(request, name, "read")
+        repoPath, access = await self._project(request, name, "read")
         branch = request.query.get("branch", DEFAULT_BRANCH)
         fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
         if fontHandler is not None:
             fontHandler.backend.flush()  # what the editor shows, pending edits too
-
-        def work():
-            store = GitRepoStore.open(repoPath)
-            try:
-                head = store.head(branch)
-                if head is None:
-                    return None
-                template = bool(store.glyphs_template(head))
-                try:
-                    fontData = json.loads(store.read_file(head, versionglyph.FONT_DATA))
-                except KeyError:
-                    fontData = {}
-            finally:
-                store.close()
-            return template, fontData
-
-        found = await asyncio.get_running_loop().run_in_executor(None, work)
-        if found is None:
+        store = GitRepoStore.open(repoPath)
+        try:
+            head = store.head(branch)
+        finally:
+            store.close()
+        if head is None:
             raise web.HTTPNotFound(text=f"No branch {branch!r}.")
-        template, fontData = found
-        customData = fontData.get("customData") or {}
-        instances = customData.get(gs.INSTANCES)
-        parameters = len(customData.get(gs.CUSTOM_PARAMETERS) or [])
-        for source in (fontData.get("sources") or {}).values():
-            if isinstance(source, dict):
-                parameters += len((source.get("customData") or {}).get(gs.CUSTOM_PARAMETERS) or [])
         stem = export.safe_stem(
             name.split("/")[-1] + ("" if branch == DEFAULT_BRANCH else f"-{branch}")
         )
-        return web.json_response(
-            {
-                "template": template,
-                "files": [] if template else gs.exported_files(fontData, stem),
-                "instances": len(instances) if isinstance(instances, list) else None,
-                "customParameters": parameters,
-            }
-        )
+        try:
+            body = await self.historyWork.run(
+                _person(access),
+                ("glyphs-file", str(repoPath), head, stem),
+                _glyphsFile,
+                repoPath,
+                head,
+                stem,
+                timeout=GLYPHS_FILE_SECONDS,
+            )
+        except TooLong:
+            raise web.HTTPServiceUnavailable(text="Reading this font's Glyphs files takes too long.")
+        return web.json_response(body)
 
     async def metricsHandler(self, request: web.Request) -> web.Response:
         """Which glyphs of a branch do not follow their metrics keys, and what
@@ -3867,6 +3867,10 @@ FONT_DIFF_SECONDS = 20
 # (versionglyph.MAX_COMPONENT_DEPTH, MAX_CONTOURS, MAX_POINTS), this is the
 # safety net.
 GLYPH_OUTLINE_SECONDS = 20
+# How long what the GlyphsApp panel says of a branch's .glyphs may take
+# (route glyphs-file, audit G2-1): the files are bounded by
+# export.MAX_COMBINATIONS, this is the safety net.
+GLYPHS_FILE_SECONDS = 20
 # How long a merge preview, or preparing a merge (dryRun or not), may take
 # (audit R2D-2): a selection has a budget of its own (mergeselect.check_size),
 # this is the safety net. The commit after it is not timed: it writes.
@@ -4018,6 +4022,59 @@ def _person(access: Access | None) -> str:
     """Who a request is for, for the limit per person (no accounts: one
     person)."""
     return access.user.username if access is not None else ""
+
+
+def _fontDataAt(repoPath, head: str) -> dict:
+    """The ``font-data.json`` of a commit ({} without one). For a thread."""
+    store = GitRepoStore.open(repoPath)
+    try:
+        try:
+            fontData = json.loads(store.read_file(head, versionglyph.FONT_DATA))
+        except KeyError:
+            fontData = {}
+    finally:
+        store.close()
+    return fontData if isinstance(fontData, dict) else {}
+
+
+def _combinationsRefusal(repoPath, head: str) -> str | None:
+    """:data:`fontra_hive.export.TOO_MANY_COMBINATIONS` when the font at
+    ``head`` cannot be written to Glyphs, one file per combination of the
+    values of its discrete axes (audit G2-1). For a thread."""
+    from . import export
+
+    return export.combinations_refusal(_fontDataAt(repoPath, head))
+
+
+def _glyphsFile(repoPath, head: str, stem: str) -> dict:
+    """The body of :meth:`DevHiveProjectManager.glyphsFileHandler`, run in a
+    thread (the history's executor)."""
+    from . import export, glyphssettings as gs
+
+    store = GitRepoStore.open(repoPath)
+    try:
+        template = bool(store.glyphs_template(head))
+    finally:
+        store.close()
+    fontData = _fontDataAt(repoPath, head)
+    customData = fontData.get("customData") or {}
+    instances = customData.get(gs.INSTANCES)
+    parameters = len(customData.get(gs.CUSTOM_PARAMETERS) or [])
+    for source in (fontData.get("sources") or {}).values():
+        if isinstance(source, dict):
+            parameters += len((source.get("customData") or {}).get(gs.CUSTOM_PARAMETERS) or [])
+    body = {
+        "template": template,
+        "files": [],
+        "instances": len(instances) if isinstance(instances, list) else None,
+        "customParameters": parameters,
+    }
+    if not template:
+        try:
+            body["files"] = gs.exported_files(fontData, stem)
+        except export.TooManyCombinations as error:
+            body["refused"] = str(error)
+    return body
 
 
 def brought_back(domain: str, source: str, target: str) -> str:

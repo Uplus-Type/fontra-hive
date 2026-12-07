@@ -112,7 +112,9 @@ INTERRUPTED_MESSAGE = "The server stopped during the run."
 # Why a run ended so, when its state does not say: the server reads only these.
 REFUSED_FEATURES = "refused-features"  # feature code that includes other files
 STOPPED = "stopped"  # the process ended without a result: killed, or crashed
-REASONS = frozenset({REFUSED_FEATURES, STOPPED})
+# discrete axes with too many combinations for the export to Glyphs (G2-1)
+REFUSED_COMBINATIONS = "refused-combinations"
+REASONS = frozenset({REFUSED_FEATURES, STOPPED, REFUSED_COMBINATIONS})
 STATES = frozenset(
     {SUCCEEDED, INVALID, DENIED, FAILED, TIMEOUT, TOO_LARGE, OUT_OF_MEMORY}
 )
@@ -1016,18 +1018,31 @@ class _Provenance:
             self.sent[kind] = len(records)
 
 
-def _refusedFeatures(error: BaseException, depth: int = 0) -> bool:
-    """Whether ``error`` is, or comes from, refused feature code."""
-    from .export import FeaturesRefused
-
-    if isinstance(error, FeaturesRefused):
+def _comesFrom(error: BaseException, kind: type, depth: int = 0) -> bool:
+    """Whether ``error`` is, or comes from, an exception of ``kind``."""
+    if isinstance(error, kind):
         return True
     if depth > 10:
         return False
     if isinstance(error, BaseExceptionGroup):
-        return any(_refusedFeatures(e, depth + 1) for e in error.exceptions)
+        return any(_comesFrom(e, kind, depth + 1) for e in error.exceptions)
     cause = error.__cause__ or error.__context__
-    return cause is not None and _refusedFeatures(cause, depth + 1)
+    return cause is not None and _comesFrom(cause, kind, depth + 1)
+
+
+def _refusedFeatures(error: BaseException, depth: int = 0) -> bool:
+    """Whether ``error`` is, or comes from, refused feature code."""
+    from .export import FeaturesRefused
+
+    return _comesFrom(error, FeaturesRefused, depth)
+
+
+def _refusedCombinations(error: BaseException) -> bool:
+    """Whether ``error`` is, or comes from, discrete axes with too many
+    combinations for the export to Glyphs (audit G2-1)."""
+    from .export import TooManyCombinations
+
+    return _comesFrom(error, TooManyCombinations)
 
 
 async def _execute(
@@ -1083,6 +1098,10 @@ async def _execute(
             from .export import FEATURES_REFUSED
 
             return INVALID, FEATURES_REFUSED, REFUSED_FEATURES
+        if _refusedCombinations(error):
+            from .export import TOO_MANY_COMBINATIONS
+
+            return INVALID, TOO_MANY_COMBINATIONS, REFUSED_COMBINATIONS
         sentence = actionSentence(error)
         if sentence:
             logger.warning("the run stopped: %s", sentence)  # no trace

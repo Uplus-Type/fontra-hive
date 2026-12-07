@@ -389,8 +389,10 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   `alignment = -1`); nothing is written into the project. A font with a
   discrete axis is downloaded as one `.glyphs` per value (per combination),
   zipped (`<name>-glyphs.zip`, each `<name>-<axis>-<value>.glyphs` with all
-  the font has in common). Its TTF and WOFF2 are still compiled from the
-  package, not from that `.glyphs`. Fontra has no glyph order: a skeleton
+  the font has in common), at most 64 files (`export.MAX_COMBINATIONS`; a
+  value given twice counts once): beyond, the Download, the GlyphsApp panel
+  and `glyphs-file` refuse with one sentence. Its TTF and WOFF2 are still
+  compiled from the package, not from that `.glyphs`. Fontra has no glyph order: a skeleton
   follows `public.glyphOrder` when the font has it (a UFO's), with the
   *glyphOrder* parameter, else Glyphs' standard order (category,
   subcategory, script, Unicode); a font with template keeps the template's.
@@ -921,6 +923,7 @@ a merge writes in the font.
 | Resolving a selection | exact: a range is looked up among the font's code points (the cmap sorted, by bisection), the ranges of a list or a Unicode rule merged first, so the cost follows the font, not the ranges | — |
 | The merge preview, and preparing a merge (`dryRun` included) | `MERGE_SECONDS` = 60 s | 503 with a sentence; nothing is written while a merge is prepared, and the commit after the checks is not timed |
 | A font diff (`font-diff`), a drawing (`glyph-outline`) | `FONT_DIFF_SECONDS`, `GLYPH_OUTLINE_SECONDS` = 20 s | 503 with a sentence |
+| The Glyphs files of a font with discrete axes (the Download, `glyphs-file`, the GlyphsApp panel) | `export.MAX_COMBINATIONS` = 64 combinations of their values, counted before any is built; `glyphs-file` in the history's places, `GLYPHS_FILE_SECONDS` = 20 s | 422 for the Download, `refused` in `glyphs-file` and in the panel, with one sentence: "The discrete axes of this font make more than 64 combinations of values: …" |
 | The history's places (`historywork.py`) | `PER_PERSON` = 2 computations per person among `THREADS` = 3; the merges (previews, preparation, commits, what a branch has left) in `HEAVY_THREADS` = 2 of their own | 429; a computation that outran its time limit keeps its place until its thread really ends; however many people merge, the history, the font diffs and the drawings keep their threads |
 
 A file of `glyphs/` is found in the folder's list, read once per tree and

@@ -158,6 +158,16 @@ def test_the_lines_about_the_exported_files(page):
     assert js(page, "G.bracketNotice('dollar', {Weight: [600, 900]}, args[0])", WEIGHT) == "Beyond 600, dollar [600] is used"
 
 
+def test_too_many_combinations_are_said_as_the_download_says_them(page):
+    """Audit G2-1: beyond export.MAX_COMBINATIONS, the route names no file
+    and says why; the panel says the server's sentence, the Download's."""
+    from fontra_hive.export import TOO_MANY_COMBINATIONS
+
+    answer = {"template": False, "files": [], "instances": None, "customParameters": 0,
+              "refused": TOO_MANY_COMBINATIONS}
+    assert js(page, "G.fileNotes(args[0])", answer) == [TOO_MANY_COMBINATIONS]
+
+
 # --- the panel ------------------------------------------------------------------------
 
 

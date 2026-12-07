@@ -81,6 +81,14 @@ FEATURES_REFUSED = "Feature code can only include files from the project."
 EXPORT_IN_PROGRESS = "You already have an export in progress."
 # The longest report of an export to Glyphs the Download panel is told.
 SUMMARY_CHARACTERS = 300
+# A font with discrete axes is written as one Glyphs file per combination of
+# their values: at most this many (security audit G2-1). Beyond, the
+# Download, the glyphs-file route and the GlyphsApp panel say this sentence.
+MAX_COMBINATIONS = 64
+TOO_MANY_COMBINATIONS = (
+    f"The discrete axes of this font make more than {MAX_COMBINATIONS} combinations "
+    f"of values: Hive writes at most {MAX_COMBINATIONS} Glyphs files, one per combination."
+)
 
 _INCLUDE = r"include(?:\s|#[^\r\n]*)*\(([^)]*)"
 _ANY_INCLUDE = re.compile(_INCLUDE, re.IGNORECASE)
@@ -91,6 +99,11 @@ _DRIVE = re.compile(r"[A-Za-z]:")
 
 class FeaturesRefused(Exception):
     """Feature code that this server does not compile."""
+
+
+class TooManyCombinations(Exception):
+    """The discrete axes of a font make more than :data:`MAX_COMBINATIONS`
+    combinations of values (its text: :data:`TOO_MANY_COMBINATIONS`)."""
 
 
 class FontcFailed(Exception):
@@ -149,6 +162,8 @@ def failure_message(result) -> str:
 
     if result.reason == runner.REFUSED_FEATURES:
         return FEATURES_REFUSED
+    if result.reason == runner.REFUSED_COMBINATIONS:
+        return TOO_MANY_COMBINATIONS
     if result.state == runner.TIMEOUT:
         return EXPORT_TOO_LONG
     if result.reason == runner.STOPPED:
@@ -619,17 +634,73 @@ async def build(
     return result
 
 
+def _value_key(value):
+    """Two values of a discrete axis that are one (1 and 1.0): one key."""
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError):
+        return repr(value)
+
+
+def discrete_values(default, values, limit: int = MAX_COMBINATIONS + 1) -> list:
+    """The values of a discrete axis as the export takes them: its default
+    first, then the others in their order, each once (a value given twice
+    would make two files of the same name). At most ``limit`` (beyond
+    :data:`MAX_COMBINATIONS`, the count is all that matters)."""
+    found, seen = [], set()
+    for value in [default, *(values if isinstance(values, (list, tuple)) else ())]:
+        key = _value_key(value)
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(value)
+        if len(found) >= limit:
+            break
+    return found
+
+
+def check_combinations(valueLists) -> int:
+    """How many combinations the values of the discrete axes make
+    (``valueLists``: one list per axis, :func:`discrete_values`); raises
+    :class:`TooManyCombinations` beyond :data:`MAX_COMBINATIONS`, before any
+    is built."""
+    count = 1
+    for values in valueLists:
+        count *= max(len(values), 1)
+        if count > MAX_COMBINATIONS:
+            raise TooManyCombinations(TOO_MANY_COMBINATIONS)
+    return count
+
+
+def combinations_refusal(fontData: dict) -> str | None:
+    """:data:`TOO_MANY_COMBINATIONS` when the discrete axes of a font
+    (``fontData``: its ``font-data.json``) make too many combinations for
+    the export to Glyphs, else None. Pure: no Fontra needed."""
+    axes = (fontData.get("axes") or {}).get("axes") if isinstance(fontData, dict) else None
+    discrete = [a for a in axes or [] if isinstance(a, dict) and "values" in a]
+    try:
+        check_combinations(discrete_values(a.get("defaultValue"), a.get("values")) for a in discrete)
+    except TooManyCombinations as error:
+        return str(error)
+    return None
+
+
 def discrete_combinations(axes) -> list[dict]:
     """Every combination of the values of the discrete axes (``axes``:
     Fontra's), as user locations, the defaults first: ``[{axis: value}]``;
-    ``[]`` without discrete axis."""
+    ``[]`` without discrete axis. :class:`TooManyCombinations` beyond
+    :data:`MAX_COMBINATIONS`."""
     from fontra.core.classes import DiscreteFontAxis
 
-    discrete = [a for a in axes if isinstance(a, DiscreteFontAxis)]
+    discrete = [
+        (axis.name, discrete_values(axis.defaultValue, axis.values))
+        for axis in axes
+        if isinstance(axis, DiscreteFontAxis)
+    ]
+    check_combinations(values for _, values in discrete)
     combinations = [{}]
-    for axis in discrete:
-        values = [axis.defaultValue] + [v for v in axis.values if v != axis.defaultValue]
-        combinations = [{**c, axis.name: v} for c in combinations for v in values]
+    for name, values in discrete:
+        combinations = [{**c, name: v} for c in combinations for v in values]
     return combinations if discrete else []
 
 
@@ -810,7 +881,12 @@ async def _build_glyphs(
         for combination in combinations:
             name = combination_stem(stem, combination)
             package = await instantiated(source, combination, out / "discrete" / f"{name}.fontra")
-            written, report = await _write_glyphs(package, out / "glyphs", name)
+            try:
+                written, report = await _write_glyphs(package, out / "glyphs", name)
+            finally:
+                # Each copy is a whole package, template included: gone
+                # once its file is written, not at the end (audit G2-1).
+                shutil.rmtree(package, ignore_errors=True)
             files.append(written)
             reports.append(report)
             seconds += report.seconds

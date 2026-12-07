@@ -655,10 +655,13 @@ export function glyphRefusal(capabilities) {
 }
 
 // The panel's lines about the exported files (glyphs-file route):
-// D16, and the default master when it is not the first of a file.
+// D16, and the default master when it is not the first of a file. Too many
+// combinations of the values of the discrete axes: the server's sentence,
+// the same as the Download's (audit G2-1).
 export function fileNotes(answer) {
   const notes = [];
   if (!answer) return notes;
+  if (typeof answer.refused === "string" && answer.refused) notes.push(answer.refused);
   for (const file of answer.files || []) {
     if (file.default && file.masters?.length && file.masters[0] !== file.default) {
       notes.push(

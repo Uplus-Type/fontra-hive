@@ -889,8 +889,11 @@ def exported_files(fontData: dict, stem: str) -> list[dict]:
     ``masters`` the names of its masters in the file's order (the sources
     that are not sparse, in the package's order, by id with discrete axes),
     ``default`` the name of the default
-    master (None: none at the default). Pure: no Fontra needed."""
-    from .export import combination_stem
+    master (None: none at the default). Pure: no Fontra needed.
+    :class:`fontra_hive.export.TooManyCombinations` beyond
+    :data:`fontra_hive.export.MAX_COMBINATIONS` files, before any is
+    named (audit G2-1); each value of an axis counts once."""
+    from .export import check_combinations, combination_stem, discrete_values
 
     allAxes = [a for a in (fontData.get("axes") or {}).get("axes") or [] if isinstance(a, dict)]
     continuous = [a for a in allAxes if "values" not in a]
@@ -899,10 +902,10 @@ def exported_files(fontData: dict, stem: str) -> list[dict]:
     def to_source(axis, value):
         return number(interpolate(axis.get("mapping") or [], value)) if axis.get("mapping") else number(value)
 
+    valueLists = [discrete_values(axis.get("defaultValue"), axis.get("values")) for axis in discrete]
+    check_combinations(valueLists)
     combinations = [{}]
-    for axis in discrete:
-        default = axis.get("defaultValue")
-        values = [default] + [v for v in axis.get("values") or [] if v != default]
+    for axis, values in zip(discrete, valueLists):
         combinations = [{**c, axis["name"]: v} for c in combinations for v in values]
     sources = [
         (sourceId, source)
