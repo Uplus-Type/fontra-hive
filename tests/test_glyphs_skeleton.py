@@ -90,19 +90,29 @@ def test_hivetest_without_its_template(tmp_path):
     assert [i["name"] for i in data["instances"]] == ["Light", "Regular", "Bold"]
     names = [p["name"] for p in data["customParameters"]]
     assert "fsType" in names and "Use Typo Metrics" in names
+    # HiveTest has no Axis Mappings: glyphsLib makes the axis' mapping from
+    # its instances' weight classes, Fontra keeps it, the skeleton writes it.
+    mappings = next(p for p in data["customParameters"] if p["name"] == "Axis Mappings")
+    assert mappings["value"] == {"wght": {"300": 300, "400": 600, "700": 900}}
     for master in data["fontMaster"]:
-        assert {p["name"] for p in master["customParameters"]} == {"typoAscender", "typoDescender"}
+        names = {p["name"] for p in master["customParameters"]}
+        assert names == {"Axis Location", "typoAscender", "typoDescender"}
     # The bracket layers are bracket layers again; H.draft is not exported.
     glyphs = {g["glyphname"]: g for g in data["glyphs"]}
     assert "dollar.BRACKET.varAlt01" not in glyphs
+    brackets = [L for L in glyphs["dollar"]["layers"] if "associatedMasterId" in L]
+    assert len(brackets) == 2
+    assert all(L["attr"] == {"axisRules": [{"min": 600}]} for L in brackets)
     assert glyphs["H.draft"].get("export") == 0
     assert all(shape.get("alignment") is not None for shape in components(data))
 
 
 def test_hivetest_without_its_template_compiles_to_the_same_drawing(tmp_path):
     """glyf, gvar, hmtx, cmap, GSUB, GPOS: the same as the binary of
-    HiveTest.glyphs. The other tables that differ are printed, for the
-    journal (one line each there)."""
+    HiveTest.glyphs, the same glyphs in the order of the .fontra (the
+    template's glyphOrder parameter is not a setting: the skeleton has the
+    package's order), compared in the original's order. The other tables
+    that differ are printed, for the journal (one line each there)."""
     needs_glyphs()
     fontc = find_fontc()
     if fontc is None:
@@ -112,11 +122,24 @@ def test_hivetest_without_its_template_compiles_to_the_same_drawing(tmp_path):
     skeleton_export(package, out)
     compile_with_fontc(fontc, HIVETEST, tmp_path / "original.ttf")
     compile_with_fontc(fontc, out, tmp_path / "skeleton.ttf")
-    original, skeleton = tables(tmp_path / "original.ttf"), tables(tmp_path / "skeleton.ttf")
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.reorderGlyphs import reorderGlyphs
+
+    order = TTFont(str(tmp_path / "original.ttf")).getGlyphOrder()
+    font = TTFont(str(tmp_path / "skeleton.ttf"))
+    assert sorted(font.getGlyphOrder()) == sorted(order)
+    reorderGlyphs(font, order)
+    font.save(str(tmp_path / "skeleton-reordered.ttf"))
+    original = tables(tmp_path / "original.ttf")
+    skeleton = tables(tmp_path / "skeleton-reordered.ttf")
     for tag in ("GlyphOrder", "glyf", "gvar", "hmtx", "cmap", "GSUB", "GPOS"):
         assert original.get(tag) == skeleton.get(tag), tag
     others = sorted(t for t in set(original) | set(skeleton) if original.get(t) != skeleton.get(t))
     print(f"\n[HiveTest without template] other tables built differently: {others}")
+    from test_glyphs_settings import changed_lines
+
+    for tag in others:
+        print(f"  {tag}: {changed_lines(original.get(tag) or [], skeleton.get(tag) or [])}")
 
 
 # --- a font born in Hive -------------------------------------------------------------------

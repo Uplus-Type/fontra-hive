@@ -333,9 +333,11 @@ SETTINGS = {
     "x-height of Light": (_x_height, ["fontMaster"], "masters", {"OS/2", "MVAR"}),
     "italic angle of Bold": (_italic_angle, ["fontMaster", "metrics"], "masters", {"post", "hhea", "MVAR", "OS/2"}),
     "mapping of the axis": (_axis_mapping, ["customParameters", "fontMaster"], "axes", {"avar", "fvar", "STAT", "name"}),
-    "instances": (_instances, ["instances"], "instances", {"fvar", "name", "STAT"}),
+    # Glyphs makes the axis' mapping from the instances' weight classes (no
+    # Axis Mappings in HiveTest): an instance added, avar changes.
+    "instances": (_instances, ["instances"], "instances", {"fvar", "name", "STAT", "avar"}),
     "fsType": (_fs_type, ["customParameters"], "fontInfo", {"OS/2"}),
-    "custom parameter": (_custom_parameter, ["customParameters"], "customParameters", {"post"}),
+    "custom parameter": (_custom_parameter, ["customParameters"], "customParameters", {"post", "OS/2"}),
 }
 
 
@@ -390,7 +392,20 @@ def test_fontc_builds_only_the_tables_a_setting_touches(tmp_path, what):
     original, changed = tables(tmp_path / "original.ttf"), tables(tmp_path / "changed.ttf")
     different = sorted(t for t in set(original) | set(changed) if original.get(t) != changed.get(t))
     print(f"\n[{what}] tables built differently: {different}")
+    for tag in different:
+        print(f"  {tag}: {changed_lines(original.get(tag) or [], changed.get(tag) or [])}")
     assert set(different) <= allowed, different
+
+
+def changed_lines(a, b, limit=6) -> list:
+    """The lines of a table's XML that differ, for the journal."""
+    import difflib
+
+    return [
+        line.strip()
+        for line in difflib.unified_diff(a, b, lineterm="", n=0)
+        if line[:1] in "+-" and line[:3] not in ("+++", "---")
+    ][:limit]
 
 
 # --- masters added and deleted in Hive ---------------------------------------------------

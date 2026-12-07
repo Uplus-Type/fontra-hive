@@ -647,28 +647,121 @@ def combination_stem(stem: str, combination: dict) -> str:
 
 async def instantiated(source: pathlib.Path, location: dict, destination: pathlib.Path) -> pathlib.Path:
     """The font of ``source`` at ``location`` (user values of discrete
-    axes), without those axes: a ``.fontra`` package at ``destination``
-    (Fontra's *instantiate* filter). The template kept at import, if any,
-    goes with it: each file has all that the font has in common."""
+    axes), without those axes: a ``.fontra`` package at ``destination``, a
+    copy of ``source`` (its template too, if any: each file has all that
+    the font has in common) where only the font sources at these values
+    stay, and the glyph sources at them, their kerning columns and the
+    rules that hold there. Sources keep their ids, names and sparseness
+    (Fontra's *instantiate* filter would make a sparse source a master).
+    A glyph without a source at these values keeps those at the defaults."""
+    from dataclasses import replace
+    from functools import partial
+
     from fontra.backends import getFileSystemBackend
-    from fontra.workflow.workflow import Workflow
+    from fontra.workflow.actions.axes import (
+        filterConditionalSubstitutions,
+        filterSubstitutionCondition,
+    )
 
-    from . import glyphsexport
+    from .glyphssettings import interpolate, same
 
-    source = source.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    sourceBackend = getFileSystemBackend(source)
-    steps = [
-        dict(filter="instantiate", location=dict(location)),
-        dict(output="fontra-write", destination=destination.name),
-    ]
-    workflow = Workflow(config=dict(steps=steps), parentDir=source.parent)
-    async with workflow.endPoints(sourceBackend) as endPoints:
-        for output in endPoints.outputs:
-            await output.process(destination.parent, continueOnError=False)
-    template = source / glyphsexport.TEMPLATE_FOLDER
-    if glyphsexport.template_in(source) is not None:
-        shutil.copytree(template, destination / glyphsexport.TEMPLATE_FOLDER)
+    if destination.exists():
+        shutil.rmtree(destination)
+    shutil.copytree(source, destination)
+    backend = getFileSystemBackend(destination)
+    try:
+        axes = await backend.getAxes()
+        byName = {a.name: a for a in axes.axes}
+
+        def to_source(axis, value):
+            return interpolate(axis.mapping, value) if axis.mapping else value
+
+        pinned = {name: to_source(byName[name], v) for name, v in location.items()}
+        defaults = {a.name: to_source(a, a.defaultValue) for a in axes.axes}
+
+        def at(loc, where):
+            return all(same(loc.get(n, defaults[n]), v) for n, v in where.items())
+
+        def strip(loc):
+            return {k: v for k, v in loc.items() if k not in pinned}
+
+        sources = await backend.getSources()
+        kept = {
+            sid: replace(s, location=strip(s.location))
+            for sid, s in sources.items()
+            if at(s.location, pinned)
+        }
+        await backend.putAxes(
+            replace(
+                axes,
+                axes=[a for a in axes.axes if a.name not in pinned],
+                mappings=[
+                    m
+                    for m in axes.mappings
+                    if not (set(m.inputLocation) | set(m.outputLocation)) & set(pinned)
+                ],
+            )
+        )
+        await backend.putSources(kept)
+        kerning = await backend.getKerning()
+        if kerning:
+            newKerning = {}
+            for kind, table in kerning.items():
+                keep = [i for i, sid in enumerate(table.sourceIdentifiers) if sid in kept]
+                newKerning[kind] = replace(
+                    table,
+                    sourceIdentifiers=[table.sourceIdentifiers[i] for i in keep],
+                    values={
+                        left: {right: [v[i] for i in keep] for right, v in rights.items()}
+                        for left, rights in table.values.items()
+                    },
+                )
+            await backend.putKerning(newKerning)
+        substitutions = await backend.getConditionalSubstitutions()
+        if substitutions.rules:
+            await backend.putConditionalSubstitutions(
+                filterConditionalSubstitutions(
+                    substitutions, partial(filterSubstitutionCondition, pinned)
+                )
+            )
+        glyphMap = await backend.getGlyphMap()
+        defaultPins = {n: defaults[n] for n in pinned}
+        for name, codePoints in glyphMap.items():
+            glyph = await backend.getGlyph(name)
+            if glyph is None:
+                continue
+
+            def full(s):
+                base = sources[s.locationBase].location if s.locationBase in sources else {}
+                return {**base, **s.location}
+
+            chosen = [s for s in glyph.sources if at(full(s), pinned)]
+            if not chosen:
+                chosen = [s for s in glyph.sources if at(full(s), defaultPins)]
+            keepNames = {s.layerName for s in chosen}
+            dropped = {s.layerName for s in glyph.sources} - keepNames
+            newSources = [replace(s, location=strip(s.location)) for s in chosen]
+            for s in newSources:
+                if s.locationBase is not None and s.locationBase not in kept:
+                    # its font source is off these values: at its place, explicitly
+                    base = sources.get(s.locationBase)
+                    newSources[newSources.index(s)] = replace(
+                        s,
+                        locationBase=None,
+                        location={**strip(base.location if base else {}), **s.location},
+                    )
+            layers = {
+                n: L
+                for n, L in glyph.layers.items()
+                if n not in dropped and n.split("^", 1)[0] not in dropped
+            }
+            if newSources != glyph.sources or layers != glyph.layers:
+                await backend.putGlyph(
+                    name, replace(glyph, sources=newSources, layers=layers), list(codePoints)
+                )
+    finally:
+        await backend.aclose()
     return destination
 
 
