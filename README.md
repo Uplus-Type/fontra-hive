@@ -320,6 +320,31 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   project then has no repository (`GET …/repository` says so without
   creating one), and its page offers to import again or start with an empty
   font instead of opening on an empty font.
+- **Fonts from Glyphs.** A `.glyphs` (or a zipped `.glyphspackage`) is kept
+  in the project under `hive/glyphs/` (the template the font is exported to
+  Glyphs into), and a pass after the conversion
+  (`fontra_hive.glyphsimport`) puts into the `.fontra` what Fontra's model
+  leaves out: glyphs not exported → `public.skipExportGlyphs` in the font's
+  custom data; bracket layers → a glyph `<base>.BRACKET.varAlt01` (the name
+  fontc gives it; a source per master, an implicit one copied from a master
+  without a bracket layer), a rule in *Conditional substitutions* (`rvrn`)
+  and `com.fontrahive.bracket` in the replacement's custom data (parent,
+  layers of origin, `axisRules`, implicit sources); colors → development
+  statuses (one definition per color the font uses, labelled with Glyphs'
+  name, a status on each source); metrics keys →
+  `com.fontrahive.metricsKeys` (`{left, right, width}`) in the custom data
+  of the glyph, and of a source for a layer's keys. *Glyphs (.glyphs)* in
+  the Download writes all of it back (`fontra_hive.glyphsexport`): a font
+  imported then exported is the file it came from. Its TTF and WOFF2 are
+  compiled by fontc from that `.glyphs`, as Glyphs compiles it (instances,
+  custom parameters, brackets), the package itself taking over if fontc
+  stops. **Import into a new branch…** (Branches menu, admins;
+  `POST …/import?branch=<name>`) makes a new branch from the head of the
+  default branch with the uploaded font and its Glyphs source: the way back
+  from production, merged in part (*Font settings only*, *Kerning only*,
+  some glyphs). A project imported from Glyphs before this pass catches up
+  the same way: its `.glyphs` into a new branch, then *Font settings only*
+  and the glyphs wanted back.
 - Signing in: `/` is the sign-in page (username or email, password);
   `/invitation#<token>` accepts an invitation and creates the account (the
   only way to sign up); `/forgot-password` and `/reset-password#<token>` do
