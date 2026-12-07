@@ -924,6 +924,7 @@ a merge writes in the font.
 | The merge preview, and preparing a merge (`dryRun` included) | `MERGE_SECONDS` = 60 s | 503 with a sentence; nothing is written while a merge is prepared, and the commit after the checks is not timed |
 | A font diff (`font-diff`), a drawing (`glyph-outline`) | `FONT_DIFF_SECONDS`, `GLYPH_OUTLINE_SECONDS` = 20 s | 503 with a sentence |
 | The Glyphs files of a font with discrete axes (the Download, `glyphs-file`, the GlyphsApp panel) | `export.MAX_COMBINATIONS` = 64 combinations of their values, counted before any is built; `glyphs-file` in the history's places, `GLYPHS_FILE_SECONDS` = 20 s | 422 for the Download, `refused` in `glyphs-file` and in the panel, with one sentence: "The discrete axes of this font make more than 64 combinations of values: …" |
+| The metrics keys (`metrics`, `metrics/update`) | in the history's places (below), identical requests shared; `METRICS_SECONDS` = 60 s | 429 beyond the person's places; 503 with a sentence beyond the time |
 | The history's places (`historywork.py`) | `PER_PERSON` = 2 computations per person among `THREADS` = 3; the merges (previews, preparation, commits, what a branch has left) in `HEAVY_THREADS` = 2 of their own | 429; a computation that outran its time limit keeps its place until its thread really ends; however many people merge, the history, the font diffs and the drawings keep their threads |
 
 A file of `glyphs/` is found in the folder's list, read once per tree and

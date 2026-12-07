@@ -3637,11 +3637,15 @@ class DevHiveProjectManager(CommentRoutesMixin):
         the panel (the selected glyph) and for *Update metrics* of a
         selection; without it, every glyph that has a key (the preview of
         *Update metrics* for the whole font). Nothing is written: whoever can
-        read the project sees the same as the glyphs they can open."""
+        read the project sees the same as the glyphs they can open.
+
+        Computed in the history's executor (HistoryWork: its limit per
+        person, 429 beyond; identical requests shared; METRICS_SECONDS),
+        never in the pool of push, pull, import and Try (audit G2-3)."""
         from . import metricskeys
 
         name = request.match_info["name"]
-        repoPath, _ = await self._project(request, name, "read")
+        repoPath, access = await self._project(request, name, "read")
         branch = request.query.get("branch", DEFAULT_BRANCH)
         asked = None
         if "glyphs" in request.query:
@@ -3658,22 +3662,25 @@ class DevHiveProjectManager(CommentRoutesMixin):
         fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
         if fontHandler is not None:
             fontHandler.backend.flush()  # what the editor shows, pending edits too
-
-        def work():
-            store = GitRepoStore.open(repoPath)
-            try:
-                head = store.head(branch)
-                if head is None:
-                    return None
-                report, _ = metricskeys.compute(store, head, asked)
-                return head, report
-            finally:
-                store.close()
-
-        found = await asyncio.get_running_loop().run_in_executor(None, work)
-        if found is None:
+        store = GitRepoStore.open(repoPath)
+        try:
+            head = store.head(branch)
+        finally:
+            store.close()
+        if head is None:
             raise web.HTTPNotFound(text=f"No branch {branch!r}.")
-        head, report = found
+        try:
+            report = await self.historyWork.run(
+                _person(access),
+                ("metrics", str(repoPath), head, None if asked is None else tuple(asked)),
+                _metricsReport,
+                repoPath,
+                head,
+                asked,
+                timeout=METRICS_SECONDS,
+            )
+        except TooLong:
+            raise web.HTTPServiceUnavailable(text=METRICS_TOO_LONG)
         return web.json_response({"branch": branch, "head": head, **report.as_json()})
 
     async def metricsUpdateHandler(self, request: web.Request) -> web.Response:
@@ -3684,7 +3691,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
         receive a restoration, and *Restore* in *Font history* brings it
         back (⌘Z does not). For whoever may edit the glyphs of the branch.
         The commit is made against the head it was computed on; if someone
-        committed meanwhile, it is computed again."""
+        committed meanwhile, it is computed again. The computation runs in
+        the history's executor, as the preview's (audit G2-3)."""
         from . import metricskeys
 
         name = request.match_info["name"]
@@ -3700,14 +3708,6 @@ class DevHiveProjectManager(CommentRoutesMixin):
         backend = fontHandler.backend if fontHandler is not None else None
         store = backend.store if backend is not None else GitRepoStore.open(repoPath)
 
-        def work(head):
-            reader = GitRepoStore.open(repoPath)
-            try:
-                report, provider = metricskeys.compute(reader, head)
-                return metricskeys.glyph_changes(provider, report), report
-            finally:
-                reader.close()
-
         try:
             for attempt in range(3):
                 if backend is not None:
@@ -3715,9 +3715,17 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 head = store.head(branch)
                 if head is None:
                     raise web.HTTPNotFound(text=f"No branch {branch!r}.")
-                changes, report = await asyncio.get_running_loop().run_in_executor(
-                    None, work, head
-                )
+                try:
+                    changes, report = await self.historyWork.run(
+                        _person(access),
+                        ("metrics-update", str(repoPath), head),
+                        _metricsChanges,
+                        repoPath,
+                        head,
+                        timeout=METRICS_SECONDS,
+                    )
+                except TooLong:
+                    raise web.HTTPServiceUnavailable(text=METRICS_TOO_LONG)
                 if not changes:
                     return web.json_response(
                         {
@@ -3871,6 +3879,13 @@ GLYPH_OUTLINE_SECONDS = 20
 # (route glyphs-file, audit G2-1): the files are bounded by
 # export.MAX_COMBINATIONS, this is the safety net.
 GLYPHS_FILE_SECONDS = 20
+# How long computing the metrics keys of a branch may take (routes metrics
+# and metrics/update, audit G2-3), in the history's places: the preview of
+# Update metrics for a whole font reads every glyph that has a key.
+METRICS_SECONDS = 60
+METRICS_TOO_LONG = (
+    "Computing the metrics keys of this font takes too long. Try again in a moment."
+)
 # How long a merge preview, or preparing a merge (dryRun or not), may take
 # (audit R2D-2): a selection has a budget of its own (mergeselect.check_size),
 # this is the safety net. The commit after it is not timed: it writes.
@@ -4044,6 +4059,33 @@ def _combinationsRefusal(repoPath, head: str) -> str | None:
     from . import export
 
     return export.combinations_refusal(_fontDataAt(repoPath, head))
+
+
+def _metricsReport(repoPath, head: str, asked: list[str] | None):
+    """The body of :meth:`DevHiveProjectManager.metricsHandler`, run in a
+    thread (the history's executor): the report of ``asked`` (None: every
+    glyph that has a key) at ``head``."""
+    from . import metricskeys
+
+    store = GitRepoStore.open(repoPath)
+    try:
+        report, _ = metricskeys.compute(store, head, asked)
+    finally:
+        store.close()
+    return report
+
+
+def _metricsChanges(repoPath, head: str):
+    """What *Update metrics* writes at ``head``, ``(changes, report)``; run
+    in a thread (the history's executor)."""
+    from . import metricskeys
+
+    store = GitRepoStore.open(repoPath)
+    try:
+        report, provider = metricskeys.compute(store, head)
+        return metricskeys.glyph_changes(provider, report), report
+    finally:
+        store.close()
 
 
 def _glyphsFile(repoPath, head: str, stem: str) -> dict:
