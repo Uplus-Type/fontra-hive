@@ -335,6 +335,7 @@ def write_package(folder, data=CASES):
                     "minValue": axis["min"],
                     "defaultValue": axis["default"],
                     "maxValue": axis["max"],
+                    **({"mapping": axis["mapping"]} if axis.get("mapping") else {}),
                 }
             ]
         },
@@ -490,3 +491,90 @@ def test_what_update_writes_is_what_the_calculation_says(store):
     assert measured == (70, 70, 240)
     assert run(again.measure("u", (("weight", 900),))) == (90, 70, 580)
     assert run(again.measure("Hdot", (("weight", 100),))) == (70, 70, 730)
+
+
+# --- a font with an avar (the weight of the user is not the weight of the drawing) -----------
+
+# Weight 300-700 for the user, 300-900 for the drawing: 300 → 300, 400 → 600,
+# 700 → 900; the masters are drawn at 300 and 900, as HiveTest is.
+AVAR = {
+    "axis": {"name": "weight", "min": 300, "default": 300, "max": 700, "mapping": [[300, 300], [400, 600], [700, 900]]},
+    "sources": {"light": {"name": "Light", "weight": 300}, "bold": {"name": "Bold", "weight": 900}},
+    "glyphs": {
+        "H": {
+            "layers": {
+                "light": {"ink": [20, 610], "width": 650},
+                "bold": {"ink": [40, 690], "width": 730},
+            }
+        },
+        "I": {
+            "keys": {"left": "=H", "right": "=H"},
+            "layers": {
+                "light": {"ink": [20, 70], "width": 110},
+                "bold": {"ink": [40, 170], "width": 210},
+            },
+        },
+        "Blank": {"layers": {"light": {"width": 500}, "bold": {"width": 780}}},
+        "J": {
+            "keys": {"left": "=Blank", "right": "=Blank"},
+            "layers": {
+                "light": {"ink": [20, 70], "width": 110},
+                "bold": {"ink": [40, 170], "width": 210},
+            },
+        },
+    },
+}
+
+
+@pytest.fixture
+def avar_store(tmp_path):
+    pytest.importorskip("fontra")
+    from fontra_hive.gitstore import GitRepoStore, Signature
+
+    package = write_package(tmp_path / "avar.fontra", AVAR)
+    store = GitRepoStore.create(tmp_path / "Avar.git")
+    store.import_directory(package, message="Import", author=Signature("Import", "import@example.com"))
+    yield store
+    store.close()
+
+
+def test_a_master_is_measured_where_it_is_drawn_with_an_avar(avar_store):
+    """The Bold master is at 900 in the drawing, 700 for the user: H there
+    has its own margins (40 and 40), not those of another place."""
+    provider = mk.StoreProvider(avar_store, avar_store.head("main"))
+    assert run(provider.measure("H", (("weight", 300),))) == (20, 40, 650)
+    assert run(provider.measure("H", (("weight", 900),))) == (40, 40, 730)
+    sources = run(provider.sources("I"))
+    assert [s.location for s in sources] == [(("weight", 300),), (("weight", 900),)]
+
+
+def test_a_font_with_an_avar_follows_its_keys(avar_store):
+    """I follows H on both masters: nothing out of sync, and the target of
+    the right side in Bold is H's right side there (40), not a width."""
+    provider = mk.StoreProvider(avar_store, avar_store.head("main"))
+    report = run(mk.build_report(provider, ["I"]))
+    assert not report.changes and not report.problems
+    calculator = mk.Calculator(provider)
+    bold = next(s for s in run(calculator._sources_of("I")) if s.location == (("weight", 900),))
+    settled = run(calculator.settle("I", bold.location, (), bold))
+    assert settled.sides["right"].now == 40 and settled.sides["right"].target == 40
+    assert settled.sides["left"].target == 40
+
+
+def test_a_between_place_is_interpolated_in_the_coordinates_of_the_drawing(avar_store):
+    provider = mk.StoreProvider(avar_store, avar_store.head("main"))
+    assert run(provider.measure("H", (("weight", 600),))) == (30, 40, 690)
+
+
+def test_a_glyph_without_outline_never_gives_its_width_as_a_margin(avar_store):
+    """Blank is 780 wide in Bold and has no outline: a side that follows it
+    is refused, whatever the place; only a width could follow."""
+    provider = mk.StoreProvider(avar_store, avar_store.head("main"))
+    for place in ((("weight", 300),), (("weight", 900),), (("weight", 600),)):
+        assert run(provider.measure("Blank", place))[:2] == (None, None)
+    report = run(mk.build_report(provider, ["J"]))
+    assert not report.changes
+    assert {(p["side"], p["layer"]) for p in report.problems} == {
+        (side, layer) for side in ("left", "right") for layer in ("light/foreground", "bold/foreground")
+    }
+    assert all("no outline" in p["text"] for p in report.problems)

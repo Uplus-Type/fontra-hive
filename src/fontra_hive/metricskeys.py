@@ -603,13 +603,45 @@ class StoreProvider(Provider):
         self._measured[key] = measured
         return measured
 
+    def _master_instance(self, glyphInstancer, location: dict):
+        """The drawing of the layer of a source that sits exactly at
+        ``location``, as it is: a master is read, not interpolated (so a
+        place that is not the master's, in the other coordinates of an axis
+        with an avar, cannot give another drawing). None: no source there."""
+        fontInstancer = self.fontInstancer
+        axes = fontInstancer.fontAxisNames
+        defaults = fontInstancer.defaultSourceLocation
+        wanted = _location_key(location)
+        glyph = glyphInstancer.glyph
+        for source in glyph.sources:
+            if getattr(source, "inactive", False) or source.layerName not in glyph.layers:
+                continue
+            place = fontInstancer.getGlyphSourceLocation(source)
+            if _location_key({a: place.get(a, defaults.get(a, 0)) for a in axes}) != wanted:
+                continue
+            from fontra.core.instancer import GlyphInstance
+
+            return GlyphInstance(
+                glyph.name,
+                glyph.layers[source.layerName].glyph,
+                None,
+                {a: v for a, v in dict(wanted).items() if a in glyphInstancer.fontAxisNames},
+                fontInstancer,
+            )
+        return None
+
     async def _draw(self, glyphInstancer, location: dict) -> Measured:
         from fontTools.pens.boundsPen import BoundsPen
         from fontTools.pens.pointPen import PointToSegmentPen
+        from fontra.core.instancer import LocationCoordinateSystem
         from fontra.core.path import joinPaths
 
         vg = self.versionglyph
-        instance = glyphInstancer.instantiate(location)
+        instance = self._master_instance(glyphInstancer, location)
+        if instance is None:
+            # Between masters: Fontra's interpolation, the place in source
+            # (design) coordinates, which is what a source's location is.
+            instance = glyphInstancer.instantiate(location, coordSystem=LocationCoordinateSystem.SOURCE)
         budget = vg.Budget()
         budget.pointsLeft = max(0, budget.pointsLeft - vg._pathPoints(instance.glyph.path))
         paths = await vg._decomposed(self.fontInstancer, instance, None, [], 0, budget)
