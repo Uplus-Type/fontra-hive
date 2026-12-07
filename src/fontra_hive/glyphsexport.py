@@ -743,7 +743,7 @@ def replacement_parent(name: str, info, glyphNames) -> str | None:
     return parent
 
 
-def _bracket_targets(replacement, masterIds, sourceLayers) -> list | None:
+def _bracket_targets(replacement, masterIds, sourceLayers, gone=()) -> list | None:
     """``[(layer name in the parent, Glyphs layer id)]`` where the bracket
     info of ``replacement`` sends its layers back, or None when that info is
     not what the import pass writes: a list of dicts, each with the layer's
@@ -765,8 +765,13 @@ def _bracket_targets(replacement, masterIds, sourceLayers) -> list | None:
         if not isinstance(entry, dict):
             return None
         layerName, parentLayerName = entry.get("layerName"), entry.get("parentLayerName")
-        if isinstance(layerName, str) and layerName not in replacement.layers:
-            continue  # a bracket layer deleted in Hive (with its master): nothing to write
+        if (
+            isinstance(layerName, str)
+            and isinstance(parentLayerName, str)
+            and parentLayerName.partition("^")[0] in gone
+            and layerName not in replacement.layers
+        ):
+            continue  # its master deleted in Hive, the layer with it: nothing to write
         layerId, label = entry.get("layerId"), entry.get("name")
         if not isinstance(layerName, str) or not isinstance(parentLayerName, str):
             return None
@@ -786,14 +791,15 @@ def _bracket_targets(replacement, masterIds, sourceLayers) -> list | None:
     return targets
 
 
-def accept_replacements(glyph, found, masterIds, problems: list) -> list:
+def accept_replacements(glyph, found, masterIds, problems: list, gone=()) -> list:
     """Of the replacement glyphs ``found`` (``[(name, glyph)]``) of
     ``glyph``, those the export writes back as its bracket layers: their
     info as the import pass writes it (:func:`_bracket_targets`), and each
     layer going to a place of the parent that is free (no layer of the
     parent, no layer id of its sources, nothing another replacement takes:
     the first by name keeps it). The others are written as glyphs of their
-    own, and said in ``problems``."""
+    own, and said in ``problems``. ``gone``: the masters deleted in Hive
+    (their bracket layers are no longer there, nor written)."""
     from . import glyphsimport as gi
 
     sourceLayers = {s.layerName for s in glyph.sources}
@@ -801,7 +807,7 @@ def accept_replacements(glyph, found, masterIds, problems: list) -> list:
     takenIds = {gi.layer_id(s.layerName, glyph.layers.get(s.layerName)) for s in glyph.sources}
     accepted = []
     for name, replacement in sorted(found, key=lambda item: item[0]):
-        targets = _bracket_targets(replacement, masterIds, sourceLayers)
+        targets = _bracket_targets(replacement, masterIds, sourceLayers, gone)
         if targets is None:
             problems.append(f"{name}: its bracket info is not the import's: written as a glyph")
             continue
@@ -1106,7 +1112,10 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
             rawLayer = rawLayers.get(layerId)
             if rawLayer is None:
                 continue
-            if not new and originalBox is not None and _same_box(box, originalBox):
+            written = version != 3 or isinstance((rawLayer.get("attr") or {}).get("axisRules"), list)
+            # Unchanged and still in the file: as it is. A layer fontra-glyphs
+            # wrote new (a skeleton) has no rule yet.
+            if not new and written and originalBox is not None and _same_box(box, originalBox):
                 continue
             if version != 3:
                 problems.append(f"{name}: a bracket rule is not written into a Glyphs 2 file")
@@ -1398,9 +1407,15 @@ async def export(
                 continue
             candidates.setdefault(parent, []).append((name, remap(replacement)))
         masterIds = set(target.locationByMasterID)
+        gone = (
+            {m for m, _ in settingsPlan.template["masters"]}
+            - {m for m, _ in settingsPlan.package["masters"]}
+            if settingsPlan is not None
+            else set()
+        )
         for parent, found in candidates.items():
             accepted = accept_replacements(
-                remap(await source.getGlyph(parent)), found, masterIds, problems
+                remap(await source.getGlyph(parent)), found, masterIds, problems, gone
             )
             if accepted:
                 model.replacements[parent] = accepted

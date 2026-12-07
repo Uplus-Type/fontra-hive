@@ -340,6 +340,8 @@ class _UFO:
         for key, value in (values or {}).items():
             setattr(self.info, key, copy.deepcopy(value))
         self.lib = {}
+        # Replace Prefix and Replace Feature read the UFO's features.
+        self.features = types.SimpleNamespace(text="")
 
     def found(self) -> dict:
         return {k: v for k, v in vars(self.info).items() if v is not None}
@@ -369,15 +371,32 @@ _MISSING = object()
 _BASELINES: dict = {}
 
 
+def _to_ufo(owner, ufo) -> None:
+    """glyphsLib's to_ufo_custom_params, each handler on its own: a handler
+    that wants what this small UFO has not (or a builder) is left out, not
+    the parameter's own."""
+    from glyphsLib.builder import custom_params
+
+    glyphsProxy = custom_params.GlyphsObjectProxy(owner, glyphs_module=None, ignore_disabled=True)
+    ufoProxy = custom_params.UFOProxy(ufo)
+    glyphsProxy.mark_handled(custom_params.UFO_FILENAME_CUSTOM_PARAM)
+    for handler in custom_params.KNOWN_PARAM_HANDLERS:
+        try:
+            handler.to_ufo(None, glyphsProxy, ufoProxy)
+        except Exception:
+            logger.debug("glyphsLib handler %r left out", handler, exc_info=True)
+    for parameter in glyphsProxy.unhandled_custom_parameters():
+        name = custom_params._normalize_custom_param_name(parameter.name)
+        ufo.lib[custom_params.CUSTOM_PARAM_PREFIX + glyphsProxy.sub_key + name] = parameter.value
+
+
 def _baseline(level: str):
     """What glyphsLib's handlers write for an owner without any parameter
     (its attributes: disablesAutomaticAlignment, customValue…), to be told
     apart from what a parameter gives."""
-    from glyphsLib.builder import custom_params
-
     if level not in _BASELINES:
         ufo = _UFO(_keys(level))
-        custom_params.to_ufo_custom_params(None, ufo, _owner(level), set_default_params=False)
+        _to_ufo(_owner(level), ufo)
         _BASELINES[level] = (copy.deepcopy(ufo.lib), copy.deepcopy(vars(ufo.info)))
     return _BASELINES[level]
 
@@ -388,7 +407,6 @@ def to_fontra(parameter: dict, level: str) -> dict | None:
     file gives, by glyphsLib; None when it gives anything else, nothing, or
     does not come back the same (:func:`to_glyphs`)."""
     import glyphsLib.classes as gc
-    from glyphsLib.builder import custom_params
 
     if not isinstance(parameter, dict) or parameter.get("disabled"):
         return None
@@ -398,11 +416,7 @@ def to_fontra(parameter: dict, level: str) -> dict | None:
     owner = _owner(level)
     owner.customParameters = [gc.GSCustomParameter(name=name, value=copy.deepcopy(value))]
     ufo = _UFO(_keys(level))
-    try:
-        custom_params.to_ufo_custom_params(None, ufo, owner, set_default_params=False)
-    except Exception:
-        logger.debug("custom parameter %r not read by glyphsLib", name, exc_info=True)
-        return None
+    _to_ufo(owner, ufo)
     baseLib, baseInfo = _baseline(level)
     lib = {k: v for k, v in ufo.lib.items() if baseLib.get(k, _MISSING) != v}
     found = {
