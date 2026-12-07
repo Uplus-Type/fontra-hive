@@ -147,6 +147,22 @@ def test_components_without_alignment_are_frozen():
     assert "alignment" not in raw[1]["layers"][0]["shapes"][0]  # not asked
 
 
+def test_components_of_an_added_master_take_their_alignment():
+    from fontra_hive.glyphsexport import align_like_masters
+
+    raw = [{"glyphname": "Aacute", "layers": [
+        {"layerId": "L", "shapes": [{"ref": "A"}, {"alignment": -1, "ref": "acutecomb"}]},
+        {"layerId": "M", "shapes": [{"ref": "A"}, {"ref": "acutecomb"}, {"nodes": []}],
+         "background": {"shapes": [{"ref": "n"}]}},
+    ]}]
+    assert align_like_masters(raw, {"M"}) == 3
+    medium = raw[0]["layers"][1]
+    assert medium["shapes"][0] == {"alignment": -1, "ref": "A"}  # none elsewhere: frozen
+    assert medium["shapes"][1] == {"alignment": -1, "ref": "acutecomb"}  # Light's
+    assert medium["background"]["shapes"][0]["alignment"] == -1
+    assert "alignment" not in raw[0]["layers"][0]["shapes"][0]  # not an added master
+
+
 # --- glyphsLib's table -----------------------------------------------------------------
 
 
@@ -469,6 +485,17 @@ def test_a_master_added_in_hive(tmp_path):
     # The two other masters as they were.
     original = glyphsdiff.load(HIVETEST)
     assert data["fontMaster"][:2] == original["fontMaster"]
+    # No component of the new layers without alignment: Glyphs would offer
+    # to realign it (seen at the trial of 7 Dec., acutecomb in Aacute).
+    for glyph in data["glyphs"]:
+        for layer in glyph["layers"]:
+            if layer["layerId"] != MEDIUM:
+                continue
+            for owner in (layer, layer.get("background") or {}):
+                for shape in owner.get("shapes") or []:
+                    if "ref" in shape:
+                        assert "alignment" in shape, (glyph["glyphname"], shape)
+    assert report.componentsAligned > 0
 
 
 def delete_bold(package):

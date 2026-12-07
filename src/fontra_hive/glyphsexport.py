@@ -196,6 +196,9 @@ class ExportReport:
     # No template: a skeleton built from the settings (a font born in Hive).
     skeleton: bool = False
     componentsFrozen: int = 0  # given alignment = -1 (skeleton only)
+    # In the layers of a master added in Hive: components given the alignment
+    # of the same component in another master, else -1.
+    componentsAligned: int = 0
 
     def settings_phrase(self) -> list[str]:
         """The settings written, in the words of the Download panel."""
@@ -275,6 +278,7 @@ class ExportReport:
             "mastersChanged": self.mastersChanged,
             "skeleton": self.skeleton,
             "componentsFrozen": self.componentsFrozen,
+            "componentsAligned": self.componentsAligned,
             "summary": self.summary(),
         }
 
@@ -1151,6 +1155,55 @@ def freeze_components(rawGlyphs: list, names) -> int:
     return frozen
 
 
+def align_like_masters(rawGlyphs: list, layerIds) -> int:
+    """In the layers of the masters ``layerIds`` (added in Hive), each
+    component without alignment setting is given that of the same component
+    (same glyph, same rank among the components naming it) in another layer
+    of the glyph that has one, else ``alignment = -1``: Glyphs would
+    otherwise offer to realign it. Backgrounds likewise. Returns how many."""
+    layerIds = set(layerIds)
+    changed = 0
+
+    def components(owner):
+        return [s for s in owner.get("shapes") or [] if isinstance(s, dict) and "ref" in s]
+
+    def rank(shapes):
+        seen, out = {}, []
+        for shape in shapes:
+            out.append((shape["ref"], seen.get(shape["ref"], 0)))
+            seen[shape["ref"]] = seen.get(shape["ref"], 0) + 1
+        return out
+
+    for raw in rawGlyphs:
+        layers = raw.get("layers") or []
+        for layer in layers:
+            if layer.get("layerId") not in layerIds:
+                continue
+            for part in (None, "background"):
+                owner = layer if part is None else layer.get("background") or {}
+                shapes = owner.get("shapes") or []
+                mine = components(owner)
+                for shape, key in zip(mine, rank(mine)):
+                    if "alignment" in shape:
+                        continue
+                    found = None
+                    for other in layers:
+                        if other is layer or other.get("layerId") in layerIds:
+                            continue
+                        otherOwner = other if part is None else other.get("background") or {}
+                        theirs = components(otherOwner)
+                        for candidate, otherKey in zip(theirs, rank(theirs)):
+                            if otherKey == key and "alignment" in candidate:
+                                found = candidate["alignment"]
+                                break
+                        if found is not None:
+                            break
+                    index = shapes.index(shape)
+                    shapes[index] = {"alignment": -1 if found is None else found, **shape}
+                    changed += 1
+    return changed
+
+
 async def _write_settings_first(target, backendClass, out, settingsPlan, report, problems):
     """The masters and axes changed in Hive, written into the copy of the
     template before the glyphs (fontra-glyphs reads the masters once, when
@@ -1578,6 +1631,12 @@ async def export(
         # Fontra, UFO and fontc put them (Glyphs would offer to realign them).
         if skeleton:
             report.componentsFrozen = freeze_components(target.rawGlyphsData, report.added)
+        elif settingsPlan is not None:
+            addedIds = {m for m, _ in settingsPlan.package["masters"]} - {
+                m for m, _ in settingsPlan.template["masters"]
+            }
+            if addedIds:
+                report.componentsAligned = align_like_masters(target.rawGlyphsData, addedIds)
         for raw in target.rawGlyphsData:
             unicode_on_one_line(raw)
 
