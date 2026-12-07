@@ -88,12 +88,19 @@ def test_a_pass_that_fails_midway_leaves_the_package_as_converted(tmp_path, monk
 
     written = []
     original = FontraBackend.putGlyph
+    originalRules = FontraBackend.putConditionalSubstitutions
+
+    def in_the_pass(backend) -> bool:  # copyFont writes too, elsewhere
+        return pathlib.Path(backend.path).name.endswith("-pass.fontra")
 
     async def putGlyph(self, name, glyph, codePoints):
-        written.append(name)
+        if in_the_pass(self):
+            written.append(name)
         return await original(self, name, glyph, codePoints)
 
     async def disk_full(self, *args, **kwargs):
+        if not in_the_pass(self):
+            return await originalRules(self, *args, **kwargs)
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(FontraBackend, "putGlyph", putGlyph)

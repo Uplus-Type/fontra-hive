@@ -429,7 +429,7 @@ def convertToFontra(
 
     keep_template(source, destination)
     if glyphsfeatures.is_glyphs(source):
-        told.extend(glyphs_pass(source, destination))
+        told.extend(glyphs_pass(source, destination) or [])
     return destination
 
 
