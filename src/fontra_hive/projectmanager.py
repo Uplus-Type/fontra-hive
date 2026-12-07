@@ -875,6 +875,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
             web.get("/api/hive/projects/{name}/glyph", self.glyphHandler),
             web.get("/api/hive/projects/{name}/font-axes", self.fontAxesHandler),
             web.get("/api/hive/projects/{name}/glyphs-file", self.glyphsFileHandler),
+            web.get("/api/hive/projects/{name}/metrics", self.metricsHandler),
+            web.post(
+                "/api/hive/projects/{name}/metrics/update", self.metricsUpdateHandler
+            ),
             web.get(
                 "/api/hive/projects/{name}/glyph-outline", self.glyphOutlineHandler
             ),
@@ -3622,6 +3626,140 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 "files": [] if template else gs.exported_files(fontData, stem),
                 "instances": len(instances) if isinstance(instances, list) else None,
                 "customParameters": parameters,
+            }
+        )
+
+    async def metricsHandler(self, request: web.Request) -> web.Response:
+        """Which glyphs of a branch do not follow their metrics keys, and what
+        each would become (``?branch=``): :mod:`fontra_hive.metricskeys`, at
+        the head of the branch, pending edits committed first. ``glyphs``: a
+        JSON list of glyph names (at most :data:`metricskeys.MAX_ASKED`), for
+        the panel (the selected glyph) and for *Update metrics* of a
+        selection; without it, every glyph that has a key (the preview of
+        *Update metrics* for the whole font). Nothing is written: whoever can
+        read the project sees the same as the glyphs they can open."""
+        from . import metricskeys
+
+        name = request.match_info["name"]
+        repoPath, _ = await self._project(request, name, "read")
+        branch = request.query.get("branch", DEFAULT_BRANCH)
+        asked = None
+        if "glyphs" in request.query:
+            try:
+                asked = json.loads(request.query["glyphs"])
+            except ValueError:
+                raise web.HTTPBadRequest(text="glyphs is a JSON list of glyph names")
+            if not isinstance(asked, list) or not all(isinstance(n, str) for n in asked):
+                raise web.HTTPBadRequest(text="glyphs is a JSON list of glyph names")
+            if len(asked) > metricskeys.MAX_ASKED:
+                raise web.HTTPBadRequest(
+                    text=f"At most {metricskeys.MAX_ASKED} glyphs at a time."
+                )
+        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
+        if fontHandler is not None:
+            fontHandler.backend.flush()  # what the editor shows, pending edits too
+
+        def work():
+            store = GitRepoStore.open(repoPath)
+            try:
+                head = store.head(branch)
+                if head is None:
+                    return None
+                report, _ = metricskeys.compute(store, head, asked)
+                return head, report
+            finally:
+                store.close()
+
+        found = await asyncio.get_running_loop().run_in_executor(None, work)
+        if found is None:
+            raise web.HTTPNotFound(text=f"No branch {branch!r}.")
+        head, report = found
+        return web.json_response({"branch": branch, "head": head, **report.as_json()})
+
+    async def metricsUpdateHandler(self, request: web.Request) -> web.Response:
+        """*Update metrics* for the whole font (``?branch=``): every glyph
+        that has keys gets the side bearings and the width they say, in
+        **one commit**, "Update metrics: N glyphs", in the name of the person
+        (D14), on top of the branch: the open editors receive it as they
+        receive a restoration, and *Restore* in *Font history* brings it
+        back (⌘Z does not). For whoever may edit the glyphs of the branch.
+        The commit is made against the head it was computed on; if someone
+        committed meanwhile, it is computed again."""
+        from . import metricskeys
+
+        name = request.match_info["name"]
+        branch = request.query.get("branch", DEFAULT_BRANCH)
+        repoPath, access = await self._project(request, name, "read")
+        if self.readOnly:
+            raise web.HTTPForbidden(text="read-only server")
+        _refuseFollowsRemote(branch)
+        access = await self._require(request, name, "edit")
+        await self._refuseBranchWrite(request, name, repoPath, branch, access)
+
+        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
+        backend = fontHandler.backend if fontHandler is not None else None
+        store = backend.store if backend is not None else GitRepoStore.open(repoPath)
+
+        def work(head):
+            reader = GitRepoStore.open(repoPath)
+            try:
+                report, provider = metricskeys.compute(reader, head)
+                return metricskeys.glyph_changes(provider, report), report
+            finally:
+                reader.close()
+
+        try:
+            for attempt in range(3):
+                if backend is not None:
+                    backend.flush()  # commit pending edits first, so nothing is lost
+                head = store.head(branch)
+                if head is None:
+                    raise web.HTTPNotFound(text=f"No branch {branch!r}.")
+                changes, report = await asyncio.get_running_loop().run_in_executor(
+                    None, work, head
+                )
+                if not changes:
+                    return web.json_response(
+                        {
+                            "branch": branch,
+                            "head": head,
+                            "changed": False,
+                            "glyphs": 0,
+                            "problems": len(report.problems),
+                            "result": metricskeys.result_sentence(0, report),
+                        }
+                    )
+                names = sorted(report.glyphs)
+                message = metricskeys.commit_message(names, report)
+                try:
+                    newHead = store.commit(
+                        changes,
+                        branch=branch,
+                        message=message,
+                        author=_author(access, self.author),
+                        expected_head=head,
+                    )
+                    break
+                except RefMovedError:
+                    continue  # someone committed meanwhile: compute it again
+            else:
+                raise web.HTTPConflict(text="The branch kept moving. Try again.")
+            if backend is not None:
+                # Same code path as a commit made by someone else: what changed
+                # is reloaded from git and every connected editor is notified.
+                await backend.check_external_changes()
+        finally:
+            if backend is None:
+                store.close()
+        return web.json_response(
+            {
+                "branch": branch,
+                "head": newHead,
+                "changed": True,
+                "glyphs": len(names),
+                "title": message.split("\n", 1)[0],
+                "problems": len(report.problems),
+                "result": metricskeys.result_sentence(len(names), report),
             }
         )
 
