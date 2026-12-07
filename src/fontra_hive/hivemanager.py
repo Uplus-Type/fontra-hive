@@ -149,6 +149,27 @@ def _newBranchOf(request) -> str | None:
     return query.get("branch") if query is not None else None
 
 
+def _statusDefinitionsOf(path, branch: str) -> list | None:
+    """The status definitions of the font at the head of ``branch``
+    (``fontra.sourceStatusFieldDefinitions`` of its custom data), or None.
+    Blocking: run in a thread."""
+    from .glyphsimport import STATUS_DEFINITIONS
+
+    store = GitRepoStore.open(path)
+    try:
+        head = store.head(branch)
+        if head is None:
+            return None
+        data = json.loads(store.read_file(head, "font-data.json"))
+    except Exception:
+        logger.warning("could not read the status definitions of %s", branch, exc_info=True)
+        return None
+    finally:
+        store.close()
+    definitions = (data.get("customData") or {}).get(STATUS_DEFINITIONS) if isinstance(data, dict) else None
+    return definitions if isinstance(definitions, list) and definitions else None
+
+
 def _importCommit(path, font, branch: str, message: str, author, attempts: int = 5) -> str:
     """The commit of an import (the whole package), with a repository
     object of its own: blocking, run in a thread. An editor's commit that
@@ -709,10 +730,23 @@ class HiveProjectManager(DevHiveProjectManager):
             # What the person is told besides (the font imported, not all of
             # it: the pass of a Glyphs import that did not go through…).
             warnings: list[str] = []
+            # The status definitions the project has (its default branch, its
+            # pending edits committed first): a Glyphs import keeps them as
+            # they are, so a merge of it does not change what the statuses
+            # of the project's glyphs mean.
+            extra = {}
+            path = self._repoPathFor(projectAccess)
+            if path.is_dir():
+                self.flushBranch(path, projectAccess.defaultBranch)
+                definitions = await asyncio.to_thread(
+                    _statusDefinitionsOf, path, projectAccess.defaultBranch
+                )
+                if definitions:
+                    extra["statusDefinitions"] = definitions
             try:
                 async with self._conversions:
                     font = await asyncio.to_thread(
-                        importer.convertToFontra, upload, filename, work, warnings
+                        importer.convertToFontra, upload, filename, work, warnings, **extra
                     )
             except importer.ImportError_ as error:
                 raise web.HTTPUnprocessableEntity(text=str(error))

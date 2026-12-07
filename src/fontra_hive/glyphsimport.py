@@ -343,7 +343,30 @@ def _axes(glyphs) -> list:
     return axes
 
 
-async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
+def base_definitions(definitions) -> list | None:
+    """The status definitions a project already has (its default branch),
+    kept as they are: only well-formed ones (a dict with an integer
+    ``value``), in their order; None when there are none."""
+    if not isinstance(definitions, list):
+        return None
+    kept = [
+        dict(d)
+        for d in definitions
+        if isinstance(d, dict) and isinstance(d.get("value"), int) and not isinstance(d.get("value"), bool)
+    ]
+    return kept or None
+
+
+def next_status_value(definitions) -> int:
+    """The value of a definition added at the end: its place in the list
+    (Fontra reads ``definitions[status]``), never one already taken."""
+    taken = [d.get("value") for d in definitions if isinstance(d.get("value"), int)]
+    return max([len(definitions)] + [v + 1 for v in taken])
+
+
+async def apply(
+    source: pathlib.Path, package: pathlib.Path, *, statusDefinitions: list | None = None
+) -> ImportReport:
     """Put into ``package`` (the ``.fontra`` that ``copyFont`` made of
     ``source``, a ``.glyphs`` file or a ``.glyphspackage``) what the
     ``.glyphs`` says that the conversion left out.
@@ -353,7 +376,14 @@ async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
     may share its glyphs' files with another package, see
     :func:`fontra_hive.importer.glyphs_pass`). A replacement glyph whose
     file name would be too long is not made: its bracket layers stay in
-    their glyph, which is reported (``keptInParent``)."""
+    their glyph, which is reported (``keptInParent``).
+
+    ``statusDefinitions``: those the project already has (its default
+    branch, which a new branch starts from). They stay as they are, in
+    their order with their values; a color of the file is the definition
+    of the same RGBA, and a color none has is added at the end. So the
+    statuses of the project's glyphs keep their meaning when the import
+    comes back by a merge (*Font settings only*)."""
     from fontra.backends import getFileSystemBackend
     from fontra.core.classes import (
         ConditionalSubstitutions,
@@ -388,7 +418,8 @@ async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
                 if key is not None and key not in used:
                     used.append(key)
         used.sort(key=lambda k: (0, k, ()) if isinstance(k, int) else (1, 0, ()))
-        definitions = list(customData.get(STATUS_DEFINITIONS) or [])
+        base = base_definitions(statusDefinitions)
+        definitions = base if base is not None else list(customData.get(STATUS_DEFINITIONS) or [])
         valueOf = {}
         for key in used:
             rgba = color_rgba(key)
@@ -396,7 +427,11 @@ async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
                 (d for d in definitions if same_rgba(tuple(d.get("color", ())), rgba)), None
             )
             if found is None:
-                found = {"color": list(rgba), "label": color_label(key), "value": len(definitions)}
+                found = {
+                    "color": list(rgba),
+                    "label": color_label(key),
+                    "value": next_status_value(definitions),
+                }
                 definitions.append(found)
                 report.colors.append(found["label"])
             valueOf[key] = found["value"]
@@ -621,7 +656,7 @@ async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
             known = list(newCustom.get(SKIP_EXPORT) or [])
             newCustom[SKIP_EXPORT] = known + [n for n in skipped if n not in known]
             report.skipped = skipped
-        if used:
+        if used or base is not None:
             newCustom[STATUS_DEFINITIONS] = definitions
         if newCustom != customData:
             await font.putCustomData(newCustom)

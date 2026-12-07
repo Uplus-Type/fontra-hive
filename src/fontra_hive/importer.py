@@ -392,10 +392,14 @@ def convertToFontra(
     filename: str,
     work: pathlib.Path,
     warnings: list[str] | None = None,
+    *,
+    statusDefinitions: list | None = None,
 ) -> pathlib.Path:
     """The upload as a .fontra package in ``work`` (blocking: run in a thread).
     ``warnings``: a list that gets what the person is told besides (the
-    font is imported, but not all of it)."""
+    font is imported, but not all of it). ``statusDefinitions``: those the
+    project already has, kept by the pass of a Glyphs import
+    (:func:`glyphs_pass`)."""
     told = [] if warnings is None else warnings
     extensions = readableExtensions()
     suffix = pathlib.PurePath(filename).suffix.lstrip(".").lower()
@@ -429,7 +433,8 @@ def convertToFontra(
 
     keep_template(source, destination)
     if glyphsfeatures.is_glyphs(source):
-        told.extend(glyphs_pass(source, destination) or [])
+        extra = {"statusDefinitions": statusDefinitions} if statusDefinitions else {}
+        told.extend(glyphs_pass(source, destination, **extra) or [])
     return destination
 
 
@@ -473,7 +478,9 @@ def uploaded_template(work: pathlib.Path, package: pathlib.Path) -> list[str]:
     return []
 
 
-def glyphs_pass(source: pathlib.Path, destination: pathlib.Path) -> list[str]:
+def glyphs_pass(
+    source: pathlib.Path, destination: pathlib.Path, statusDefinitions: list | None = None
+) -> list[str]:
     """What the ``.glyphs`` says that the conversion left out (export flags,
     bracket layers, colors, metrics keys), put into the package
     (:mod:`fontra_hive.glyphsimport`). The pass works on a copy of the
@@ -481,13 +488,17 @@ def glyphs_pass(source: pathlib.Path, destination: pathlib.Path) -> list[str]:
     whole pass went through: a pass that fails, wherever it stops, leaves
     the font exactly as converted (the export to Glyphs still gives the
     file back). What the person is told: :data:`PASS_FAILED`, or
-    :data:`BRACKETS_LEFT_IN_GLYPH`, or nothing."""
+    :data:`BRACKETS_LEFT_IN_GLYPH`, or nothing. ``statusDefinitions``: the
+    project's, kept in their order with their values
+    (:func:`fontra_hive.glyphsimport.apply`)."""
     from . import glyphsimport
 
     copy = destination.with_name(destination.stem + "-pass.fontra")
     try:
         _linked_copy(destination, copy)
-        report = asyncio.run(glyphsimport.apply(source, copy))
+        report = asyncio.run(
+            glyphsimport.apply(source, copy, statusDefinitions=statusDefinitions)
+        )
     except Exception:
         logger.exception("Glyphs import pass failed on %s", source.name)
         shutil.rmtree(copy, ignore_errors=True)

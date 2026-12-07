@@ -332,7 +332,10 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   and `com.fontrahive.bracket` in the replacement's custom data (parent,
   layers of origin, `axisRules`, implicit sources); colors → development
   statuses (one definition per color the font uses, labelled with Glyphs'
-  name, a status on each source); metrics keys →
+  name, a status on each source; the definitions the project already has,
+  on its default branch, stay in their order with their values, a color
+  matched by its RGBA, a new color added at the end, so a merge of the
+  import does not change what the statuses of the project mean); metrics keys →
   `com.fontrahive.metricsKeys` (`{left, right, width}`) in the custom data
   of the glyph, and of a source for a layer's keys. The feature code of a
   Glyphs file is read first as data (`fontra_hive.glyphsfeatures`:
