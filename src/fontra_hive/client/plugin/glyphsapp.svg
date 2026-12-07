@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
-  <!-- Drawn for Fontra Hive: a bold G, for the GlyphsApp panel. -->
-  <path d="M17.4 7.4A7 7 0 1 0 19 12H13"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4.4" stroke-linecap="butt" stroke-linejoin="miter">
+  <!-- Drawn for Fontra Hive: a black (heavy) grotesque G, for the GlyphsApp panel. -->
+  <path d="M17.7 8.6A6.4 6.4 0 1 0 18.3 15.4V12.3H12.6"/>
 </svg>
