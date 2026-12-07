@@ -3,10 +3,13 @@
 Sources are always available: the ``.fontra`` package as stored in git, or a
 ``.designspace`` with its UFOs (converted by Fontra's ``copyFont``), each as a
 ``.zip``; a font without axes and with a single source is its UFO alone
-(``<name>-ufo.zip``, else ``<name>-designspace.zip``). A project imported
-from Glyphs can also be downloaded as a ``.glyphs`` (or a zipped
-``.glyphspackage``, the format it came in): its font written into the
-template kept at import (:mod:`fontra_hive.glyphsexport`). Fonts (``.otf``,
+(``<name>-ufo.zip``, else ``<name>-designspace.zip``). Every project can
+also be downloaded as a ``.glyphs`` (:mod:`fontra_hive.glyphsexport`): a
+project imported from Glyphs has its font written into the template kept at
+import (a zipped ``.glyphspackage`` when it came as one); a font born in
+Hive, into a skeleton built from its settings. Glyphs has no discrete axes:
+a font that has some is given as one ``.glyphs`` per value (per combination
+of values), zipped (:func:`discrete_combinations`). Fonts (``.otf``,
 ``.ttf``, ``.woff2``) are built only when fontra-compile and fontmake are
 installed on the server: TrueType and WOFF2 by fontc when it is installed
 (googlefonts/fontc at the revision of ``tools/build-fontc-wasm.sh``, which
@@ -49,8 +52,8 @@ SOURCE_FORMATS = {
     "fontra": ("Fontra package (.fontra, zipped)", ".fontra", True),
     "designspace": ("Designspace + UFOs (zipped)", ".designspace", True),
 }
-# Only for a version that has a Glyphs source (hive/glyphs/ in its tree): not
-# in supported_formats(), which is the same for every project.
+# For every version of every project, when the server has fontra-glyphs: not
+# in supported_formats(), which is the same for every server (and for Try).
 GLYPHS_FORMATS = {
     "glyphs": ("Glyphs (.glyphs)", ".glyphs", False),
 }
@@ -76,10 +79,6 @@ EXPORT_TOO_LONG = "The export took too long."
 COMPILER_STOPPED = "The font compiler was stopped."
 FEATURES_REFUSED = "Feature code can only include files from the project."
 EXPORT_IN_PROGRESS = "You already have an export in progress."
-NO_GLYPHS_SOURCE = (
-    "This version has no Glyphs source: import the .glyphs file of the font "
-    "to export it to Glyphs."
-)
 # The longest report of an export to Glyphs the Download panel is told.
 SUMMARY_CHARACTERS = 300
 
@@ -202,16 +201,24 @@ def can_export_glyphs() -> bool:
 
 
 def download_name(
-    stem: str, format: str, *, ufo_only: bool = False, package: bool = False
+    stem: str,
+    format: str,
+    *,
+    ufo_only: bool = False,
+    package: bool = False,
+    several: bool = False,
 ) -> str:
     """The file's name. Sources as a designspace are ``<stem>-designspace.zip``
     (macOS unzips ``X.designspace.zip`` to a folder ``X.designspace``), or
     ``<stem>-ufo.zip`` when the font has no axis and a single source (``ufo_only``,
     known once the sources are written: :func:`build` names its result).
     Glyphs: ``<stem>.glyphs``, or ``<stem>.glyphspackage.zip`` for a font
-    that came as a ``.glyphspackage`` (``package``)."""
+    that came as a ``.glyphspackage`` (``package``), or ``<stem>-glyphs.zip``
+    for one file per value of a discrete axis (``several``)."""
     if format == "designspace":
         return stem + ("-ufo.zip" if ufo_only else "-designspace.zip")
+    if format == "glyphs" and several:
+        return stem + "-glyphs.zip"
     if format == "glyphs" and package:
         return stem + ".glyphspackage.zip"
     label, extension, zipped = all_formats()[format]
@@ -612,6 +619,75 @@ async def build(
     return result
 
 
+def discrete_combinations(axes) -> list[dict]:
+    """Every combination of the values of the discrete axes (``axes``:
+    Fontra's), as user locations, the defaults first: ``[{axis: value}]``;
+    ``[]`` without discrete axis."""
+    from fontra.core.classes import DiscreteFontAxis
+
+    discrete = [a for a in axes if isinstance(a, DiscreteFontAxis)]
+    combinations = [{}]
+    for axis in discrete:
+        values = [axis.defaultValue] + [v for v in axis.values if v != axis.defaultValue]
+        combinations = [{**c, axis.name: v} for c in combinations for v in values]
+    return combinations if discrete else []
+
+
+def _value_name(value) -> str:
+    value = float(value)
+    return str(int(value)) if value.is_integer() else str(value)
+
+
+def combination_stem(stem: str, combination: dict) -> str:
+    """``<stem>-<axis>-<value>…``, one pair per discrete axis."""
+    return safe_stem(
+        stem + "".join(f"-{name}-{_value_name(v)}" for name, v in combination.items())
+    )
+
+
+async def instantiated(source: pathlib.Path, location: dict, destination: pathlib.Path) -> pathlib.Path:
+    """The font of ``source`` at ``location`` (user values of discrete
+    axes), without those axes: a ``.fontra`` package at ``destination``
+    (Fontra's *instantiate* filter). The template kept at import, if any,
+    goes with it: each file has all that the font has in common."""
+    from fontra.backends import getFileSystemBackend
+    from fontra.workflow.workflow import Workflow
+
+    from . import glyphsexport
+
+    source = source.resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    sourceBackend = getFileSystemBackend(source)
+    steps = [
+        dict(filter="instantiate", location=dict(location)),
+        dict(output="fontra-write", destination=destination.name),
+    ]
+    workflow = Workflow(config=dict(steps=steps), parentDir=source.parent)
+    async with workflow.endPoints(sourceBackend) as endPoints:
+        for output in endPoints.outputs:
+            await output.process(destination.parent, continueOnError=False)
+    template = source / glyphsexport.TEMPLATE_FOLDER
+    if glyphsexport.template_in(source) is not None:
+        shutil.copytree(template, destination / glyphsexport.TEMPLATE_FOLDER)
+    return destination
+
+
+async def _write_glyphs(package: pathlib.Path, folder: pathlib.Path, stem: str):
+    """The font of ``package`` as a Glyphs source in ``folder``: written
+    into its template (``<stem>.glyphs`` or ``<stem>.glyphspackage``), or
+    into a skeleton (``<stem>.glyphs``). Returns ``(path, report)``."""
+    from . import glyphsexport
+
+    folder.mkdir(parents=True, exist_ok=True)
+    template = glyphsexport.template_in(package)
+    if template is not None and template.suffix.lower() == ".glyphspackage":
+        written = folder / f"{stem}.glyphspackage"
+    else:
+        written = folder / f"{stem}.glyphs"
+    report = await glyphsexport.export(package, template, written)
+    return written, report
+
+
 async def _build_glyphs(
     source: pathlib.Path,
     work: pathlib.Path,
@@ -619,32 +695,59 @@ async def _build_glyphs(
     stem: str,
     progress=None,
 ) -> pathlib.Path:
-    """The font written into its Glyphs source (the template the package
-    holds): ``<stem>.glyphs``, or ``<stem>.glyphspackage.zip``. What the
-    export did goes to the Download panel (``summary``) and to the log."""
-    from . import glyphsexport
+    """The font as a Glyphs source: written into the template the package
+    holds (``<stem>.glyphs``, or ``<stem>.glyphspackage.zip``), or into a
+    skeleton for a font without one (``<stem>.glyphs``); a font with
+    discrete axes as one file per combination of their values, zipped
+    (``<stem>-glyphs.zip``, each file ``<stem>-<axis>-<value>.glyphs``).
+    What the export did goes to the Download panel (``summary``) and to the
+    log."""
+    from fontra.backends import getFileSystemBackend
 
-    template = glyphsexport.template_in(source)
-    if template is None:
-        raise ValueError(NO_GLYPHS_SOURCE)
     _announce(progress, stage="build", engine="glyphs")
-    if template.suffix.lower() == ".glyphspackage":
-        written = out / f"{stem}.glyphspackage"
-        report = await glyphsexport.export(source, template, written)
-        result = work / download_name(stem, "glyphs", package=True)
-        _zip(written, result)
+    backend = getFileSystemBackend(source)
+    try:
+        axes = (await backend.getAxes()).axes
+    finally:
+        await backend.aclose()
+    combinations = discrete_combinations(axes)
+    seconds = 0.0
+    if combinations:
+        files, reports = [], []
+        for combination in combinations:
+            name = combination_stem(stem, combination)
+            package = await instantiated(source, combination, out / "discrete" / f"{name}.fontra")
+            written, report = await _write_glyphs(package, out / "glyphs", name)
+            files.append(written)
+            reports.append(report)
+            seconds += report.seconds
+        result = work / download_name(stem, "glyphs", several=True)
+        _zip(files[0], result, *files[1:])
+        names = ", ".join(sorted({n for c in combinations for n in c}))
+        summary = (
+            f"Glyphs: {len(files)} files, one per value of {names}; "
+            + reports[0].summary()[len("Glyphs: ") :]
+        )
     else:
-        result = work / download_name(stem, "glyphs")
-        report = await glyphsexport.export(source, template, result)
-    summary = report.summary()
-    logger.info("glyphs export: %s (%.2f s)", summary, report.seconds)
-    if report.refused:
-        logger.info("glyphs left out: %s", "; ".join(report.refused[:20]))
+        written, report = await _write_glyphs(source, out / "glyphs", stem)
+        if written.suffix.lower() == ".glyphspackage":
+            result = work / download_name(stem, "glyphs", package=True)
+            _zip(written, result)
+        else:
+            result = work / download_name(stem, "glyphs")
+            shutil.move(written, result)
+        summary = report.summary()
+        seconds = report.seconds
+        reports = [report]
+    logger.info("glyphs export: %s (%.2f s)", summary, seconds)
+    for report in reports:
+        if report.refused:
+            logger.info("glyphs left out: %s", "; ".join(report.refused[:20]))
     _announce(
         progress,
         stage="built",
         engine="glyphs",
-        seconds=report.seconds,
+        seconds=round(seconds, 2),
         summary=summary[:SUMMARY_CHARACTERS],
     )
     return result

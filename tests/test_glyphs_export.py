@@ -497,17 +497,12 @@ def test_the_download_builds_a_glyphs_file(tmp_path):
         assert "HiveTest.glyphspackage/fontinfo.plist" in zf.namelist()
 
 
-def test_no_glyphs_format_without_a_template(tmp_path, fixture_fontra):
-    """A project without its Glyphs source offers no Glyphs download, in the
-    Download panel nor in File › Export as."""
+def test_the_glyphs_format_with_a_template(tmp_path):
+    """A project with its Glyphs source: the Glyphs download, template true,
+    in the Download panel and in File › Export as. (A project without one
+    has it too since G2: tests/test_glyphs_skeleton.py.)"""
     needs_glyphs()
     from fontra_hive.projectmanager import DevHiveProjectManager, HiveExportManager
-
-    store = GitRepoStore.create(tmp_path / "plain.git")
-    store.import_directory(fixture_fontra, message="Import", author=ME)
-    store.close()
-    found = DevHiveProjectManager._glyphsVersions(tmp_path / "plain.git")
-    assert found["branches"] == [] and found["snapshots"] == []
 
     package = imported(tmp_path / "g")
     store = GitRepoStore.open(tmp_path / "g" / "project.git")
@@ -517,20 +512,20 @@ def test_no_glyphs_format_without_a_template(tmp_path, fixture_fontra):
         store.close()
     found = DevHiveProjectManager._glyphsVersions(tmp_path / "g" / "project.git")
     # The snapshot by its name (a slug), as the snapshots route lists it.
-    assert found["branches"] == ["main"] and found["snapshots"] == [snapshot.name] == ["proofs"]
+    assert found["branches"] == [{"name": "main", "template": True}]
+    assert found["snapshots"] == [{"name": snapshot.name, "template": True}]
+    assert snapshot.name == "proofs"
 
     class Backend:
         def __init__(self, path):
             self.store = GitRepoStore.open(path)
             self.head = self.store.head("main")
 
-    plain, glyphs = Backend(tmp_path / "plain.git"), Backend(tmp_path / "g" / "project.git")
+    glyphs = Backend(tmp_path / "g" / "project.git")
     try:
-        assert "glyphs" not in HiveExportManager(plain).getSupportedExportFormats()
         assert "glyphs" not in HiveExportManager().getSupportedExportFormats()
         assert HiveExportManager(glyphs).getSupportedExportFormats()[-1] == "glyphs"
     finally:
-        plain.store.close()
         glyphs.store.close()
     assert package.is_dir()
 

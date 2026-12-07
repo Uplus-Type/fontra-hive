@@ -1602,7 +1602,7 @@ async function projectSection(projectId) {
   // Download: the sources, or fonts built on the server (managers, admins).
   if (withFont && !project.trashed && project.capabilities.includes("export")) {
     let formats = [];
-    let glyphsVersions = null; // the branches and snapshots with their Glyphs source
+    let glyphsVersions = null; // the Glyphs download: every branch and snapshot
     try {
       const answer = await get(`/api/hive/export-formats?project=${encodeURIComponent(project.id)}`);
       formats = answer.formats;
@@ -1628,9 +1628,10 @@ async function projectSection(projectId) {
     if (snapshotChoice && branchChoice) {
       snapshotChoice.addEventListener("change", () => (branchChoice.disabled = !!snapshotChoice.value));
     }
-    // Glyphs (.glyphs): only for a version that has its Glyphs source.
+    // Glyphs (.glyphs): every version, when the server can write Glyphs files
+    // (into the Glyphs source, or a skeleton for a font born in Hive).
     const choices = [...formats];
-    if (glyphsVersions && (glyphsVersions.branches.length || glyphsVersions.snapshots.length)) {
+    if (glyphsVersions && glyphsVersions.available !== false && (glyphsVersions.branches.length || glyphsVersions.snapshots.length)) {
       choices.push({ format: "glyphs", label: glyphsVersions.label, glyphs: true });
     }
     if (formats.length) {
@@ -1805,13 +1806,16 @@ async function projectSection(projectId) {
   main().replaceChildren(...content);
 }
 
-// The Download panel's Glyphs (.glyphs) button: shown when the version chosen
-// (a snapshot, else the latest of the branch) has its Glyphs source.
+// The Download panel's Glyphs (.glyphs) button: shown when the server can write
+// Glyphs files and knows the version chosen (a snapshot, else the latest of the
+// branch). Each version is { name, template }: template false for a font born in
+// Hive (written into a skeleton); a plain name (an older server) counts too.
 export function glyphsDownloadShown(glyphsVersions, branch, snapshot) {
-  if (!glyphsVersions) return false;
+  if (!glyphsVersions || glyphsVersions.available === false) return false;
+  const names = (list) => (list || []).map((v) => (typeof v === "string" ? v : v.name));
   return snapshot
-    ? (glyphsVersions.snapshots || []).includes(snapshot)
-    : (glyphsVersions.branches || []).includes(branch);
+    ? names(glyphsVersions.snapshots).includes(snapshot)
+    : names(glyphsVersions.branches).includes(branch);
 }
 
 // --- beyond the glyph ------------------------------------------------------------------

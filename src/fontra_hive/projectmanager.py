@@ -902,8 +902,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
     async def exportFormatsHandler(self, request: web.Request) -> web.Response:
         """What this server can export: sources always, fonts when it can
         build them. With ``project`` (for whoever may export it): ``glyphs``,
-        the branches and snapshots that can be downloaded as a Glyphs file
-        (those whose version has its Glyphs source)."""
+        the Glyphs download (:meth:`_glyphsVersions`)."""
         from . import export
 
         labels = export.all_formats()
@@ -923,28 +922,39 @@ class DevHiveProjectManager(CommentRoutesMixin):
 
     @staticmethod
     def _glyphsVersions(repoPath) -> dict:
-        """``{label, branches, snapshots}``: the versions that have a Glyphs
-        source (none when this server cannot write Glyphs files)."""
+        """The Glyphs download: ``{format, label, available, branches,
+        snapshots}``. ``available``: this server can write Glyphs files
+        (then every branch and snapshot can be downloaded as one); each
+        branch and snapshot as ``{name, template}``, ``template`` true when
+        its version has its Glyphs source (the font is written into it),
+        false when the export builds a skeleton (a font born in Hive). The
+        lists are empty when the server cannot write Glyphs files."""
         from . import export
 
         found: dict[str, Any] = {
             "format": "glyphs",
             "label": export.GLYPHS_FORMATS["glyphs"][0],
+            "available": False,
             "branches": [],
             "snapshots": [],
         }
         if not export.can_export_glyphs() or not repoPath.is_dir():
             return found
+        found["available"] = True
         store = GitRepoStore.open(repoPath)
         try:
             for branch in store.branches():
                 head = store.head(branch)
-                if head and store.glyphs_template(head):
-                    found["branches"].append(branch)
+                if head:
+                    found["branches"].append(
+                        {"name": branch, "template": bool(store.glyphs_template(head))}
+                    )
             for name in store.snapshot_tag_names():
                 commit = store.snapshot_commit(name)
-                if commit and store.glyphs_template(commit):
-                    found["snapshots"].append(name)
+                if commit:
+                    found["snapshots"].append(
+                        {"name": name, "template": bool(store.glyphs_template(commit))}
+                    )
         finally:
             store.close()
         return found
@@ -1000,14 +1010,6 @@ class DevHiveProjectManager(CommentRoutesMixin):
             stem = export.safe_stem(
                 name.split("/")[-1] + ("" if branch == DEFAULT_BRANCH else f"-{branch}")
             )
-        if format == "glyphs":
-            store = GitRepoStore.open(repoPath)
-            try:
-                template = store.glyphs_template(head)
-            finally:
-                store.close()
-            if template is None:
-                raise web.HTTPNotFound(text=export.NO_GLYPHS_SOURCE)
         # One export at a time per person, asked before the run is opened.
         # hive-api's stable id; in development (no uid) the username.
         who = (access.user.uid or access.user.username) if access is not None else ""
@@ -3922,18 +3924,14 @@ class HiveExportManager:
 
     def getSupportedExportFormats(self) -> list[str]:
         """Asked each time an editor opens the font: the formats of the
-        server, and Glyphs when the branch's head has its Glyphs source."""
+        server, and Glyphs for a font of a project when the server can
+        write Glyphs files (written into its Glyphs source, or into a
+        skeleton for a font born in Hive)."""
         from .export import can_export_glyphs, supported_formats
 
         formats = supported_formats()
-        backend = self.backend
-        if backend is not None and can_export_glyphs():
-            try:
-                head = backend.head
-                if head and backend.store.glyphs_template(head):
-                    formats = [*formats, "glyphs"]
-            except Exception:  # never a reason not to open the font
-                logger.exception("could not look for a Glyphs source")
+        if self.backend is not None and can_export_glyphs():
+            formats = [*formats, "glyphs"]
         return formats
 
     async def exportAs(self, projectIdentifier: str, options: dict) -> None:
