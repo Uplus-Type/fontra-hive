@@ -329,6 +329,33 @@ async def _fontc_input(source: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     return source
 
 
+async def _glyphs_input(
+    source: pathlib.Path, out: pathlib.Path, stem: str
+) -> pathlib.Path | None:
+    """What fontc is given for a version that has its Glyphs source (the
+    template under ``hive/glyphs/``): the font written into it
+    (:mod:`fontra_hive.glyphsexport`), as the *Glyphs (.glyphs)* download
+    gives it. fontc then compiles it as it compiles the original: the
+    instances, custom parameters and vertical metrics the ``.fontra`` does
+    not have, the glyphs not exported, the bracket layers (their glyphs
+    inheriting the kerning and the components of their parent). What the
+    export does not write (font info, axes, sources changed in Hive) is not
+    in the font either, as in the ``.glyphs``. None without a template or
+    without fontra-glyphs. The feature code is checked first."""
+    from . import glyphsexport
+
+    template = glyphsexport.template_in(source)
+    if template is None or not glyphsexport.can_export():
+        return None
+    check_feature_includes(_package_features(source))
+    out.mkdir(parents=True, exist_ok=True)
+    suffix = ".glyphspackage" if template.suffix.lower() == ".glyphspackage" else ".glyphs"
+    written = out / f"{safe_stem(stem)}{suffix}"
+    report = await glyphsexport.export(source, template, written)
+    logger.info("fontc reads the Glyphs source: %s", report.summary())
+    return written
+
+
 async def _prepare_sources(source: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     """The font as a designspace for fontc, written in ``out``: the filters
     of :func:`_compile` (same steps) and a designspace with its UFOs, rules
@@ -461,35 +488,54 @@ async def _build_font(
     OpenType font by fontmake. One line of the log says which, how long."""
     target = out / f"{stem}.{'otf' if format == 'otf' else 'ttf'}"
     started = time.monotonic()
-    engine, fallback = "fontmake", False
+    engine, fallback, via = "fontmake", False, "fontra"
     if format != "otf" and can_run_fontc() is not None:
         _announce(progress, stage="build", engine="fontc")
-        try:
-            given = await _fontc_input(source, out / "fontc")
-            await _compile_fontc(given, target)
-            engine = "fontc"
-        except (FeaturesRefused, MemoryError):
-            raise
-        except Exception as error:
-            fallback = True
-            if isinstance(error, FontcFailed):
-                detail = f"exit code {error.returncode}\n{error.tail}"
-            else:
-                detail = f"{type(error).__name__} before fontc ran"
-            logger.warning(
-                "fontc could not build %s, fontmake takes over: %s", format, detail
-            )
-            target.unlink(missing_ok=True)
+        # A version with its Glyphs source: fontc compiles the .glyphs the
+        # font is written into, as Glyphs would (instances, custom
+        # parameters, bracket layers…); then the package itself.
+        for way in ("glyphs", "fontra"):
+            try:
+                if way == "glyphs":
+                    given = await _glyphs_input(source, out / "glyphs", stem)
+                    if given is None:
+                        continue
+                else:
+                    given = await _fontc_input(source, out / "fontc")
+                await _compile_fontc(given, target)
+                engine, via = "fontc", way
+                break
+            except (FeaturesRefused, MemoryError):
+                raise
+            except Exception as error:
+                if isinstance(error, FontcFailed):
+                    detail = f"exit code {error.returncode}\n{error.tail}"
+                else:
+                    detail = f"{type(error).__name__} before fontc ran"
+                target.unlink(missing_ok=True)
+                if way == "glyphs":
+                    logger.warning(
+                        "fontc could not build %s from the Glyphs source, the package "
+                        "takes over: %s",
+                        format,
+                        detail,
+                    )
+                    continue
+                fallback = True
+                logger.warning(
+                    "fontc could not build %s, fontmake takes over: %s", format, detail
+                )
     if engine == "fontmake":
         _announce(progress, stage="build", engine="fontmake", fallback=fallback)
         await _compile(source, target)
     seconds = time.monotonic() - started
     logger.info(
-        "engine=%s format=%s seconds=%.1f fallback=%s",
+        "engine=%s format=%s seconds=%.1f fallback=%s%s",
         engine,
         format,
         seconds,
         "yes" if fallback else "no",
+        " via=glyphs" if engine == "fontc" and via == "glyphs" else "",
     )
     _announce(
         progress,
