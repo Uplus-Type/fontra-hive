@@ -146,7 +146,7 @@ class _Manager(DevHiveProjectManager):
     names: dict[str, str] = {}
     compiledFormats: list[str] = []
 
-    def makeExportManager(self):
+    def makeExportManager(self, backend=None):
         return _ExportManager(self.compiledFormats)
 
     async def getMetaInfo(self, projectIdentifier, authorizationToken):

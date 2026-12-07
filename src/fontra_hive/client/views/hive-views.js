@@ -254,6 +254,7 @@ function secondsText(seconds) {
 // What the notice says while a font is built, from the server's progress.
 export function exportProgressText(format, progress) {
   if (!progress || progress.state !== "running") return `Preparing ${format}…`;
+  if (progress.engine === "glyphs") return "Writing the Glyphs file…";
   if (progress.engine === "fontmake" && progress.fallback) {
     return "fontc could not build this font, fontmake takes over (this takes longer)…";
   }
@@ -261,16 +262,19 @@ export function exportProgressText(format, progress) {
   return `Preparing ${format}…`;
 }
 
-// "ttf built by fontc in 42 s"; nothing when the server built no font.
+// "ttf built by fontc in 42 s"; nothing when the server built no font. An
+// export to Glyphs says what it did ("Glyphs: 3 glyphs written; 1
+// decomposed: …").
 export function exportDoneText(format, progress) {
   if (!progress || progress.stage !== "built" || !progress.engine) return "";
+  if (progress.engine === "glyphs") return progress.summary || "Glyphs file written";
   const text = `${format} built by ${progress.engine} in ${secondsText(progress.seconds)}`;
   return progress.fallback ? `${text} (fontc could not build it)` : text;
 }
 
 // The engines that worked on a font, for the end of an error message.
 export function exportEnginesText(progress) {
-  if (!progress || !progress.engine) return "";
+  if (!progress || !progress.engine || progress.engine === "glyphs") return "";
   return progress.fallback ? "(fontc, then fontmake)" : `(${progress.engine})`;
 }
 

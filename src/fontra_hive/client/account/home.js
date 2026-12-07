@@ -1566,8 +1566,11 @@ async function projectSection(projectId) {
   // Download: the sources, or fonts built on the server (managers, admins).
   if (withFont && !project.trashed && project.capabilities.includes("export")) {
     let formats = [];
+    let glyphsVersions = null; // the branches and snapshots with their Glyphs source
     try {
-      formats = (await get("/api/hive/export-formats")).formats;
+      const answer = await get(`/api/hive/export-formats?project=${encodeURIComponent(project.id)}`);
+      formats = answer.formats;
+      glyphsVersions = answer.glyphs || null;
     } catch (error) {
       formats = [];
     }
@@ -1589,6 +1592,11 @@ async function projectSection(projectId) {
     if (snapshotChoice && branchChoice) {
       snapshotChoice.addEventListener("change", () => (branchChoice.disabled = !!snapshotChoice.value));
     }
+    // Glyphs (.glyphs): only for a version that has its Glyphs source.
+    const choices = [...formats];
+    if (glyphsVersions && (glyphsVersions.branches.length || glyphsVersions.snapshots.length)) {
+      choices.push({ format: "glyphs", label: glyphsVersions.label, glyphs: true });
+    }
     if (formats.length) {
       content.push(
         el("div", { class: "panel" }, [
@@ -1599,9 +1607,13 @@ async function projectSection(projectId) {
           snapshotChoice
             ? el("div", { class: "row" }, [el("span", {}, ["Or a snapshot"]), snapshotChoice])
             : null,
-          el("div", { class: "row downloads" }, formats.map(({ format, label }) =>
+          el("div", { class: "row downloads" }, choices.map(({ format, label, glyphs }) =>
             el("button", {
               class: "secondary",
+              "data-format": format,
+              hidden: glyphs
+                ? !glyphsDownloadShown(glyphsVersions, branchChoice ? branchChoice.value : defaultBranch, null)
+                : false,
               onclick: async (event) => {
                 event.target.disabled = true;
                 try {
@@ -1616,6 +1628,18 @@ async function projectSection(projectId) {
           )),
         ].filter(Boolean))
       );
+      const glyphsButton = content.at(-1).querySelector('button[data-format="glyphs"]');
+      if (glyphsButton) {
+        const update = () => {
+          glyphsButton.hidden = !glyphsDownloadShown(
+            glyphsVersions,
+            branchChoice ? branchChoice.value : defaultBranch,
+            snapshotChoice?.value || null
+          );
+        };
+        branchChoice?.addEventListener("change", update);
+        snapshotChoice?.addEventListener("change", update);
+      }
     }
   }
 
@@ -1677,6 +1701,15 @@ async function projectSection(projectId) {
     );
   }
   main().replaceChildren(...content);
+}
+
+// The Download panel's Glyphs (.glyphs) button: shown when the version chosen
+// (a snapshot, else the latest of the branch) has its Glyphs source.
+export function glyphsDownloadShown(glyphsVersions, branch, snapshot) {
+  if (!glyphsVersions) return false;
+  return snapshot
+    ? (glyphsVersions.snapshots || []).includes(snapshot)
+    : (glyphsVersions.branches || []).includes(branch);
 }
 
 // --- beyond the glyph ------------------------------------------------------------------

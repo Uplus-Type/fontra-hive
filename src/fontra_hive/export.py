@@ -3,7 +3,10 @@
 Sources are always available: the ``.fontra`` package as stored in git, or a
 ``.designspace`` with its UFOs (converted by Fontra's ``copyFont``), each as a
 ``.zip``; a font without axes and with a single source is its UFO alone
-(``<name>-ufo.zip``, else ``<name>-designspace.zip``). Fonts (``.otf``,
+(``<name>-ufo.zip``, else ``<name>-designspace.zip``). A project imported
+from Glyphs can also be downloaded as a ``.glyphs`` (or a zipped
+``.glyphspackage``, the format it came in): its font written into the
+template kept at import (:mod:`fontra_hive.glyphsexport`). Fonts (``.otf``,
 ``.ttf``, ``.woff2``) are built only when fontra-compile and fontmake are
 installed on the server: TrueType and WOFF2 by fontc when it is installed
 (googlefonts/fontc at the revision of ``tools/build-fontc-wasm.sh``, which
@@ -46,6 +49,11 @@ SOURCE_FORMATS = {
     "fontra": ("Fontra package (.fontra, zipped)", ".fontra", True),
     "designspace": ("Designspace + UFOs (zipped)", ".designspace", True),
 }
+# Only for a version that has a Glyphs source (hive/glyphs/ in its tree): not
+# in supported_formats(), which is the same for every project.
+GLYPHS_FORMATS = {
+    "glyphs": ("Glyphs (.glyphs)", ".glyphs", False),
+}
 FONT_FORMATS = {
     "otf": ("OpenType (.otf)", ".otf", False),
     "ttf": ("TrueType (.ttf)", ".ttf", False),
@@ -68,6 +76,12 @@ EXPORT_TOO_LONG = "The export took too long."
 COMPILER_STOPPED = "The font compiler was stopped."
 FEATURES_REFUSED = "Feature code can only include files from the project."
 EXPORT_IN_PROGRESS = "You already have an export in progress."
+NO_GLYPHS_SOURCE = (
+    "This version has no Glyphs source: import the .glyphs file of the font "
+    "to export it to Glyphs."
+)
+# The longest report of an export to Glyphs the Download panel is told.
+SUMMARY_CHARACTERS = 300
 
 _INCLUDE = r"include(?:\s|#[^\r\n]*)*\(([^)]*)"
 _ANY_INCLUDE = re.compile(_INCLUDE, re.IGNORECASE)
@@ -175,14 +189,32 @@ def supported_formats() -> list[str]:
     return formats
 
 
-def download_name(stem: str, format: str, *, ufo_only: bool = False) -> str:
+def all_formats() -> dict:
+    """Every format a download may name: ``{format: (label, extension,
+    zipped)}``."""
+    return {**SOURCE_FORMATS, **GLYPHS_FORMATS, **FONT_FORMATS}
+
+
+def can_export_glyphs() -> bool:
+    from .glyphsexport import can_export
+
+    return can_export()
+
+
+def download_name(
+    stem: str, format: str, *, ufo_only: bool = False, package: bool = False
+) -> str:
     """The file's name. Sources as a designspace are ``<stem>-designspace.zip``
     (macOS unzips ``X.designspace.zip`` to a folder ``X.designspace``), or
     ``<stem>-ufo.zip`` when the font has no axis and a single source (``ufo_only``,
-    known once the sources are written: :func:`build` names its result)."""
+    known once the sources are written: :func:`build` names its result).
+    Glyphs: ``<stem>.glyphs``, or ``<stem>.glyphspackage.zip`` for a font
+    that came as a ``.glyphspackage`` (``package``)."""
     if format == "designspace":
         return stem + ("-ufo.zip" if ufo_only else "-designspace.zip")
-    label, extension, zipped = {**SOURCE_FORMATS, **FONT_FORMATS}[format]
+    if format == "glyphs" and package:
+        return stem + ".glyphspackage.zip"
+    label, extension, zipped = all_formats()[format]
     return stem + extension + (".zip" if zipped else "")
 
 
@@ -512,6 +544,8 @@ async def build(
         else:
             result = work / download_name(stem, format)
             _zip(designspace, result, *ufos)
+    elif format == "glyphs":
+        result = await _build_glyphs(source, work, out, stem, progress)
     elif format in ("otf", "ttf"):
         result = work / download_name(stem, format)
         built = await _build_font(source, out, stem, format, progress)
@@ -524,6 +558,44 @@ async def build(
         woff2.compress(str(ttf), str(result))
     else:
         raise ValueError(f"unknown format {format!r}")
+    return result
+
+
+async def _build_glyphs(
+    source: pathlib.Path,
+    work: pathlib.Path,
+    out: pathlib.Path,
+    stem: str,
+    progress=None,
+) -> pathlib.Path:
+    """The font written into its Glyphs source (the template the package
+    holds): ``<stem>.glyphs``, or ``<stem>.glyphspackage.zip``. What the
+    export did goes to the Download panel (``summary``) and to the log."""
+    from . import glyphsexport
+
+    template = glyphsexport.template_in(source)
+    if template is None:
+        raise ValueError(NO_GLYPHS_SOURCE)
+    _announce(progress, stage="build", engine="glyphs")
+    if template.suffix.lower() == ".glyphspackage":
+        written = out / f"{stem}.glyphspackage"
+        report = await glyphsexport.export(source, template, written)
+        result = work / download_name(stem, "glyphs", package=True)
+        _zip(written, result)
+    else:
+        result = work / download_name(stem, "glyphs")
+        report = await glyphsexport.export(source, template, result)
+    summary = report.summary()
+    logger.info("glyphs export: %s (%.2f s)", summary, report.seconds)
+    if report.refused:
+        logger.info("glyphs left out: %s", "; ".join(report.refused[:20]))
+    _announce(
+        progress,
+        stage="built",
+        engine="glyphs",
+        seconds=report.seconds,
+        summary=summary[:SUMMARY_CHARACTERS],
+    )
     return result
 
 
@@ -562,6 +634,7 @@ class BuildTracker:
             "engine": "",
             "fallback": False,
             "seconds": None,
+            "summary": "",
             "started": self.clock(),
             "ended": None,
         }
@@ -577,8 +650,11 @@ class BuildTracker:
             return
         entry["stage"] = stage
         engine = event.get("engine")
-        if engine in ("fontc", "fontmake"):
+        if engine in ("fontc", "fontmake", "glyphs"):
             entry["engine"] = engine
+        summary = event.get("summary")
+        if isinstance(summary, str):
+            entry["summary"] = " ".join(summary.split())[:SUMMARY_CHARACTERS]
         if "fallback" in event:
             entry["fallback"] = bool(event["fallback"])
         seconds = event.get("seconds")
@@ -597,8 +673,9 @@ class BuildTracker:
         return None if entry is None else entry["project"]
 
     def snapshot(self, run: str) -> dict | None:
-        """``{state, stage, engine, fallback, seconds}``; ``seconds`` is how
-        long the font took once made, else how long the build has run."""
+        """``{state, stage, engine, fallback, seconds, summary}``; ``seconds``
+        is how long the font took once made, else how long the build has run;
+        ``summary``, once an export to Glyphs is done: what it did."""
         self._forget()
         entry = self.entries.get(run)
         if entry is None:
@@ -606,13 +683,16 @@ class BuildTracker:
         seconds = entry["seconds"]
         if seconds is None:
             seconds = round((entry["ended"] or self.clock()) - entry["started"], 1)
-        return {
+        found = {
             "state": entry["state"],
             "stage": entry["stage"],
             "engine": entry["engine"],
             "fallback": entry["fallback"],
             "seconds": seconds,
         }
+        if entry["summary"]:
+            found["summary"] = entry["summary"]
+        return found
 
     def _forget(self) -> None:
         now = self.clock()

@@ -793,16 +793,17 @@ class DevHiveProjectManager(CommentRoutesMixin):
             branchRefusalFor=branchRefusalFor,
             # "File › Export as" lists these; Hive's page script turns the
             # choice into a download from /api/hive/projects/<id>/export.
-            exportManager=self.makeExportManager(),
+            exportManager=self.makeExportManager(backend),
         )
         await fontHandler.startTasks()
         self.fontHandlers[key] = fontHandler
         return fontHandler
 
-    def makeExportManager(self):
+    def makeExportManager(self, backend=None):
         """What "File › Export as" lists (Try Fontra adds what the browser
-        compiles)."""
-        return HiveExportManager()
+        compiles); Glyphs when the branch of ``backend`` has its Glyphs
+        source."""
+        return HiveExportManager(backend)
 
     def setupWebRoutes(self, server) -> None:
         server.httpApp.add_routes(self.webRoutes())
@@ -899,18 +900,54 @@ class DevHiveProjectManager(CommentRoutesMixin):
         ]
 
     async def exportFormatsHandler(self, request: web.Request) -> web.Response:
-        """What this server can export: sources always, fonts when it can build them."""
+        """What this server can export: sources always, fonts when it can
+        build them. With ``project`` (for whoever may export it): ``glyphs``,
+        the branches and snapshots that can be downloaded as a Glyphs file
+        (those whose version has its Glyphs source)."""
         from . import export
 
-        labels = {**export.SOURCE_FORMATS, **export.FONT_FORMATS}
-        return web.json_response(
-            {
-                "formats": [
-                    {"format": f, "label": labels[f][0]}
-                    for f in export.supported_formats()
-                ]
-            }
-        )
+        labels = export.all_formats()
+        body: dict[str, Any] = {
+            "formats": [
+                {"format": f, "label": labels[f][0]}
+                for f in export.supported_formats()
+            ]
+        }
+        name = request.query.get("project")
+        if name:
+            repoPath, _ = await self._project(request, name, "export")
+            body["glyphs"] = await asyncio.get_running_loop().run_in_executor(
+                None, self._glyphsVersions, repoPath
+            )
+        return web.json_response(body)
+
+    @staticmethod
+    def _glyphsVersions(repoPath) -> dict:
+        """``{label, branches, snapshots}``: the versions that have a Glyphs
+        source (none when this server cannot write Glyphs files)."""
+        from . import export
+
+        found: dict[str, Any] = {
+            "format": "glyphs",
+            "label": export.GLYPHS_FORMATS["glyphs"][0],
+            "branches": [],
+            "snapshots": [],
+        }
+        if not export.can_export_glyphs() or not repoPath.is_dir():
+            return found
+        store = GitRepoStore.open(repoPath)
+        try:
+            for branch in store.branches():
+                head = store.head(branch)
+                if head and store.glyphs_template(head):
+                    found["branches"].append(branch)
+            for name in store.snapshot_tag_names():
+                commit = store.snapshot_commit(name)
+                if commit and store.glyphs_template(commit):
+                    found["snapshots"].append(name)
+        finally:
+            store.close()
+        return found
 
     async def exportHandler(self, request: web.Request) -> web.StreamResponse:
         """Download a branch of a project (``branch``), or one of its
@@ -924,7 +961,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
         name = request.match_info["name"]
         repoPath, access = await self._project(request, name, "export")
         format = request.query.get("format", "fontra")
-        if format not in export.supported_formats():
+        if format == "glyphs":
+            if not export.can_export_glyphs():
+                raise web.HTTPBadRequest(text="Cannot export as 'glyphs' here.")
+        elif format not in export.supported_formats():
             raise web.HTTPBadRequest(text=f"Cannot export as {format!r} here.")
         ref = request.query.get("ref")
         if ref is not None:
@@ -960,6 +1000,14 @@ class DevHiveProjectManager(CommentRoutesMixin):
             stem = export.safe_stem(
                 name.split("/")[-1] + ("" if branch == DEFAULT_BRANCH else f"-{branch}")
             )
+        if format == "glyphs":
+            store = GitRepoStore.open(repoPath)
+            try:
+                template = store.glyphs_template(head)
+            finally:
+                store.close()
+            if template is None:
+                raise web.HTTPNotFound(text=export.NO_GLYPHS_SOURCE)
         # One export at a time per person, asked before the run is opened.
         # hive-api's stable id; in development (no uid) the username.
         who = (access.user.uid or access.user.username) if access is not None else ""
@@ -3787,10 +3835,24 @@ class HiveExportManager:
     The download itself goes through exportHandler (a browser needs a URL,
     not a file written on the server)."""
 
-    def getSupportedExportFormats(self) -> list[str]:
-        from .export import supported_formats
+    def __init__(self, backend=None):
+        self.backend = backend
 
-        return supported_formats()
+    def getSupportedExportFormats(self) -> list[str]:
+        """Asked each time an editor opens the font: the formats of the
+        server, and Glyphs when the branch's head has its Glyphs source."""
+        from .export import can_export_glyphs, supported_formats
+
+        formats = supported_formats()
+        backend = self.backend
+        if backend is not None and can_export_glyphs():
+            try:
+                head = backend.head
+                if head and backend.store.glyphs_template(head):
+                    formats = [*formats, "glyphs"]
+            except Exception:  # never a reason not to open the font
+                logger.exception("could not look for a Glyphs source")
+        return formats
 
     async def exportAs(self, projectIdentifier: str, options: dict) -> None:
         raise NotImplementedError("Hive exports through /api/hive/projects/<id>/export")

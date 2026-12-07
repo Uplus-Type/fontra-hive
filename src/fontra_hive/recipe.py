@@ -36,7 +36,8 @@ recipe and where the projects are. A runner provides that with
   up once merged. The person needs ``edit``, and ``branch`` when the branch
   does not exist yet.
 * ``hive-artifact`` (output): ``format`` (``ttf``, ``woff2``, ``otf``,
-  ``fontra``, ``designspace``) and ``name``, which is not a path: it is made
+  ``fontra``, ``designspace``, ``glyphs`` for a project read whole whose
+  version has its Glyphs source) and ``name``, which is not a path: it is made
   safe, and the runner chooses the place (``output.process(artifactsDir)``).
   Fonts are built by :mod:`fontra_hive.export`, the Download panel's code.
   The artifact belongs to the run: name, format, size and SHA-256 are in
@@ -657,13 +658,15 @@ class HiveArtifact:
 
     Arguments:
         format: ttf, woff2 or otf (when the server can build fonts); fontra
-          (the package, zipped) or designspace (designspace and UFOs, zipped).
+          (the package, zipped) or designspace (designspace and UFOs, zipped);
+          glyphs (the font written into the Glyphs source it was imported
+          from, kept by Hive: a project read whole, not filtered).
         name: The file's name, without extension; the recipe's name when not
           given. It is not a path: anything else than letters, digits, ".",
           "_" and "-" is replaced.
     """
 
-    format: Literal["ttf", "woff2", "otf", "fontra", "designspace"]
+    format: Literal["ttf", "woff2", "otf", "fontra", "designspace", "glyphs"]
     name: str | None = None
     input: ReadableFontBackend = field(init=False, default=NullBackend())
     # Once built: the file's name in the run.
@@ -672,7 +675,7 @@ class HiveArtifact:
     def __post_init__(self):
         from . import export
 
-        if self.format not in {**export.SOURCE_FORMATS, **export.FONT_FORMATS}:
+        if self.format not in export.all_formats():
             raise ActionError(f"hive-artifact: no format {self.format!r}")
 
     def fileNameFor(self, recipe: str) -> str:
@@ -683,6 +686,10 @@ class HiveArtifact:
     def checkBuildable(self) -> None:
         from . import export
 
+        if self.format == "glyphs":
+            if not export.can_export_glyphs():
+                raise ActionError("hive-artifact: this server cannot write Glyphs files")
+            return
         if self.format not in export.supported_formats():
             raise ActionError(
                 f"hive-artifact: this server cannot build {self.format} fonts"
