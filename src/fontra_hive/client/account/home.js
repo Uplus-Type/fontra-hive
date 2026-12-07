@@ -184,11 +184,20 @@ async function importWithProgress(projectId, file, bar, status) {
   bar.classList.remove("hidden");
   const fill = bar.firstChild;
   status.textContent = `Uploading ${file.name}…`;
-  await uploadFont(projectId, file, (fraction) => {
+  const result = await uploadFont(projectId, file, (fraction) => {
     fill.style.width = `${Math.round(fraction * 100)}%`;
     if (fraction >= 1) status.textContent = `Converting ${file.name}…`;
   });
   fill.style.width = "100%";
+  return result;
+}
+
+// What the server says besides an import that went through (the font
+// imported, not all of it): its sentences, one after the other.
+export function importWarnings(result) {
+  return (Array.isArray(result?.warnings) ? result.warnings : [])
+    .filter((w) => typeof w === "string")
+    .join(" ");
 }
 
 // --- invitations waiting for me ------------------------------------------------------
@@ -581,7 +590,13 @@ async function newProjectSection() {
       }
       if (fromFont.checked) {
         try {
-          await importWithProgress(project.id, file.files[0], bar, status);
+          const warned = importWarnings(await importWithProgress(project.id, file.files[0], bar, status));
+          if (warned) {
+            // Said on the project's page before the editor opens.
+            notice = `The font was imported. ${warned}`;
+            location.hash = projectHash(project.id);
+            return;
+          }
         } catch (error) {
           // The project exists but has no font: its page says so and offers
           // to import again or start empty (it does not open on an empty font).
@@ -1676,13 +1691,13 @@ async function projectSection(projectId) {
         form([...elements, status], "Import", async () => {
           if (!file.files[0]) throw new Error("Choose a font file.");
           if (fontProblem(file.files[0])) throw new Error(fontProblem(file.files[0]));
-          await importWithProgress(project.id, file.files[0], bar, status);
+          const warned = importWarnings(await importWithProgress(project.id, file.files[0], bar, status));
           status.textContent = "";
           if (!withFont) {
-            notice = null;
+            notice = warned ? `The font was imported. ${warned}` : null;
             route(); // the project has its font now: "Open" comes back
           }
-          return `Imported ${file.files[0].name}.`;
+          return `Imported ${file.files[0].name}.` + (warned ? ` ${warned}` : "");
         }),
       ])
     );

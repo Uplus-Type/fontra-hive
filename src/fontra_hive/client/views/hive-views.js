@@ -2106,6 +2106,23 @@ export class HiveViews {
           method: "POST",
           body,
         });
+        const warned = (Array.isArray(imported.warnings) ? imported.warnings : [])
+          .filter((w) => typeof w === "string")
+          .join(" ");
+        if (warned) {
+          // The branch is made; what was left out is said before it opens.
+          status.textContent = `Imported into ${imported.branch.name}. ${warned}`;
+          go.replaceWith(
+            el("button", {
+              class: "pill blue",
+              onclick: () => {
+                close();
+                this.gotoBranch(imported.branch.name);
+              },
+            }, ["Open the branch"])
+          );
+          return;
+        }
         close();
         this.gotoBranch(imported.branch.name);
       } catch (e) {

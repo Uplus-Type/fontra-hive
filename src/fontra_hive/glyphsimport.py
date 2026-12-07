@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import pathlib
 import re
 from dataclasses import dataclass, field, replace
@@ -74,6 +75,10 @@ GLYPHS_LAYER_ID = "com.glyphsapp.layer.layerId"
 
 BRACKET_INFIX = ".BRACKET."
 IMPLICIT_PREFIX = "implicit-"
+# The longest file name (bytes) of the file systems Hive runs on: a
+# replacement glyph whose file would be longer is not made (its bracket
+# layers stay in their glyph).
+MAX_FILE_NAME = 255
 
 # Glyphs' twelve colors, by index: their names (the statuses' labels) and
 # RGBA, as glyphsLib gives them.
@@ -126,6 +131,9 @@ class ImportReport:
     colors: list[str] = field(default_factory=list)  # the statuses' labels
     statuses: int = 0  # sources given a status
     metricsKeys: list[str] = field(default_factory=list)  # glyphs with keys
+    # Glyphs whose bracket layers (some of them) stayed in the glyph: the
+    # replacement glyph's name too long for a file.
+    keptInParent: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -136,6 +144,7 @@ class ImportReport:
             "colors": self.colors,
             "statuses": self.statuses,
             "metricsKeys": self.metricsKeys,
+            "keptInParent": self.keptInParent,
             "problems": self.problems,
         }
 
@@ -303,6 +312,12 @@ def layer_id(layerName: str, layer) -> str:
 # --- the pass -------------------------------------------------------------------------
 
 
+def _new_file(path: pathlib.Path) -> None:
+    """The file at ``path`` taken away, so that writing makes a new one."""
+    if os.path.lexists(path):
+        os.unlink(path)
+
+
 def _open_glyphs(source: pathlib.Path):
     import fontra_glyphs.backend as fgb
 
@@ -331,7 +346,14 @@ def _axes(glyphs) -> list:
 async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
     """Put into ``package`` (the ``.fontra`` that ``copyFont`` made of
     ``source``, a ``.glyphs`` file or a ``.glyphspackage``) what the
-    ``.glyphs`` says that the conversion left out."""
+    ``.glyphs`` says that the conversion left out.
+
+    Nothing is written before everything is read and decided; a glyph is
+    written as a new file (the file it replaces taken away first: ``package``
+    may share its glyphs' files with another package, see
+    :func:`fontra_hive.importer.glyphs_pass`). A replacement glyph whose
+    file name would be too long is not made: its bracket layers stay in
+    their glyph, which is reported (``keptInParent``)."""
     from fontra.backends import getFileSystemBackend
     from fontra.core.classes import (
         ConditionalSubstitutions,
@@ -348,6 +370,7 @@ async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
     glyphs = _open_glyphs(source)
     font = getFileSystemBackend(package)
     try:
+        glyphFile = font.getGlyphFilePath  # where each glyph is written
         version = format_version(glyphs.rawFontData)
         rawGlyphs = {g.get("glyphname"): g for g in glyphs.rawGlyphsData}
         glyphMap = await font.getGlyphMap()
@@ -454,6 +477,14 @@ async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
                 if newName in glyphMap:
                     report.problems.append(f"{name}: {newName} is already a glyph")
                     continue
+                if len(glyphFile(newName).name.encode("utf-8")) > MAX_FILE_NAME:
+                    report.problems.append(
+                        f"{name}: {newName} is too long a name for a file: "
+                        "its bracket layers stay in the glyph"
+                    )
+                    if name not in report.keptInParent:
+                        report.keptInParent.append(name)
+                    continue
                 newSources, newLayers, entries, implicit = [], {}, [], []
                 masters = []
                 for rawLayer in bracketLayers:
@@ -556,8 +587,10 @@ async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
                 )
 
         for name, glyph in changedGlyphs.items():
+            _new_file(glyphFile(name))
             await font.putGlyph(name, glyph, list(glyphMap[name]))
         for name, glyph in newGlyphs.items():
+            _new_file(glyphFile(name))
             await font.putGlyph(name, glyph, [])
 
         if rules:

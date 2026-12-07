@@ -681,13 +681,17 @@ class HiveProjectManager(DevHiveProjectManager):
                             max_size=importer.MAX_UPLOAD, actual_size=size
                         )
                     out.write(chunk)
+            # What the person is told besides (the font imported, not all of
+            # it: the pass of a Glyphs import that did not go through…).
+            warnings: list[str] = []
             try:
                 async with self._conversions:
                     font = await asyncio.to_thread(
-                        importer.convertToFontra, upload, filename, work
+                        importer.convertToFontra, upload, filename, work, warnings
                     )
             except importer.ImportError_ as error:
                 raise web.HTTPUnprocessableEntity(text=str(error))
+            told = {"warnings": warnings} if warnings else {}
             message = one_line(f"Import {filename}")
             author = projectAccess.access.user.signature
             path = self._repoPathFor(projectAccess)
@@ -697,16 +701,15 @@ class HiveProjectManager(DevHiveProjectManager):
                     raise web.HTTPNotFound(
                         text="This project has no font yet: import it first."
                     )
-                return web.json_response(
-                    self.importIntoNewBranch(
-                        path,
-                        projectAccess.access,
-                        projectAccess.defaultBranch,
-                        branch,
-                        font,
-                        filename=filename,
-                    )
+                done = self.importIntoNewBranch(
+                    path,
+                    projectAccess.access,
+                    projectAccess.defaultBranch,
+                    branch,
+                    font,
+                    filename=filename,
                 )
+                return web.json_response({**done, **told})
             if not path.is_dir():
                 self._ensureRepo(projectAccess, font, message)
                 store = GitRepoStore.open(path)
@@ -714,7 +717,7 @@ class HiveProjectManager(DevHiveProjectManager):
                     head = store.head(projectAccess.defaultBranch)
                 finally:
                     store.close()
-                return web.json_response({"head": head, "created": True})
+                return web.json_response({"head": head, "created": True, **told})
             branch = projectAccess.defaultBranch
             fontHandler = self.fontHandlers.get(self._handlerKey(path, branch))
             backend = fontHandler.backend if fontHandler is not None else None
@@ -730,7 +733,7 @@ class HiveProjectManager(DevHiveProjectManager):
             finally:
                 if backend is None:
                     store.close()
-        return web.json_response({"head": head, "created": False})
+        return web.json_response({"head": head, "created": False, **told})
 
     # --- Fontra's project manager protocol --------------------------------------
 

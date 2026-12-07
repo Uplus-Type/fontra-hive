@@ -61,6 +61,16 @@ MAX_INCLUDED = 5 * 1024 * 1024
 MAX_INCLUDE_DEPTH = 5
 MIN_INCLUDED_COST = 256  # bytes taken off for each file read, even empty
 DESIGNSPACE_REFUSED = "A .designspace can only use the UFOs that come with it."
+# What the person is told when the pass of a Glyphs import
+# (:func:`glyphs_pass`) did not go through, or left some bracket layers out.
+PASS_FAILED = (
+    "Hive could not keep what Fontra leaves out of this Glyphs file (export "
+    "flags, bracket layers, colors, metrics keys): the font was imported without it."
+)
+BRACKETS_LEFT_IN_GLYPH = (
+    "Some bracket layers stayed in their glyph: the name of their glyph is too "
+    "long to be a file."
+)
 
 
 class ImportError_(ValueError):
@@ -374,9 +384,15 @@ async def _convert(source: pathlib.Path, destination: pathlib.Path) -> None:
 
 
 def convertToFontra(
-    upload: pathlib.Path, filename: str, work: pathlib.Path
+    upload: pathlib.Path,
+    filename: str,
+    work: pathlib.Path,
+    warnings: list[str] | None = None,
 ) -> pathlib.Path:
-    """The upload as a .fontra package in ``work`` (blocking: run in a thread)."""
+    """The upload as a .fontra package in ``work`` (blocking: run in a thread).
+    ``warnings``: a list that gets what the person is told besides (the
+    font is imported, but not all of it)."""
+    told = [] if warnings is None else warnings
     extensions = readableExtensions()
     suffix = pathlib.PurePath(filename).suffix.lstrip(".").lower()
     unpacked = work / "unpacked"
@@ -407,23 +423,34 @@ def convertToFontra(
     from .glyphsexport import keep_template
 
     keep_template(source, destination)
-    if source.suffix.lower() in (".glyphs", ".glyphspackage"):
-        glyphs_pass(source, destination)
+    if glyphsfeatures.is_glyphs(source):
+        told.extend(glyphs_pass(source, destination))
     return destination
 
 
-def glyphs_pass(source: pathlib.Path, destination: pathlib.Path) -> None:
+def glyphs_pass(source: pathlib.Path, destination: pathlib.Path) -> list[str]:
     """What the ``.glyphs`` says that the conversion left out (export flags,
     bracket layers, colors, metrics keys), put into the package
-    (:mod:`fontra_hive.glyphsimport`). A pass that fails leaves the font as
-    converted: the export to Glyphs still gives the file back."""
+    (:mod:`fontra_hive.glyphsimport`). The pass works on a copy of the
+    package (:func:`_linked_copy`), which takes its place only when the
+    whole pass went through: a pass that fails, wherever it stops, leaves
+    the font exactly as converted (the export to Glyphs still gives the
+    file back). What the person is told: :data:`PASS_FAILED`, or
+    :data:`BRACKETS_LEFT_IN_GLYPH`, or nothing."""
     from . import glyphsimport
 
+    copy = destination.with_name(destination.stem + "-pass.fontra")
     try:
-        report = asyncio.run(glyphsimport.apply(source, destination))
+        _linked_copy(destination, copy)
+        report = asyncio.run(glyphsimport.apply(source, copy))
     except Exception:
         logger.exception("Glyphs import pass failed on %s", source.name)
-        return
+        shutil.rmtree(copy, ignore_errors=True)
+        return [PASS_FAILED]
+    old = destination.with_name(destination.stem + "-before-pass.fontra")
+    destination.rename(old)
+    copy.rename(destination)
+    shutil.rmtree(old, ignore_errors=True)
     logger.info(
         "Glyphs import pass: %d not exported, %d brackets, %d colors, %d glyphs with metrics keys",
         len(report.skipped),
@@ -431,6 +458,30 @@ def glyphs_pass(source: pathlib.Path, destination: pathlib.Path) -> None:
         len(report.colors),
         len(report.metricsKeys),
     )
+    return [BRACKETS_LEFT_IN_GLYPH] if report.keptInParent else []
+
+
+def _linked_copy(package: pathlib.Path, copy: pathlib.Path) -> None:
+    """``package`` again at ``copy``, for the pass: the files at its top
+    (``font-data.json``, ``glyph-info.csv``…, which Fontra writes in place)
+    copied, the files of its folders (one per glyph) as hard links to the
+    same files, copied where a link cannot be made. The pass writes a glyph
+    as a new file, the link taken away first
+    (:func:`fontra_hive.glyphsimport.apply`): never into a file both share."""
+    copy.mkdir()
+    for path in sorted(package.rglob("*")):
+        relative = path.relative_to(package)
+        target = copy / relative
+        if path.is_dir() and not path.is_symlink():
+            target.mkdir(parents=True, exist_ok=True)
+        elif len(relative.parts) == 1:
+            shutil.copy2(path, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(path, target)
+            except OSError:
+                shutil.copy2(path, target)
 
 
 def newFont(path: pathlib.Path) -> None:
