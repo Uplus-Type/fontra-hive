@@ -35,7 +35,9 @@
 //   - an edit the server refuses (a domain the project keeps to some people)
 //     is said in one sentence and the page goes back to the server's state
 //     (installEditGuard); the project's glyph sets are greyed without
-//     "plugindata".
+//     "plugindata";
+//   - in the font overview, the marks of a font of Glyphs on the grid's
+//     cells (overview-marks.js).
 //
 // It only uses what Fontra exposes publicly: the top bar element, the
 // #fontra-project-name element Fontra adds to it, and the view controller
@@ -1450,6 +1452,7 @@ export class HiveViews {
     if (this.project) {
       this.installFileMenu();
       this.installExport();
+      if (this.view === "fontoverview") this.installOverviewMarks();
       this.heartbeat();
       this.timer = setInterval(() => this.heartbeat(), HEARTBEAT_MS);
     }
@@ -2178,6 +2181,21 @@ export class HiveViews {
   }
 
   // --- File › Share… ---------------------------------------------------------
+
+  // The grid's marks for a font of Glyphs (overview-marks.js): loaded on
+  // the font overview only.
+  async installOverviewMarks() {
+    const controller = await waitFor(
+      () => window.fontOverviewController?.glyphCellView && window.fontOverviewController
+    );
+    if (!controller) return;
+    try {
+      const { installOverviewMarks } = await import("./overview-marks.js");
+      installOverviewMarks(controller);
+    } catch (error) {
+      console.error("Fontra Hive: the overview's marks could not start", error);
+    }
+  }
 
   installFileMenu() {
     waitFor(viewController).then((controller) => {
