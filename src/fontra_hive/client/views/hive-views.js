@@ -116,6 +116,13 @@ export const GLYPHS_CATCH_UP =
   "colors, keys and brackets (and their .BRACKET. glyphs). A glyph redrawn in Hive since comes back " +
   "as the .glyphs has it: leave it out.";
 
+// What an import into a new branch does, in the editor's dialog and in the
+// project's settings (Import a font).
+export function importIntoBranchNote(main) {
+  return `The font becomes a new branch, started from ${main} as it is now: ${main} does not change. ` +
+    "Then merge what you want of it: Font settings only, Kerning only, some glyphs.";
+}
+
 // Why a file cannot be sent as it was picked (null: it can).
 export function importFileProblem(file) {
   const fileName = file?.name || "";
@@ -2132,10 +2139,7 @@ export class HiveViews {
       }
     });
     dialog.append(
-      el("p", { class: "note", style: "margin-top:0" }, [
-        `The font becomes a new branch, started from ${main} as it is now: ${main} does not change. ` +
-          "Then merge what you want of it: Font settings only, Kerning only, some glyphs.",
-      ]),
+      el("p", { class: "note", style: "margin-top:0" }, [importIntoBranchNote(main)]),
       el("p", { class: "note" }, [GLYPHS_CATCH_UP]),
       el("label", {}, ["Name", name]),
       el("label", {}, ["Font", file]),

@@ -353,7 +353,7 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   it, and the `.glyphs` written before fontc compiles it. A replacement
   glyph goes back into its parent only when its bracket info is the
   import's and its layers go to free places of the parent; otherwise it is
-  written as a glyph, and the Download's summary says so. **Import into a new branch…** (Branches menu, admins;
+  written as a glyph, and the Download's summary says so. **Import into a new branch…** (Branches menu, or *Import a font* in the project's settings; admins;
   `POST …/import?branch=<name>`) makes a new branch from the head of the
   default branch with the uploaded font and its Glyphs source: the way back
   from production, merged in part (*Font settings only*, *Kerning only*,

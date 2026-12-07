@@ -21,6 +21,8 @@ import {
   deleteBranchWords,
   exportDownload,
   hiveApiProjectPath,
+  importFileProblem,
+  importIntoBranchNote,
   mayRestore,
   openBranchWritersDialog,
   openMergeDialog,
@@ -126,12 +128,16 @@ async function importRefusal(projectId) {
 }
 
 // Upload a font to a project, with progress (fetch cannot report it).
-export async function uploadFont(projectId, file, onProgress) {
+// ``branch``: into a new branch of that name, started from the default
+// branch, which does not change (the route of the editor's Branches ›
+// Import into a new branch…).
+export async function uploadFont(projectId, file, onProgress, branch = null) {
   const refusal = await importRefusal(projectId);
   if (refusal) throw new Error(refusal);
+  const query = branch ? `?${new URLSearchParams({ branch })}` : "";
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open("POST", `/api/hive/projects/${encodeURIComponent(projectId)}/import`);
+    request.open("POST", `/api/hive/projects/${encodeURIComponent(projectId)}/import${query}`);
     request.upload.addEventListener("progress", (e) => e.lengthComputable && onProgress?.(e.loaded / e.total));
     request.addEventListener("load", () => {
       if (request.status >= 200 && request.status < 300) resolve(JSON.parse(request.responseText));
@@ -145,11 +151,11 @@ export async function uploadFont(projectId, file, onProgress) {
 }
 
 // A project imported from Glyphs before Hive kept what Fontra's model leaves
-// out of a .glyphs (the same words as the editor's Branches menu).
-const GLYPHS_CATCH_UP_HOME =
+// out of a .glyphs: it catches up here, with Import into a new branch.
+export const GLYPHS_CATCH_UP_HOME =
   "From Glyphs, imported before Hive kept export flags, bracket layers, colors and metrics keys? " +
-  "In the editor, Branches › Import into a new branch… with its .glyphs, then merge Font settings only " +
-  "and the glyphs you want back.";
+  "Import its .glyphs here into a new branch, then merge Font settings only and the glyphs you want back. " +
+  "A glyph redrawn in Hive since comes back as the .glyphs has it: leave it out.";
 
 // .designspace and .ufo too: not greyed out, fontProblem() says what to do.
 const FONT_ACCEPT = ".zip,.ttf,.otf,.woff,.woff2,.ttx,.glyphs,.designspace,.ufo";
@@ -169,25 +175,28 @@ export function fontProblem(file) {
   return null;
 }
 
-function importFields() {
+// ``problemOf(file)``: what stops the import, said in red as it changes
+// (``check()``, also for the other fields of the form).
+function importFields(problemOf = fontProblem) {
   const input = el("input", { type: "file", name: "font", accept: FONT_ACCEPT });
   const bar = el("div", { class: "progress hidden" }, [el("div")]);
   // Said in red as soon as such a file is chosen, not only on submit.
   const warning = el("div", { class: "font-problem", role: "alert" });
-  input.addEventListener("change", () => {
-    warning.textContent = fontProblem(input.files[0]) || "";
-  });
-  return { input, bar, elements: [field("Font", input, FONT_HINT), warning, bar] };
+  const check = () => {
+    warning.textContent = problemOf(input.files[0]) || "";
+  };
+  input.addEventListener("change", check);
+  return { input, bar, check, elements: [field("Font", input, FONT_HINT), warning, bar] };
 }
 
-async function importWithProgress(projectId, file, bar, status) {
+async function importWithProgress(projectId, file, bar, status, branch = null) {
   bar.classList.remove("hidden");
   const fill = bar.firstChild;
   status.textContent = `Uploading ${file.name}…`;
   const result = await uploadFont(projectId, file, (fraction) => {
     fill.style.width = `${Math.round(fraction * 100)}%`;
     if (fraction >= 1) status.textContent = `Converting ${file.name}…`;
-  });
+  }, branch);
   fill.style.width = "100%";
   return result;
 }
@@ -1162,15 +1171,18 @@ async function firstPull(project, withFont) {
   route();
 }
 
-async function remotePanel(project, defaultBranch, withFont = true) {
+// The project's Git repository as hive-api has it (null: none).
+async function loadRemote(project) {
+  try {
+    return (await get(`${hiveApiProjectPath(project.id)}/remote`)).remote || null;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function remotePanel(project, defaultBranch, withFont, remote) {
   const caps = project.capabilities;
   const admin = caps.includes("administer");
-  let remote = null;
-  try {
-    remote = (await get(`${hiveApiProjectPath(project.id)}/remote`)).remote;
-  } catch (error) {
-    remote = null;
-  }
   if (!remote && !admin) return null;
   const panel = el("div", { class: "panel remote" }, [
     el("h3", { style: "margin-top:0" }, ["Git repository"]),
@@ -1543,9 +1555,10 @@ async function projectSection(projectId) {
 
   // The Git repository: right under "No font yet" for a project without
   // its font (it can bring one), after the branches otherwise.
+  const remoteRepo = project.trashed ? null : await loadRemote(project);
   const remote = project.trashed
     ? null
-    : await remotePanel(project, project.defaultBranch || "main", withFont);
+    : await remotePanel(project, project.defaultBranch || "main", withFont, remoteRepo);
   if (remote && !withFont) content.push(remote);
 
   // People
@@ -1573,13 +1586,14 @@ async function projectSection(projectId) {
   }
 
   let branches = null;
+  let branchesBox = null; // redrawn after an import into a new branch
   if (withFont && !project.trashed) {
     try {
       branches = await hiveCall(`/api/hive/projects/${encodeURIComponent(project.id)}/branches`);
     } catch (error) {
       branches = null;
     }
-    if (branches) content.push(branchesPanel(project, branches));
+    if (branches) content.push((branchesBox = branchesPanel(project, branches)));
     if (remote) content.push(remote);
     const comments = await loadComments(project.id);
     if (comments) content.push(commentsPanel(project, comments));
@@ -1678,17 +1692,82 @@ async function projectSection(projectId) {
         }),
       ])
     );
-    const { input: file, bar, elements } = importFields();
+    // Or into a new branch, as the editor's Branches › Import into a new
+    // branch… (same checks, same words, same route, same rights: admins who
+    // may edit, as the server's can.import says): the way back from
+    // production, merged in part. Not for a project that follows a Git
+    // repository, nor before the project has its font.
+    const defaultBranch = branches?.default || project.defaultBranch || "main";
+    const offerBranch = withFont && !project.trashed && !remoteRepo && branches?.can?.import === true;
+    const replaceChoice = el("input", { type: "radio", name: "import-into", value: "replace", checked: true });
+    const branchChoice = el("input", { type: "radio", name: "import-into", value: "branch" });
+    const intoBranch = () => offerBranch && branchChoice.checked;
+    const branchName = el("input", {
+      name: "branch", "aria-label": "Branch name", placeholder: "e.g. production",
+      maxlength: 100, autocomplete: "off", spellcheck: "false",
+    });
+    const branchProblem = (f) =>
+      (branchName.value.trim() ? branchNameProblem(branchName.value.trim()) : null) || importFileProblem(f);
+    const { input: file, bar, check, elements } = importFields((f) => (intoBranch() ? branchProblem(f) : fontProblem(f)));
     const status = el("p", { class: "note" });
+    const outcome = el("div", { class: "ok import-outcome" }); // after an import into a branch
+    const replaceNote = el("p", { class: "note" }, [
+      "Replaces the project's font with the one you upload, as a new version: the history before it stays, and you can go back to it.",
+    ]);
+    const branchNote = el("p", { class: "note hidden" }, [importIntoBranchNote(defaultBranch)]);
+    const nameField = el("div", { class: "hidden" }, [field("Branch name", branchName)]);
+    const showChoice = () => {
+      replaceNote.classList.toggle("hidden", intoBranch());
+      branchNote.classList.toggle("hidden", !intoBranch());
+      nameField.classList.toggle("hidden", !intoBranch());
+      outcome.replaceChildren();
+      check();
+    };
+    replaceChoice.addEventListener("change", showChoice);
+    branchChoice.addEventListener("change", showChoice);
+    branchName.addEventListener("input", check);
     // Replacing the font is changing it: not without "edit".
     if (project.capabilities.includes("edit")) content.push(
-      el("div", { class: "panel" }, [
+      el("div", { class: "panel import-font" }, [
         el("h3", { style: "margin-top:0" }, ["Import a font"]),
-        el("p", { class: "note" }, [
-          "Replaces the project's font with the one you upload, as a new version: the history before it stays, and you can go back to it.",
-        ]),
-        el("p", { class: "note" }, [GLYPHS_CATCH_UP_HOME]),
-        form([...elements, status], "Import", async () => {
+        offerBranch
+          ? el("div", { class: "choices" }, [
+              el("label", {}, [replaceChoice, "Replace the project's font"]),
+              el("label", {}, [branchChoice, "Import into a new branch"]),
+            ])
+          : null,
+        replaceNote,
+        branchNote,
+        offerBranch ? el("p", { class: "note" }, [GLYPHS_CATCH_UP_HOME]) : null,
+        form([nameField, ...elements, status, outcome], "Import", async () => {
+          outcome.replaceChildren();
+          if (intoBranch()) {
+            const problem = branchNameProblem(branchName.value.trim()) || importFileProblem(file.files[0]) ||
+              (file.files[0] ? null : "Choose a font file.");
+            if (problem) throw new Error(problem);
+            const name = branchName.value.trim();
+            let imported;
+            try {
+              imported = await importWithProgress(project.id, file.files[0], bar, status, name);
+            } finally {
+              status.textContent = "";
+            }
+            const made = imported.branch?.name || name;
+            const warned = importWarnings(imported);
+            outcome.append(
+              `Imported into ${made}.` + (warned ? ` ${warned}` : "") + " ",
+              el("a", { href: openURL(project.id, made === defaultBranch ? null : made) }, ["Open the branch"])
+            );
+            branchName.value = "";
+            try {
+              const fresh = branchesPanel(project, await hiveCall(`/api/hive/projects/${encodeURIComponent(project.id)}/branches`));
+              branchesBox?.replaceWith(fresh);
+              branchesBox = fresh;
+            } catch (error) {
+              // the list is redrawn on the next visit
+            }
+            return;
+          }
           if (!file.files[0]) throw new Error("Choose a font file.");
           if (fontProblem(file.files[0])) throw new Error(fontProblem(file.files[0]));
           const warned = importWarnings(await importWithProgress(project.id, file.files[0], bar, status));
