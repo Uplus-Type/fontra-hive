@@ -880,6 +880,63 @@ def default_master(view: dict) -> str | None:
     return None
 
 
+def exported_files(fontData: dict, stem: str) -> list[dict]:
+    """The Glyphs files the export of a font without template writes
+    (``fontData``: its ``font-data.json``, axes and sources in the order the
+    package keeps them), as the GlyphsApp panel names them: ``[{file,
+    masters, default}]``, one per combination of the values of the discrete
+    axes (one file without them; :func:`fontra_hive.export.instantiated`),
+    ``masters`` the names of its masters in the file's order (the sources
+    that are not sparse, in the package's order, by id with discrete axes),
+    ``default`` the name of the default
+    master (None: none at the default). Pure: no Fontra needed."""
+    from .export import combination_stem
+
+    allAxes = [a for a in (fontData.get("axes") or {}).get("axes") or [] if isinstance(a, dict)]
+    continuous = [a for a in allAxes if "values" not in a]
+    discrete = [a for a in allAxes if "values" in a]
+
+    def to_source(axis, value):
+        return number(interpolate(axis.get("mapping") or [], value)) if axis.get("mapping") else number(value)
+
+    combinations = [{}]
+    for axis in discrete:
+        default = axis.get("defaultValue")
+        values = [default] + [v for v in axis.get("values") or [] if v != default]
+        combinations = [{**c, axis["name"]: v} for c in combinations for v in values]
+    sources = [
+        (sourceId, source)
+        for sourceId, source in (fontData.get("sources") or {}).items()
+        if isinstance(source, dict) and not source.get("isSparse")
+    ]
+    if discrete:
+        # Each file is made of a copy of the package whose sources Fontra
+        # writes again, in the order of their ids.
+        sources.sort(key=lambda item: item[0])
+    defaults = default_location(continuous)
+    files = []
+    for combination in combinations:
+        pinned = {a["name"]: to_source(a, combination[a["name"]]) for a in discrete}
+        discreteDefaults = {a["name"]: to_source(a, a.get("defaultValue")) for a in discrete}
+        masters = [
+            source
+            for _, source in sources
+            if all(
+                same((source.get("location") or {}).get(name, discreteDefaults[name]), value)
+                for name, value in pinned.items()
+            )
+        ]
+        default = next(
+            (m.get("name") for m in masters if same(master_location(m, continuous), defaults)),
+            None,
+        )
+        name = combination_stem(stem, combination) if discrete else stem
+        files.append(
+            {"file": f"{name}.glyphs", "masters": [m.get("name") for m in masters], "default": default}
+        )
+    return files
+
+
 def font_parameters(rawFont: dict, view: dict, *, axes: bool, masters: bool) -> list:
     """The font's custom parameters the export makes (*Axis Mappings*,
     *Variable Font Origin*), as ``view`` says, those of the file kept when

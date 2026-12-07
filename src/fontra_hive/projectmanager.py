@@ -874,6 +874,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             web.get("/api/hive/projects/{name}/font-diff", self.fontDiffHandler),
             web.get("/api/hive/projects/{name}/glyph", self.glyphHandler),
             web.get("/api/hive/projects/{name}/font-axes", self.fontAxesHandler),
+            web.get("/api/hive/projects/{name}/glyphs-file", self.glyphsFileHandler),
             web.get(
                 "/api/hive/projects/{name}/glyph-outline", self.glyphOutlineHandler
             ),
@@ -3566,6 +3567,63 @@ class DevHiveProjectManager(CommentRoutesMixin):
         finally:
             store.close()
         return web.json_response(data)
+
+    async def glyphsFileHandler(self, request: web.Request) -> web.Response:
+        """What the GlyphsApp panel of the editor says of a branch's
+        ``.glyphs`` (``?branch=``): ``{template, files, instances,
+        customParameters}``. ``template``: the version has its Glyphs source
+        (the font is written into it, the Download's fonts are built from
+        the ``.glyphs``); else the export builds a skeleton, and ``files``
+        names its masters and its default master, file by file
+        (:func:`fontra_hive.glyphssettings.exported_files`). ``instances``:
+        how many the font keeps (None: none kept, one per master);
+        ``customParameters``: how many it keeps that Fontra has no field
+        for (the font's and its masters')."""
+        from . import export, glyphssettings as gs
+
+        name = request.match_info["name"]
+        repoPath, _ = await self._project(request, name, "read")
+        branch = request.query.get("branch", DEFAULT_BRANCH)
+        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
+        if fontHandler is not None:
+            fontHandler.backend.flush()  # what the editor shows, pending edits too
+
+        def work():
+            store = GitRepoStore.open(repoPath)
+            try:
+                head = store.head(branch)
+                if head is None:
+                    return None
+                template = bool(store.glyphs_template(head))
+                try:
+                    fontData = json.loads(store.read_file(head, versionglyph.FONT_DATA))
+                except KeyError:
+                    fontData = {}
+            finally:
+                store.close()
+            return template, fontData
+
+        found = await asyncio.get_running_loop().run_in_executor(None, work)
+        if found is None:
+            raise web.HTTPNotFound(text=f"No branch {branch!r}.")
+        template, fontData = found
+        customData = fontData.get("customData") or {}
+        instances = customData.get(gs.INSTANCES)
+        parameters = len(customData.get(gs.CUSTOM_PARAMETERS) or [])
+        for source in (fontData.get("sources") or {}).values():
+            if isinstance(source, dict):
+                parameters += len((source.get("customData") or {}).get(gs.CUSTOM_PARAMETERS) or [])
+        stem = export.safe_stem(
+            name.split("/")[-1] + ("" if branch == DEFAULT_BRANCH else f"-{branch}")
+        )
+        return web.json_response(
+            {
+                "template": template,
+                "files": [] if template else gs.exported_files(fontData, stem),
+                "instances": len(instances) if isinstance(instances, list) else None,
+                "customParameters": parameters,
+            }
+        )
 
     async def glyphOutlineHandler(self, request: web.Request) -> web.Response:
         """One glyph at a ref, drawn by Fontra's own instancer, components
