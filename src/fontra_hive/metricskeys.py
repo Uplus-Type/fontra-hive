@@ -70,10 +70,36 @@ ITALIC_NOTE = (
     "This source has an italic angle: its side bearings are not calculated here "
     "(Glyphs measures them along the slant)."
 )
+# What a key may say, and what it may give, in units either way: beyond (or
+# not a finite number), the key is refused and named (audit G2-5).
+MAX_UNITS = 1_000_000
+# A drawing measured beyond this, or not finite, is not calculated.
+MAX_MEASURED = 1e9
+# The most glyphs that follow one another (X → Y → Z …) through their keys:
+# beyond, refused and named, never followed to the end of the stack.
+MAX_CHAIN = 100
+CHAIN_TOO_LONG = "Chain too long"
+# How much of a key the sentences quote.
+QUOTED_CHARACTERS = 40
 
 
 class KeyNotUnderstood(ValueError):
     pass
+
+
+def _quoted(text: str) -> str:
+    """A key as the sentences quote it: at most :data:`QUOTED_CHARACTERS`."""
+    if len(text) > QUOTED_CHARACTERS:
+        text = text[: QUOTED_CHARACTERS - 1] + "…"
+    return repr(text)
+
+
+def _in_range(text: str, value: float) -> float:
+    """``value``, a number a key says or gives; :class:`KeyNotUnderstood`
+    when it is not finite or beyond :data:`MAX_UNITS`."""
+    if not math.isfinite(value) or abs(value) > MAX_UNITS:
+        raise KeyNotUnderstood(f"{_quoted(text)} goes beyond {MAX_UNITS:,} units")
+    return value
 
 
 # --- the syntax ------------------------------------------------------------------------
@@ -129,7 +155,7 @@ def parse_key(text: Any) -> Key:
     if not body:
         raise KeyNotUnderstood(f"{text!r} names nothing")
     if _NUMBER.match(body):
-        return Key(raw, local, "number", number=float(body))
+        return Key(raw, local, "number", number=_in_range(raw, float(body)))
     kind = "glyph"
     if body.startswith("|"):
         kind = "opposite"
@@ -141,7 +167,7 @@ def parse_key(text: Any) -> Key:
     if name[0].isdigit():  # a glyph's name never starts with a digit: "=40+10" is no key
         raise KeyNotUnderstood(f"{text!r} is not a form Hive knows")
     if op == "/" and operand is not None and float(operand) == 0:
-        raise KeyNotUnderstood(f"{text!r} divides by zero")
+        raise KeyNotUnderstood(f"{_quoted(text)} divides by zero")
     whole = body if _WHOLE.match(body) else None
     return Key(
         raw,
@@ -150,7 +176,7 @@ def parse_key(text: Any) -> Key:
         glyph=name,
         whole=whole,
         op=op,
-        operand=float(operand) if operand is not None else None,
+        operand=_in_range(raw, float(operand)) if operand is not None else None,
     )
 
 
@@ -243,6 +269,14 @@ class Settled:
     @property
     def outOfSync(self) -> bool:
         return any(not side.inSync for side in self.sides.values())
+
+
+def _measurable(measured: Measured) -> bool:
+    """Every value finite, and within :data:`MAX_MEASURED`."""
+    return all(
+        value is None or (math.isfinite(value) and abs(value) <= MAX_MEASURED)
+        for value in measured
+    )
 
 
 def apply_targets(measured: Measured, targets: dict[str, float]) -> Measured:
@@ -341,6 +375,16 @@ class Calculator:
             keys = await self.keys_at(name, location)
         result = Settled(name, measured=measured)
         self._settled[cacheKey] = result  # a cycle meets this one, not a loop
+        if not _measurable(measured):
+            # A drawing or a width beyond any font (or not a number): not
+            # calculated, and its keys say why (audit G2-5).
+            for side in SIDES:
+                if side in keys:
+                    result.sides[side] = Side(
+                        keys[side][0], None, problem=f"{name} is drawn too far to be measured"
+                    )
+            result.after = measured
+            return result
         targets: dict[str, float] = {}
         for side in SIDES:
             if side not in keys:
@@ -353,6 +397,8 @@ class Calculator:
                 entry.target = await self._target(name, side, text, fromSource, location, stack, measured)
             except KeyNotUnderstood as error:
                 entry.problem = str(error)
+            except (ArithmeticError, ValueError):
+                entry.problem = f"{_quoted(text)} gives no number Hive can use"
             if entry.target is not None:
                 targets[side] = entry.target
         result.after = apply_targets(measured, targets)
@@ -379,12 +425,18 @@ class Calculator:
             raise KeyNotUnderstood("Cycle: " + " → ".join(path))
         if not self.provider.known(reference):
             raise KeyNotUnderstood(f"{reference} is not in the font")
+        if len(stack) + 1 >= MAX_CHAIN:
+            # Followed by a stack of calls: bounded, never to its end.
+            raise KeyNotUnderstood(
+                f"{CHAIN_TOO_LONG}: more than {MAX_CHAIN} glyphs follow one another"
+                f" from {(stack or (name,))[0]}"
+            )
         other = await self.settle(reference, location, stack + (name,))
         if other.missing:
             raise KeyNotUnderstood(f"{reference} is not in the font")
         if other.failed:
             first = next((s.problem for s in other.sides.values() if s.problem), "")
-            if first.startswith("Cycle"):
+            if first.startswith(("Cycle", CHAIN_TOO_LONG)):
                 raise KeyNotUnderstood(first)
             raise KeyNotUnderstood(f"{reference} cannot be calculated ({first})")
         takes = side if key.kind == "glyph" else {"left": "right", "right": "left"}[side]
@@ -392,7 +444,7 @@ class Calculator:
         if value is None:
             raise KeyNotUnderstood(f"{reference} has no outline: it has no side bearing")
         op, operand = key.operation(known)
-        return round_half_up(_operate(value, op, operand))
+        return round_half_up(_in_range(text, _operate(value, op, operand)))
 
     def _known(self):
         provider = self.provider
@@ -468,16 +520,36 @@ def _num(value):
     return int(rounded) if rounded == int(rounded) else rounded
 
 
+def _glyph_problem(name, source, side, key, text, error=None) -> dict:
+    """An entry of :attr:`Report.problems`; ``error``: what stopped the
+    calculation of that glyph (audit G2-5: said, never raised)."""
+    if error is not None:
+        text = f"{name} cannot be calculated ({type(error).__name__})"
+    return {
+        "glyph": name,
+        "layer": source.layer if source is not None else None,
+        "source": source.name if source is not None else None,
+        "side": side,
+        "key": key,
+        "text": text,
+    }
+
+
 async def build_report(provider: Provider, names, calculator: Calculator | None = None) -> Report:
     """Every source of ``names`` (the glyphs that have keys; the others are
-    skipped), what it says and what it has."""
+    skipped), what it says and what it has. Whatever stops the calculation
+    of one glyph is one of its problems: the others are calculated."""
     calculator = calculator or Calculator(provider)
     report = Report()
     for name in names:
-        sources = await calculator._sources_of(name)
-        if sources is None:
+        try:
+            sources = await calculator._sources_of(name)
+            if sources is None:
+                continue
+            glyphKeys = await provider.glyph_keys(name)
+        except Exception as error:  # noqa: BLE001 - one glyph never fails the font (G2-5)
+            report.problems.append(_glyph_problem(name, None, None, None, None, error))
             continue
-        glyphKeys = await provider.glyph_keys(name)
         if not glyphKeys and not any(s.keys for s in sources):
             continue
         report.checked += 1
@@ -487,7 +559,15 @@ async def build_report(provider: Provider, names, calculator: Calculator | None 
             if source.italic:
                 report.notes.append({"glyph": name, "layer": source.layer, "text": ITALIC_NOTE})
                 continue
-            settled = await calculator.settle(name, source.location, (), source)
+            try:
+                settled = await calculator.settle(name, source.location, (), source)
+            except Exception as error:  # noqa: BLE001 - one glyph never fails the font (G2-5)
+                keys = {**glyphKeys, **{s: t for s, t in source.keys.items() if t}}
+                for side in [s for s in SIDES if s in keys] or [None]:
+                    report.problems.append(
+                        _glyph_problem(name, source, side, keys.get(side), None, error)
+                    )
+                continue
             if settled.missing:
                 continue
             for side, entry in settled.sides.items():

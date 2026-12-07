@@ -130,6 +130,17 @@ def test_the_sentences(page):
     assert js(page, "G.driftLine('left', {now: 50, target: 70, key: '=40'})") == "Left 50 · =40 gives 70"
 
 
+def test_a_problem_with_or_without_a_side(page):
+    """Audit G2-5: a glyph whose calculation stopped is a problem with no
+    side; the panel says the server's sentence alone."""
+    assert js(page, "G.problemLine({side: 'width', key: '=H*9', text: 'it goes beyond'})") == (
+        "Width =H*9: it goes beyond. It stays as it is."
+    )
+    assert js(page, "G.problemLine({side: null, key: null, text: 'zz cannot be calculated (RuntimeError)'})") == (
+        "zz cannot be calculated (RuntimeError). It stays as it is."
+    )
+
+
 # --- the panel ----------------------------------------------------------------------
 
 

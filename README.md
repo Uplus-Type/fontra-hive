@@ -425,7 +425,10 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   said). Left moves the drawing (and the width follows), right changes the
   width, width has the last word; half values round up; "out of sync" is a gap
   above 0.5. A cycle (X → Y → X) is refused and named; a glyph the font does
-  not have is named. The panel's *Update metrics* does the selected glyph or the
+  not have is named; so are a number a key says or gives beyond 1,000,000
+  units (`MAX_UNITS`), a drawing beyond 10⁹ units, and a chain of more than
+  100 glyphs following one another (`MAX_CHAIN`). Whatever else stops the
+  calculation of one glyph is said for that glyph: the others are calculated. The panel's *Update metrics* does the selected glyph or the
   glyphs of the text (one undo each, as one edit); *the whole font…* shows how
   many glyphs do not follow their keys, then the server does them in one commit
   in your name (`Update metrics: N glyphs`, `Hive-Glyphs:` up to 200 names),

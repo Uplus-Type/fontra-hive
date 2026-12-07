@@ -571,6 +571,13 @@ export function problemsOf(answer, glyphName) {
   return problems;
 }
 
+// The line the panel says for one of them. A glyph whose calculation
+// stopped (audit G2-5) has no side: the server's sentence alone.
+export function problemLine(problem) {
+  const where = problem.side ? `${METRICS_LABELS[problem.side]} ${problem.key}: ` : "";
+  return `${where}${problem.text}. It stays as it is.`;
+}
+
 // One side updated alone on one layer, as Glyphs' button does: the left
 // side moves the drawing (and the width with it), the right side changes
 // the width, the width is set. {dx, dAdvance} or {dx: 0, advance}.
@@ -1350,7 +1357,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     }
     for (const problem of problemsOf(answer, name)) {
       parts.push(
-        el("div", { class: "error key-problem" }, [`${METRICS_LABELS[problem.side]} ${problem.key}: ${problem.text}. It stays as it is.`])
+        el("div", { class: "error key-problem" }, [problemLine(problem)])
       );
     }
     if (answer && !layers.length && !problemsOf(answer, name).length && answer.checked) {
