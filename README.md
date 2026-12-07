@@ -363,6 +363,32 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   some glyphs). A project imported from Glyphs before this pass catches up
   the same way: its `.glyphs` into a new branch, then *Font settings only*
   and the glyphs wanted back.
+- **Glyphs settings, and fonts born in Hive** (`fontra_hive.glyphssettings`).
+  The import also puts the settings of the Glyphs file into the package:
+  what Fontra's font info already has (licence URL, description, sample
+  text; fsType, *Use Typo Metrics*, version string, Unicode ranges… in
+  `FontInfo.customData`; hhea, typo, win, underline… of each master in its
+  source's `customData`, under the UFO names of Fontra's font info, by
+  glyphsLib's own table of custom parameters) in Fontra's fields; the rest
+  in three keys of the font's custom data, as the file has them:
+  `com.fontrahive.glyphs.instances`, `com.fontrahive.glyphs.customParameters`
+  (also in a source's custom data, for a master's own) and
+  `com.fontrahive.glyphs.properties`. Font settings, like the template. The
+  export writes into the `.glyphs` each part of the settings changed in
+  Hive (font info, axes, masters, instances, custom parameters, properties)
+  and keeps the template's text for the others; a master added in Hive
+  gets its layers and its kerning, a master deleted leaves with its. A
+  package imported before these keys exports as before. *Glyphs (.glyphs)*
+  is offered for every version of every project (`export-formats` says, per
+  branch and snapshot, `{name, template}`): a font born in Hive is written
+  into a skeleton built from its settings (Glyphs 3, `.appVersion` 3532, one
+  instance per master unless the instances key says otherwise, *Axis
+  Mappings* for every axis when one has a mapping, components frozen with
+  `alignment = -1`); nothing is written into the project. A font with a
+  discrete axis is downloaded as one `.glyphs` per value (per combination),
+  zipped (`<name>-glyphs.zip`, each `<name>-<axis>-<value>.glyphs` with all
+  the font has in common). Its TTF and WOFF2 are still compiled from the
+  package, not from that `.glyphs`.
 - Signing in: `/` is the sign-in page (username or email, password);
   `/invitation#<token>` accepts an invitation and creates the account (the
   only way to sign up); `/forgot-password` and `/reset-password#<token>` do
