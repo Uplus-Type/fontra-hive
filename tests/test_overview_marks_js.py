@@ -24,7 +24,8 @@ REPLACEMENT = "dollar.BRACKET.varAlt01"
 def test_fontras_glyph_cell_is_what_the_marks_rest_on():
     fontra = pytest.importorskip("fontra")
     folder = pathlib.Path(fontra.__file__).parent / "client" / "js"
-    bundles = sorted(folder.glob("fontra-webcomponents.*.js"))
+    # The cell in the web components, UnlitElement in the core.
+    bundles = sorted(folder.glob("fontra-webcomponents.*.js")) + sorted(folder.glob("fontra-core.*.js"))
     if not bundles:
         pytest.skip("Fontra's client is not built")
     text = "\n".join(b.read_text("utf-8", errors="replace") for b in bundles)

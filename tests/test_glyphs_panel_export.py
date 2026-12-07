@@ -14,6 +14,7 @@ the export to Glyphs compared with the original by glyphsdiff.
 Skipped without Playwright and Chromium, Fontra and fontra-glyphs."""
 
 import asyncio
+import concurrent.futures
 import pathlib
 import sys
 
@@ -39,6 +40,14 @@ GLYPHS = ("A", "n", "dollar", REPLACEMENT)
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def in_thread(function, *args, **kwargs):
+    """``function`` in a thread of its own: Playwright's sync API keeps an
+    event loop running in this one, and the import, the backend and the
+    export start their own."""
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        return pool.submit(function, *args, **kwargs).result()
 
 
 def panel_data(package) -> dict:
@@ -103,8 +112,8 @@ def page():
 
 def test_the_three_gestures_are_the_three_changes(tmp_path, page):
     needs_glyphs()
-    package = imported(tmp_path)
-    open_panel(page, font=panel_data(package), selected="A")
+    package = in_thread(imported, tmp_path)
+    open_panel(page, font=in_thread(panel_data, package), selected="A")
 
     page.locator(f"{PANEL} input.export").uncheck()
     settle(page)
@@ -116,9 +125,9 @@ def test_the_three_gestures_are_the_three_changes(tmp_path, page):
     page.locator(f"{PANEL} button.apply-range").click()
     settle(page)
 
-    put_back(package, font_now(page))
+    in_thread(put_back, package, font_now(page))
     out = tmp_path / "gestures.glyphs"
-    export_to(package, out)
+    in_thread(export_to, package, out)
     differences = glyphsdiff.diff(HIVETEST, out)
     assert differences["font"] == {}, glyphsdiff.summary(differences)
     glyphs = differences["glyphs"]
@@ -136,8 +145,8 @@ def test_the_three_gestures_are_the_three_changes(tmp_path, page):
 
 def test_an_instance_renamed_and_one_added_alone_and_no_unreadable_parameter(tmp_path, page):
     needs_glyphs()
-    package = imported(tmp_path)
-    open_panel(page, font=panel_data(package), file={"template": True, "files": [], "instances": 3, "customParameters": 0})
+    package = in_thread(imported, tmp_path)
+    open_panel(page, font=in_thread(panel_data, package), file={"template": True, "files": [], "instances": 3, "customParameters": 0})
 
     regular = page.locator(f"{PANEL} .instance[data-index='1'] input.name")
     regular.fill("Medium")
@@ -159,9 +168,9 @@ def test_an_instance_renamed_and_one_added_alone_and_no_unreadable_parameter(tmp
     new.locator("button.add-parameter").click()
     settle(page)
 
-    put_back(package, font_now(page))
+    in_thread(put_back, package, font_now(page))
     out = tmp_path / "instances.glyphs"
-    report = export_to(package, out)
+    report = in_thread(export_to, package, out)
     assert report.settingsWritten == ["instances"], report.to_json()
     differences = glyphsdiff.diff(HIVETEST, out)
     assert sorted(differences["font"]) == ["instances"], glyphsdiff.summary(differences)
