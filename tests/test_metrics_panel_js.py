@@ -140,6 +140,11 @@ def test_the_keys_of_the_glyph_and_of_its_source_are_shown(page):
     assert page.locator(f"{PANEL} input.key-source-width").input_value() == "=240"
     assert "Source Light" in page.locator(f"{PANEL} .source-keys").inner_text()
     assert page.locator(f"{PANEL} .in-sync").inner_text() == "Follows its keys."
+    # The name of the source is the font source's, not an identifier.
+    data = font({"left": "=40"}, {"width": "=240"})
+    data["glyphs"]["H"]["sources"][0]["name"] = "8E2B1C40-0D5A-4C7E-9F10-1A2B3C4D5E01"
+    open_panel(page, data, selected="H", layer="light", metrics=answer())
+    assert page.locator(f"{PANEL} .source-keys .scope").inner_text() == "Source Light"
     # Between sources: no source fields.
     open_panel(page, font({"left": "=40"}), selected="H", metrics=answer())
     assert page.locator(f"{PANEL} .source-keys").count() == 0
@@ -246,7 +251,7 @@ def test_the_font_view_has_the_same_flow(page):
     open_panel(page, font({"left": "=40"}), metrics=answer([LIGHT]))
     page.locator(f"{PANEL} button.font-preview").click()
     settle(page)
-    assert page.locator(f"{PANEL} button.font-update").inner_text() == "Update 1 glyph in one commit"
+    assert page.locator(f"{PANEL} button.font-update").inner_text() == "Update 1 glyph as a batch"
     page.locator(f"{PANEL} button.font-cancel").click()
     settle(page)
     assert page.locator(f"{PANEL} button.font-preview").count() == 1

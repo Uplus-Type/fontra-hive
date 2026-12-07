@@ -1323,7 +1323,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       el("div", { class: "keys glyph-keys" }, [el("span", { class: "scope" }, ["Glyph"]), fields("glyph", glyphKeys)]),
       source
         ? el("div", { class: "keys source-keys" }, [
-            el("span", { class: "scope" }, [`Source ${source.name || layerName}`]),
+            el("span", { class: "scope" }, [`Source ${this.sourceLabel(source, layerName)}`]),
             fields("source", sourceKeys),
           ])
         : el("div", { class: "note" }, ["Between sources: choose a source to give it a key of its own (it goes before the glyph's)."]),
@@ -1368,6 +1368,13 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   }
 
   // The whole font: a preview first, then one commit.
+  // The name of a source in clear: the font source's, not the identifier
+  // that a glyph source may carry as its own name.
+  sourceLabel(source, layerName) {
+    const fontSource = source.locationBase ? this.fontController.sources?.[source.locationBase] : null;
+    return fontSource?.name || source.name || layerName;
+  }
+
   fontMetricsBlock(refusal) {
     const nodes = [];
     if (!this.preview) {
@@ -1400,7 +1407,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
             ? el(
                 "button",
                 { class: "font-update", disabled: !!refusal, onclick: () => this.updateFont() },
-                [`Update ${count} glyph${count === 1 ? "" : "s"} in one commit`]
+                [`Update ${count} glyph${count === 1 ? "" : "s"} as a batch`]
               )
             : null,
           el("button", { class: "font-cancel", onclick: () => this.cancelPreview() }, [count ? "Cancel" : "Close"]),
@@ -1415,7 +1422,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     return el("section", { class: "metrics font-metrics" }, [
       el("h4", {}, ["Metrics keys"]),
       el("div", { class: "note" }, [
-        "A side bearing or a width that follows another glyph (=H, =|n, =240…) is set again from its key. One commit, in your name; Font history can restore it.",
+        "A side bearing or a width that follows another glyph (=H, =|n, =240…) is set again from its key. All at once, in your name; Font history can restore it.",
       ]),
       ...this.fontMetricsBlock(refusal),
       this.metricsNote ? el("div", { class: "note metrics-note" }, [this.metricsNote]) : null,
