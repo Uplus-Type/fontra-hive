@@ -316,7 +316,8 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   invitations) and your profile (name, photo, password, where you are signed
   in). Pending invitations show as a banner, accepted in one click.
   Importing is `POST /api/hive/projects/<owner%2Fname>/import` (multipart
-  `file`, admins who may edit; up to 300 MB). A failed import creates nothing: the
+  `file`, admins who may edit; up to 300 MB; converted and committed off the
+  event loop). A failed import creates nothing: the
   project then has no repository (`GET …/repository` says so without
   creating one), and its page offers to import again or start with an empty
   font instead of opening on an empty font.
@@ -333,12 +334,26 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   statuses (one definition per color the font uses, labelled with Glyphs'
   name, a status on each source); metrics keys →
   `com.fontrahive.metricsKeys` (`{left, right, width}`) in the custom data
-  of the glyph, and of a source for a layer's keys. *Glyphs (.glyphs)* in
+  of the glyph, and of a source for a layer's keys. The feature code of a
+  Glyphs file is read first as data (`fontra_hive.glyphsfeatures`:
+  prefixes, classes and features, disabled ones included,
+  `xyz.fontra.invalid-features`, custom parameters): an `include` can only
+  name a file of the upload, as for UFOs, or the import is refused (422).
+  The template is kept without `xyz.fontra.invalid-features`, and a
+  `.fontra` uploaded with one under `hive/` keeps it only under the same
+  rules (size, one template, feature code). The pass works on a copy of the
+  package, which takes its place only when all of it went through:
+  otherwise the font is imported as converted, and the import's answer says
+  so (`warnings`, shown on the page). *Glyphs (.glyphs)* in
   the Download writes all of it back (`fontra_hive.glyphsexport`): a font
   imported then exported is the file it came from. Its TTF and WOFF2 are
   compiled by fontc from that `.glyphs`, as Glyphs compiles it (instances,
   custom parameters, brackets), the package itself taking over if fontc
-  stops. **Import into a new branch…** (Branches menu, admins;
+  stops; the template's feature code is checked before the export opens
+  it, and the `.glyphs` written before fontc compiles it. A replacement
+  glyph goes back into its parent only when its bracket info is the
+  import's and its layers go to free places of the parent; otherwise it is
+  written as a glyph, and the Download's summary says so. **Import into a new branch…** (Branches menu, admins;
   `POST …/import?branch=<name>`) makes a new branch from the head of the
   default branch with the uploaded font and its Glyphs source: the way back
   from production, merged in part (*Font settings only*, *Kerning only*,
