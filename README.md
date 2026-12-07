@@ -362,7 +362,9 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   from production, merged in part (*Font settings only*, *Kerning only*,
   some glyphs). A project imported from Glyphs before this pass catches up
   the same way: its `.glyphs` into a new branch, then *Font settings only*
-  and the glyphs wanted back.
+  and the glyphs wanted back. Not for a project that follows a Git
+  repository: neither the settings nor the menu offer it, and the route
+  (and its check) answer 403.
 - **Glyphs settings, and fonts born in Hive** (`fontra_hive.glyphssettings`).
   The import also puts the settings of the Glyphs file into the package:
   what Fontra's font info already has (licence URL, description, sample
@@ -388,7 +390,26 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   discrete axis is downloaded as one `.glyphs` per value (per combination),
   zipped (`<name>-glyphs.zip`, each `<name>-<axis>-<value>.glyphs` with all
   the font has in common). Its TTF and WOFF2 are still compiled from the
-  package, not from that `.glyphs`.
+  package, not from that `.glyphs`. Fontra has no glyph order: a skeleton
+  follows `public.glyphOrder` when the font has it (a UFO's), with the
+  *glyphOrder* parameter, else Glyphs' standard order (category,
+  subcategory, script, Unicode); a font with template keeps the template's.
+- **The GlyphsApp panel** (editor plug-in, `client/plugin/glyphsapp.js`):
+  what a font of Glyphs keeps that Fontra's panels do not show. For the
+  selected glyph: *Export* (a font setting: greyed, with the reason, without
+  *Font settings*; a bracket glyph follows its parent), one color for all
+  its sources, *Other Glyphs color…*, its brackets ("dollar [600] · Weight
+  600–900"), and in a bracket glyph a banner back to its parent with its
+  range, changed on the spot; on the canvas, a notice where a bracket is
+  used. With no glyph: the instances and the custom parameters Fontra has
+  no field for (values in Glyphs' notation, read before being written), the
+  default master when it is not the first of an exported file, and, for a
+  font without Glyphs source, that its instances and parameters do not go
+  into the Download's fonts (`GET /api/hive/projects/{name}/glyphs-file`).
+  In the font overview, the grid's cells are marked (`client/views/
+  overview-marks.js`): a glyph not exported greyed, `[ ]` on a parent of
+  brackets, "dollar [600]" in a bracket glyph's tooltip; Fontra's cells,
+  order and names are kept.
 - Signing in: `/` is the sign-in page (username or email, password);
   `/invitation#<token>` accepts an invitation and creates the account (the
   only way to sign up); `/forgot-password` and `/reset-password#<token>` do
