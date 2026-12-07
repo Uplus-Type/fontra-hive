@@ -36,6 +36,15 @@ files (they are read, never modified):
   ones leave both;
 - a glyph fontra-glyphs refuses is left out (and reported), without
   breaking the glyphs after it;
+- what Fontra's model leaves out and the import pass keeps in the
+  ``.fontra`` (:mod:`fontra_hive.glyphsimport`) goes back to what Glyphs
+  says: a replacement glyph ``<base>.BRACKET.varAltNN`` becomes the bracket
+  layers of its base glyph again (same layer ids; not written as a glyph;
+  the implicit ones left out), its rule their ``axisRules``; the glyphs in
+  ``public.skipExportGlyphs`` get ``export = 0``; the statuses become colors
+  (the original color when the status did not change); the metrics keys
+  become ``metricLeft``, ``metricRight``, ``metricWidth`` (of the glyph, of a
+  layer) (:func:`to_glyphs_glyph`, :func:`write_properties`);
 - slanted components are written with Glyphs' ``slant`` (glyphsLib splits a
   matrix into position, scale, rotation and slant, in Glyphs' order); a
   matrix Glyphs cannot express is decomposed into contours.
@@ -60,6 +69,8 @@ import re
 import shutil
 import time
 from dataclasses import dataclass, field, replace
+
+from . import glyphsimport
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +164,8 @@ class ExportReport:
     featuresWritten: bool = False
     groupsRestored: list[str] = field(default_factory=list)  # "left:name"
     layersKept: int = 0  # layers of written glyphs taken back as they were
+    # Export flag, colors, metrics keys or bracket rule changed in Hive.
+    propertiesWritten: list[str] = field(default_factory=list)
     seconds: float = 0.0
     package: bool = False  # a .glyphspackage
 
@@ -178,6 +191,10 @@ class ExportReport:
             parts.append("kerning")
         if self.featuresWritten:
             parts.append("features")
+        if self.propertiesWritten:
+            parts.append(
+                "properties of " + count(len(self.propertiesWritten), "glyph")
+            )
         if not parts:
             parts.append("nothing changed")
         text = "Glyphs: " + ", ".join(parts)
@@ -199,6 +216,7 @@ class ExportReport:
             "featuresWritten": self.featuresWritten,
             "groupsRestored": self.groupsRestored,
             "layersKept": self.layersKept,
+            "propertiesWritten": self.propertiesWritten,
             "seconds": self.seconds,
             "package": self.package,
             "summary": self.summary(),
@@ -613,6 +631,320 @@ async def _decompose_inexpressible(glyph, instancer, sourceLocations):
     return replace(glyph, layers=layers), True
 
 
+# --- what Fontra's model leaves out, back to Glyphs -------------------------------------
+
+
+@dataclass
+class GlyphsModel:
+    """What the import pass (:mod:`fontra_hive.glyphsimport`) put into the
+    ``.fontra``, read once for an export."""
+
+    definitions: list = field(default_factory=list)  # the statuses
+    skipped: set = field(default_factory=set)  # public.skipExportGlyphs
+    rules: list = field(default_factory=list)  # conditionalSubstitutions
+    axes: list = field(default_factory=list)  # [(name, min, max)], design
+    version: int = 3  # of the template
+    defaultMaster: str | None = None
+    # parent -> [(replacement name, replacement glyph)]
+    replacements: dict = field(default_factory=dict)
+    replacementNames: set = field(default_factory=set)
+    # glyph -> what write_properties needs (see to_glyphs_glyph)
+    glyphs: dict = field(default_factory=dict)
+
+
+def _without(data: dict, *keys) -> dict:
+    return {k: v for k, v in data.items() if k not in keys}
+
+
+def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
+    """``(glyph as fontra-glyphs reads it from the template, properties)``.
+
+    The glyph: its sources without the statuses and metrics keys the pass
+    added, its customData empty (fontra-glyphs writes none of it), the
+    bracket layers of its replacement glyphs back where fontra-glyphs reads
+    them (``<master layer>^<name>``, the same layer ids); the implicit
+    brackets left out. A source added to a replacement in Hive becomes a new
+    bracket layer of its master.
+
+    The properties, for :func:`write_properties`: the glyph's metrics keys,
+    and for each layer (sources and bracket layers) its Glyphs layer id,
+    status and metrics keys; the bracket layers of each replacement."""
+    from . import glyphsimport as gi
+
+    keyNames = (gi.STATUS, gi.METRICS_KEYS)
+    sources = [replace(s, customData=_without(s.customData, *keyNames)) for s in glyph.sources]
+    layers = dict(glyph.layers)
+    entries = []
+    for source in glyph.sources:
+        entries.append(
+            {
+                "layerId": gi.layer_id(source.layerName, glyph.layers.get(source.layerName)),
+                "status": source.customData.get(gi.STATUS),
+                "keys": dict(source.customData.get(gi.METRICS_KEYS) or {}),
+                "default": source.locationBase == model.defaultMaster and not source.location,
+            }
+        )
+    brackets = []
+    for replacementName, replacement in replacements:
+        info = replacement.customData.get(gi.BRACKET) or {}
+        implicit = set(info.get("implicit") or [])
+        known = {e.get("layerName"): e for e in info.get("layers") or []}
+        layerName = next((e.get("name") for e in known.values() if e.get("name")), None)
+        ids = []
+        for source in replacement.sources:
+            if source.layerName in implicit or source.layerName not in replacement.layers:
+                continue
+            entry = known.get(source.layerName)
+            if entry is not None:
+                parentLayerName = entry["parentLayerName"]
+                layerId = entry.get("layerId") or source.layerName
+                new = False
+            else:
+                master = next(
+                    (
+                        s
+                        for s in glyph.sources
+                        if source.locationBase is not None
+                        and s.locationBase == source.locationBase
+                        and not s.location
+                        and not source.location
+                    ),
+                    None,
+                )
+                if master is None:
+                    problems.append(
+                        f"{replacementName}: source {source.name or source.layerName} "
+                        "is not at a master: left out"
+                    )
+                    continue
+                name = layerName or "[]"
+                parentLayerName = f"{master.layerName}^{name}"
+                if parentLayerName in layers:
+                    problems.append(f"{replacementName}: two bracket layers {name}: one left out")
+                    continue
+                layerId = _new_layer_id(glyph.name, parentLayerName)
+                new = True
+            layers[parentLayerName] = replacement.layers[source.layerName]
+            background = replacement.layers.get(source.layerName + "^background")
+            if background is not None:
+                layers[parentLayerName + "/background"] = background
+            ids.append((layerId, new))
+            entries.append(
+                {
+                    "layerId": layerId,
+                    "status": source.customData.get(gi.STATUS),
+                    "keys": dict(source.customData.get(gi.METRICS_KEYS) or {}),
+                    "default": False,
+                }
+            )
+        brackets.append({"name": replacementName, "info": info, "ids": ids})
+    properties = {
+        "keys": dict(glyph.customData.get(gi.METRICS_KEYS) or {}),
+        "layers": entries,
+        "brackets": brackets,
+    }
+    return replace(glyph, sources=sources, layers=layers, customData={}), properties
+
+
+def _new_layer_id(glyphName: str, layerName: str) -> str:
+    """The id fontra-glyphs gives a new layer (``getLayerId``)."""
+    import hashlib
+    import uuid
+
+    h = hashlib.sha1(f"{glyphName}/{layerName}".encode("utf-8")).digest()
+    return str(uuid.UUID(bytes=h[:16])).upper()
+
+
+def same_for_glyphs(current, glyph) -> bool:
+    """The same glyph for the file, the glyph's customData aside (the color
+    fontra-glyphs reads there is written by :func:`write_properties`)."""
+    return replace(current, customData={}) == replace(glyph, customData={})
+
+
+def _put(data: dict, key: str, value) -> None:
+    """Set ``key``; a new key goes where Glyphs writes it (its keys are in
+    alphabetical order)."""
+    if key in data:
+        data[key] = value
+        return
+    items = list(data.items())
+    index = next((i for i, (k, _) in enumerate(items) if k > key), len(items))
+    items.insert(index, (key, value))
+    data.clear()
+    data.update(items)
+
+
+def _status_color(value, definitions):
+    """The Glyphs color of a status, or None."""
+    from . import glyphsimport as gi
+
+    if value is None:
+        return None
+    definition = next((d for d in definitions if d.get("value") == value), None)
+    if definition is None or not definition.get("color"):
+        return None
+    color = gi.glyphs_color(definition["color"])
+    return color if isinstance(color, int) else tuple(color)
+
+
+def _set_color(raw: dict, color) -> None:
+    if color is None:
+        raw.pop("color", None)
+    else:
+        _put(raw, "color", color)
+
+
+def _set_keys(raw: dict, keys: dict, version: int) -> bool:
+    from . import glyphsimport as gi
+
+    if gi.metrics_keys(raw, version) == keys:
+        return False
+    for side, key in gi.METRICS_KEY_NAMES[version].items():
+        if side in keys:
+            _put(raw, key, keys[side])
+        else:
+            raw.pop(key, None)
+    return True
+
+
+def _box(conditions, axes) -> dict:
+    """``{axis: (min, max)}`` for the axes a rule narrows, open ends at the
+    axis' extremes. ``conditions``: ``[(axis, min, max)]``."""
+    extremes = {name: (lo, hi) for name, lo, hi in axes}
+    box = {}
+    for name, lo, hi in conditions:
+        if name not in extremes:
+            continue
+        axisLo, axisHi = extremes[name]
+        value = (axisLo if lo is None else lo, axisHi if hi is None else hi)
+        if any(abs(a - b) > EPSILON for a, b in zip(value, (axisLo, axisHi))):
+            box[name] = value
+    return box
+
+
+def _same_box(a: dict, b: dict) -> bool:
+    return set(a) == set(b) and all(
+        abs(x - y) <= EPSILON for k in a for x, y in zip(a[k], b[k])
+    )
+
+
+def _axis_rules(box: dict, axes) -> list:
+    """Glyphs 3's ``axisRules``: one entry per axis of the font."""
+    from . import glyphsimport as gi
+
+    rules = []
+    for name, lo, hi in axes:
+        rule = {}
+        if name in box:
+            rmin, rmax = box[name]
+            if abs(rmin - lo) > EPSILON:
+                rule["min"] = gi.number(rmin)
+            if abs(rmax - hi) > EPSILON:
+                rule["max"] = gi.number(rmax)
+        rules.append(rule)
+    while rules and not rules[-1]:
+        rules.pop()
+    return rules
+
+
+def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
+    """Write into a glyph of the file (its raw data) what the ``.fontra``
+    says that fontra-glyphs does not write: the export flag, the colors, the
+    metrics keys, the rule of its bracket layers. What did not change in
+    Hive stays as the template wrote it (the color it had, for a status not
+    changed). True when the glyph changed."""
+    from . import glyphsimport as gi
+
+    name = raw.get("glyphname")
+    properties = model.glyphs.get(name)
+    if properties is None:
+        return False
+    version = model.version
+    before = copy.deepcopy(raw)
+    rawLayers = {L.get("layerId"): L for L in raw.get("layers", []) or []}
+
+    if name in model.skipped:
+        if gi.number(raw.get("export", 1)) != 0:
+            _put(raw, "export", 0)
+    elif gi.number(raw.get("export", 1)) == 0:
+        raw.pop("export", None)
+
+    _set_keys(raw, properties["keys"], version)
+    entries = [e for e in properties["layers"] if e["layerId"] in rawLayers]
+    for entry in entries:
+        _set_keys(rawLayers[entry["layerId"]], entry["keys"], version)
+
+    # Colors: only when a status changed in Hive.
+    glyphColor = gi.color_key(raw.get("color"))
+    now = {e["layerId"]: e["status"] for e in entries}
+    was = {}
+    for entry in entries:
+        key = gi.color_key(rawLayers[entry["layerId"]].get("color"))
+        was[entry["layerId"]] = gi.status_of_color(
+            glyphColor if key is None else key, model.definitions
+        )
+    if now != was and entries:
+        values = list(now.values())
+        if all(v == values[0] for v in values):
+            _set_color(raw, _status_color(values[0], model.definitions))
+            for layerId in now:
+                rawLayers[layerId].pop("color", None)
+        else:
+            default = next((e for e in entries if e["default"]), entries[0])
+            main = default["status"]
+            _set_color(raw, _status_color(main, model.definitions))
+            for layerId, value in now.items():
+                if value != main and value is not None:
+                    _set_color(rawLayers[layerId], _status_color(value, model.definitions))
+                else:
+                    rawLayers[layerId].pop("color", None)
+
+    # Bracket layers: the rule, when it changed in Hive (and on new ones).
+    for bracket in properties["brackets"]:
+        replacementName, info = bracket["name"], bracket["info"]
+        rule = next(
+            (r for r in model.rules if (r.substitutions or {}).get(name) == replacementName),
+            None,
+        )
+        original = info.get("axisRules")
+        originalBox = (
+            _box(
+                [
+                    (axis, gi.number(r.get("min")), gi.number(r.get("max")))
+                    for (axis, _, _), r in zip(model.axes, original)
+                    if isinstance(r, dict)
+                ],
+                model.axes,
+            )
+            if isinstance(original, list)
+            else None
+        )
+        if rule is not None and rule.conditionSets:
+            if len(rule.conditionSets) > 1:
+                problems.append(f"{replacementName}: only the rule's first condition set is written")
+            box = _box(
+                [(c.name, c.minValue, c.maxValue) for c in rule.conditionSets[0].conditions],
+                model.axes,
+            )
+        else:
+            box = originalBox  # no rule (a glyph not exported): as imported
+        if box is None:
+            continue
+        for layerId, new in bracket["ids"]:
+            rawLayer = rawLayers.get(layerId)
+            if rawLayer is None:
+                continue
+            if not new and originalBox is not None and _same_box(box, originalBox):
+                continue
+            if version != 3:
+                problems.append(f"{name}: a bracket rule is not written into a Glyphs 2 file")
+                continue
+            attr = dict(rawLayer.get("attr") or {})
+            attr["axisRules"] = _axis_rules(box, model.axes)
+            _put(rawLayer, "attr", attr)
+    return raw != before
+
+
 _RUNNING = False
 
 
@@ -743,6 +1075,31 @@ async def export(
         instancer = FontInstancer(source)
         sourceLocations = {k: dict(v.location) for k, v in sourceSources.items()}
 
+        # What the import pass put into the .fontra (glyphsimport): the
+        # replacement glyphs of bracket layers, by parent; the glyphs not to
+        # export; the statuses' definitions; the rules.
+        fontCustom = await source.getCustomData()
+        model = GlyphsModel(
+            definitions=list(fontCustom.get(glyphsimport.STATUS_DEFINITIONS) or []),
+            skipped=set(fontCustom.get(glyphsimport.SKIP_EXPORT) or []),
+            rules=(await source.getConditionalSubstitutions()).rules,
+            axes=glyphsimport._axes(target),
+            version=glyphsimport.format_version(target.rawFontData),
+            defaultMaster=target.masterIDByLocationTuple.get(
+                locationToTuple(target.defaultLocation)
+            ),
+        )
+        for name in sourceMap:
+            if glyphsimport.BRACKET_INFIX not in name:
+                continue
+            replacement = await source.getGlyph(name)
+            info = replacement.customData.get(glyphsimport.BRACKET) if replacement else None
+            if isinstance(info, dict) and info.get("parent"):
+                model.replacements.setdefault(info["parent"], []).append(
+                    (name, remap(replacement))
+                )
+                model.replacementNames.add(name)
+
         deleted = [n for n in templateMap if n not in sourceMap]
         for name in deleted:
             await target.deleteGlyph(name)
@@ -750,11 +1107,20 @@ async def export(
 
         newNames = []
         for name, codePoints in sourceMap.items():
-            glyph = remap(await source.getGlyph(name))
+            if name in model.replacementNames:
+                continue  # written as bracket layers of its parent
+            fontraGlyph = remap(await source.getGlyph(name))
+            glyph, model.glyphs[name] = to_glyphs_glyph(
+                fontraGlyph, model.replacements.get(name, []), model, problems
+            )
             exists = name in target.glyphNameToIndex
             if exists:
                 current = await target.getGlyph(name)  # read before writing
-                if not force and current == glyph and templateMap.get(name) == codePoints:
+                if (
+                    not force
+                    and same_for_glyphs(current, glyph)
+                    and templateMap.get(name) == codePoints
+                ):
                     report.unchanged += 1
                     continue
             glyph, decomposed = await _decompose_inexpressible(
@@ -873,6 +1239,11 @@ async def export(
             original = originalGlyphs.get(raw["glyphname"])
             if original is not None and list(raw) != list(original):
                 target.rawGlyphsData[i] = in_original_order(raw, original)
+        # What Fontra's model leaves out, from the .fontra: export flags,
+        # colors, metrics keys, the rules of bracket layers.
+        for raw in target.rawGlyphsData:
+            if write_properties(raw, model, problems):
+                report.propertiesWritten.append(raw["glyphname"])
         for raw in target.rawGlyphsData:
             unicode_on_one_line(raw)
 
