@@ -1742,7 +1742,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     "delete": can("merge") and not self.readOnly,
                     "merge": can("merge") and not self.readOnly,
                     # Import a font into a new branch (Hive's server).
-                    "import": self._mayImport(access),
+                    "import": await self._mayImport(request, access),
                 },
             }
         )
@@ -1806,7 +1806,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 store.close()
         return web.json_response({"branch": data})
 
-    def _mayImport(self, access: Access | None) -> bool:
+    async def _mayImport(self, request: web.Request, access: Access | None) -> bool:
         """May import a font (into a new branch, from the Branches menu):
         only where there is an import route (Hive's server)."""
         return False

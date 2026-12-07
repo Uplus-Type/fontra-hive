@@ -143,6 +143,14 @@ _SKIP_RESPONSE_HEADERS = {
 }
 
 
+# The refusal of an import into a new branch for a project that follows a
+# Git repository (the route; the settings and the menu do not offer it).
+FOLLOWS_REPOSITORY = (
+    "This project follows a Git repository: a font cannot be imported into a new "
+    "branch of it. Pull from the repository instead."
+)
+
+
 def _newBranchOf(request) -> str | None:
     """``?branch=`` of an import: the new branch to import into, or None."""
     query = getattr(request, "query", None)
@@ -624,6 +632,7 @@ class HiveProjectManager(DevHiveProjectManager):
         projectAccess = await self._importAccess(request)
         branch = _newBranchOf(request)
         if branch is not None:
+            await self._checkNotFollowingRepository(projectAccess)
             self._checkNewBranch(projectAccess, branch)
         key = projectAccess.repo  # the repository: a rename keeps it
         self._importing.add(key)  # before any await: two requests at once
@@ -638,16 +647,47 @@ class HiveProjectManager(DevHiveProjectManager):
         a refusal sent while hundreds of MB are still on their way often
         reaches the browser as a broken connection, without its text."""
         projectAccess = await self._importAccess(request)
+        if _newBranchOf(request) is not None:
+            await self._checkNotFollowingRepository(projectAccess)
         await self._countImport(projectAccess, check=True)
         return web.json_response({"ok": True})
 
-    def _mayImport(self, access: Access | None) -> bool:
-        return (
-            access is not None
-            and not self.readOnly
-            and access.can("administer")
-            and access.can("edit")
-        )
+    async def _mayImport(self, request: web.Request, access: Access | None) -> bool:
+        """The Branches menu's *Import into a new branch…*: admins who may
+        edit, on a project that does not follow a Git repository (as the
+        project's settings, which do not offer it there). Unknown (hive-api
+        down): not offered."""
+        if access is None or self.readOnly or not access.can("administer") or not access.can("edit"):
+            return False
+        projectAccess = await self._projectAccess(request, request.match_info["name"])
+        try:
+            return not await self._followsRepository(projectAccess)
+        except HiveApiUnavailable as error:
+            logger.warning("hive-api unavailable: %s", error)
+            return False
+
+    async def _followsRepository(self, projectAccess: ProjectAccess) -> bool:
+        """Whether the project is connected to a Git repository (one that
+        cannot be used now counts: it is still the project's)."""
+        remote = getattr(self.api, "remote", None)
+        if remote is None:  # an accounts service without repositories
+            return False
+        try:
+            return await remote(projectAccess.projectId) is not None
+        except RemoteNotUsable:
+            return True
+
+    async def _checkNotFollowingRepository(self, projectAccess: ProjectAccess) -> None:
+        """An import into a new branch is refused for a project that follows
+        a Git repository: the project's settings and the Branches menu do
+        not offer it, the route says why (D10 of the Glyphs export, G2)."""
+        try:
+            follows = await self._followsRepository(projectAccess)
+        except HiveApiUnavailable as error:
+            logger.warning("hive-api unavailable: %s", error)
+            raise web.HTTPServiceUnavailable(text="The accounts service does not answer.")
+        if follows:
+            raise web.HTTPForbidden(text=FOLLOWS_REPOSITORY)
 
     def _checkNewBranch(self, projectAccess: ProjectAccess, branch: str) -> None:
         """Before an upload into a new branch is read: the project has a

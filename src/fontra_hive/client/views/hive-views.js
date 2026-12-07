@@ -2104,11 +2104,13 @@ export class HiveViews {
       error.textContent = "";
       status.textContent = `Importing ${file.files[0].name}…`;
       try {
-        const check = await fetch(`/api/hive/projects/${project}/import/check`, { credentials: "same-origin" });
+        // Asked with the branch: the server says no before the file is sent
+        // (a project that follows a Git repository, among others).
+        const query = new URLSearchParams({ branch: name.value.trim() });
+        const check = await fetch(`/api/hive/projects/${project}/import/check?${query}`, { credentials: "same-origin" });
         if (!check.ok && check.status !== 404) throw new Error(await check.text());
         const body = new FormData();
         body.append("file", file.files[0]);
-        const query = new URLSearchParams({ branch: name.value.trim() });
         const imported = await api(`/api/hive/projects/${project}/import?${query}`, {
           method: "POST",
           body,
