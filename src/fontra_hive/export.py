@@ -341,8 +341,12 @@ async def _glyphs_input(
     inheriting the kerning and the components of their parent). What the
     export does not write (font info, axes, sources changed in Hive) is not
     in the font either, as in the ``.glyphs``. None without a template or
-    without fontra-glyphs. The feature code is checked first."""
-    from . import glyphsexport
+    without fontra-glyphs. The feature code is checked first, then that of
+    the file written, which is what fontc reads: read as data
+    (:mod:`fontra_hive.glyphsfeatures`), every prefix, class and feature,
+    disabled ones included (the export keeps the template's when the
+    package's did not change)."""
+    from . import glyphsexport, glyphsfeatures
 
     template = glyphsexport.template_in(source)
     if template is None or not glyphsexport.can_export():
@@ -352,6 +356,7 @@ async def _glyphs_input(
     suffix = ".glyphspackage" if template.suffix.lower() == ".glyphspackage" else ".glyphs"
     written = out / f"{safe_stem(stem)}{suffix}"
     report = await glyphsexport.export(source, template, written)
+    glyphsfeatures.check_glyphs_file(written)
     logger.info("fontc reads the Glyphs source: %s", report.summary())
     return written
 

@@ -23,6 +23,7 @@ Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 from __future__ import annotations
 
 import importlib.util
+import os
 import pathlib
 import re
 import sys
@@ -186,23 +187,35 @@ def check_glyphs_file(path: pathlib.Path) -> set[str]:
     return include_names(texts)
 
 
+def _mentions(path: pathlib.Path, text: bytes) -> bool:
+    import mmap
+
+    with open(path, "rb") as f:
+        if os.fstat(f.fileno()).st_size == 0:
+            return False
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            return m.find(text) != -1
+
+
 def drop_invalid_features(path: pathlib.Path) -> bool:
     """Take :data:`INVALID_FEATURES_KEY` out of the Glyphs file at ``path``
     (a ``.glyphs`` or a ``.glyphspackage``), written again as fontra-glyphs
     writes it; the file is not touched without the key. True when it was
-    there. Needs fontra-glyphs."""
+    there. Needs fontra-glyphs then."""
+    path = pathlib.Path(path)
+    target = path / "fontinfo.plist" if path.suffix.lower() == ".glyphspackage" else path
+    if not _mentions(target, INVALID_FEATURES_KEY.encode("utf-8")):
+        return False  # not read: most files, and the largest
+    data = _load(target)
+    userData = data.get("userData") if isinstance(data, dict) else None
+    if not isinstance(userData, dict) or INVALID_FEATURES_KEY not in userData:
+        return False
     from fontra_glyphs.utils import (
         convertMatchesToTuples,
         matchTreeFont,
         openstepPlistDumps,
     )
 
-    path = pathlib.Path(path)
-    target = path / "fontinfo.plist" if path.suffix.lower() == ".glyphspackage" else path
-    data = _load(target)
-    userData = data.get("userData") if isinstance(data, dict) else None
-    if not isinstance(userData, dict) or INVALID_FEATURES_KEY not in userData:
-        return False
     del userData[INVALID_FEATURES_KEY]
     if not userData:
         del data["userData"]

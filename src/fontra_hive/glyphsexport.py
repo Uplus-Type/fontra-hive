@@ -70,7 +70,7 @@ import shutil
 import time
 from dataclasses import dataclass, field, replace
 
-from . import glyphsimport
+from . import glyphsfeatures, glyphsimport
 
 logger = logging.getLogger(__name__)
 
@@ -261,7 +261,15 @@ def keep_template(source: pathlib.Path, package: pathlib.Path) -> bool:
     """Keep the imported ``source`` (a ``.glyphs`` file or a
     ``.glyphspackage`` folder) as the template of ``package`` (the
     ``.fontra`` package to commit), under its own name. False when it is not
-    kept: not a Glyphs source, or larger than :data:`MAX_TEMPLATE_BYTES`."""
+    kept: not a Glyphs source, or larger than :data:`MAX_TEMPLATE_BYTES`.
+
+    The text fontra-glyphs reads instead of the font's feature code
+    (``userData["xyz.fontra.invalid-features"]``) is taken out of the
+    template: the package has that text as its features, the template
+    keeps only the feature code Glyphs and fontc read, and the export
+    writes the package's features into it when they differ. The template
+    is kept as it came otherwise. Its feature code is checked before, with
+    the upload (:func:`fontra_hive.importer.check_glyphs_features`)."""
     source = pathlib.Path(source)
     if source.suffix.lower() not in TEMPLATE_SUFFIXES:
         return False
@@ -282,6 +290,13 @@ def keep_template(source: pathlib.Path, package: pathlib.Path) -> bool:
         )
     else:
         shutil.copyfile(source, target)
+    try:
+        if glyphsfeatures.drop_invalid_features(target):
+            logger.info("Glyphs source kept without %s", glyphsfeatures.INVALID_FEATURES_KEY)
+    except Exception:
+        logger.warning("Glyphs source not kept: %s", source.name, exc_info=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        return False
     return True
 
 
@@ -958,7 +973,12 @@ async def export(
     """Write the font of ``package`` (a ``.fontra`` folder) into a copy of
     ``template`` (a ``.glyphs`` file or a ``.glyphspackage`` folder) at
     ``out`` (same kind). ``force``: write every glyph, the kerning and the
-    features, even unchanged (for the tests: the result must be the same)."""
+    features, even unchanged (for the tests: the result must be the same).
+
+    The template's feature code is checked first, read as data
+    (:func:`fontra_hive.glyphsfeatures.check_glyphs_file`): fontra-glyphs
+    reads it, and follows its includes, to compare it with the package's.
+    Raises :class:`fontra_hive.export.FeaturesRefused`."""
     global _RUNNING
 
     import fontra_glyphs.backend as fgb
@@ -970,6 +990,7 @@ async def export(
         raise GlyphsExportError("Another export to Glyphs is running in this process.")
     started = time.monotonic()
     package, template, out = pathlib.Path(package), pathlib.Path(template), pathlib.Path(out)
+    glyphsfeatures.check_glyphs_file(template)
     isPackage = template.suffix.lower() == ".glyphspackage"
     if (out.suffix.lower() == ".glyphspackage") != isPackage:
         raise GlyphsExportError("The export keeps the template's format.")
