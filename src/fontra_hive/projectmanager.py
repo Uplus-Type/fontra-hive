@@ -3602,9 +3602,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
         name = request.match_info["name"]
         repoPath, access = await self._project(request, name, "read")
         branch = request.query.get("branch", DEFAULT_BRANCH)
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-        if fontHandler is not None:
-            fontHandler.backend.flush()  # what the editor shows, pending edits too
+        # The branch as committed: a question of the panel commits nothing
+        # (audit G2-4).
         store = GitRepoStore.open(repoPath)
         try:
             head = store.head(branch)
@@ -3632,7 +3631,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
     async def metricsHandler(self, request: web.Request) -> web.Response:
         """Which glyphs of a branch do not follow their metrics keys, and what
         each would become (``?branch=``): :mod:`fontra_hive.metricskeys`, at
-        the head of the branch, pending edits committed first. ``glyphs``: a
+        the head of the branch, as committed (edits not committed yet are
+        not seen, and none is committed by the question). ``glyphs``: a
         JSON list of glyph names (at most :data:`metricskeys.MAX_ASKED`), for
         the panel (the selected glyph) and for *Update metrics* of a
         selection; without it, every glyph that has a key (the preview of
@@ -3659,9 +3659,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 raise web.HTTPBadRequest(
                     text=f"At most {metricskeys.MAX_ASKED} glyphs at a time."
                 )
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-        if fontHandler is not None:
-            fontHandler.backend.flush()  # what the editor shows, pending edits too
+        # The branch as committed: a question of the panel, 600 ms after
+        # each pause of an edit, commits nothing (audit G2-4).
         store = GitRepoStore.open(repoPath)
         try:
             head = store.head(branch)
@@ -3711,7 +3710,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
         try:
             for attempt in range(3):
                 if backend is not None:
-                    backend.flush()  # commit pending edits first, so nothing is lost
+                    # Pending edits first, so nothing is lost: committed in
+                    # the backend's commit thread, not on the event loop
+                    # (audit G2-4).
+                    await backend.commit_in_background()
                 head = store.head(branch)
                 if head is None:
                     raise web.HTTPNotFound(text=f"No branch {branch!r}.")

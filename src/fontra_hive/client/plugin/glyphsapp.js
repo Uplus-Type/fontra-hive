@@ -1263,7 +1263,8 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   }
 
   // The selected glyph's keys, looked at again once the edits have stopped
-  // (the server reads the font where it is committed: pending edits first).
+  // (the server reads the font as committed, and commits nothing for it:
+  // audit G2-4; an edit shows once the backend has committed it).
   scheduleMetrics() {
     if (!this.visible || !this.selectedGlyphName) return;
     clearTimeout(this.metricsTimer);

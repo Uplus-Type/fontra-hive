@@ -226,9 +226,10 @@ class GitFontraBackend(FontraBackend):
         return future
 
     async def commit_in_background(self) -> str | None:
-        """Commit what is pending now as the timer does it (in a thread);
-        returns the new head (None: nothing to commit). For tests and
-        measures."""
+        """Commit what is pending now as the timer does it (in a thread),
+        after the commit in flight; returns the new head (None: nothing to
+        commit). What *Update metrics* commits first, off the event loop
+        (audit G2-4); for tests and measures."""
         super().flush()
         if self._commit_handle is not None:
             self._commit_handle.cancel()

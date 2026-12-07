@@ -433,7 +433,9 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   ?branch=&glyphs=` (read; `glyphs` a JSON list of at most 300 names) says
   what does not follow; `POST …/metrics/update?branch=` (edit; not on a
   branch that follows a remote) writes it. Both look at the font as committed:
-  edits not yet saved are not seen. Export is not touched: keys travel as
+  edits not yet saved are not seen, and asking commits nothing (the panel
+  asks 600 ms after each pause; `glyphs-file` neither); *Update metrics* of
+  the whole font commits the edits in waiting first, in the commit thread. Export is not touched: keys travel as
   they are, and the widths and bearings are those Update wrote in the layers.
 - Signing in: `/` is the sign-in page (username or email, password);
   `/invitation#<token>` accepts an invitation and creates the account (the
