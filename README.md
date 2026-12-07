@@ -410,6 +410,29 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   overview-marks.js`): a glyph not exported greyed, `[ ]` on a parent of
   brackets, "dollar [600]" in a bracket glyph's tooltip; Fontra's cells,
   order and names are kept.
+- **Metrics keys and Update metrics** (`fontra_hive.metricskeys`, the
+  GlyphsApp panel). The keys the import keeps (`com.fontrahive.metricsKeys`)
+  are written in the panel, on the glyph and on its current source (the
+  source's goes first): `=E`, `=E+10`, `=E-10`, `=E*1.2`, `=E/2` (one
+  operation), `=|E` (the other side of E; not for the width), `=40`, and on a
+  source `==E` (E as it is on that source). Anything else is not applied and
+  is said, and the key stays. A glyph name with a `-` (`a-cy`) is the glyph
+  when the font has it; a name does not start with a digit. The reference is
+  measured on the true bounds of its curves, components included, at the
+  location of each source; a source at an italic angle is not computed (it is
+  said). Left moves the drawing (and the width follows), right changes the
+  width, width has the last word; half values round up; "out of sync" is a gap
+  above 0.5. A cycle (X → Y → X) is refused and named; a glyph the font does
+  not have is named. The panel's *Update metrics* does the selected glyph or the
+  glyphs of the text (one undo each, as one edit); *the whole font…* shows how
+  many glyphs do not follow their keys, then the server does them in one commit
+  in your name (`Update metrics: N glyphs`, `Hive-Glyphs:` up to 200 names),
+  which Font history can restore. `GET /api/hive/projects/{name}/metrics
+  ?branch=&glyphs=` (read; `glyphs` a JSON list of at most 300 names) says
+  what does not follow; `POST …/metrics/update?branch=` (edit; not on a
+  branch that follows a remote) writes it. Both look at the font as committed:
+  edits not yet saved are not seen. Export is not touched: keys travel as
+  they are, and the widths and bearings are those Update wrote in the layers.
 - Signing in: `/` is the sign-in page (username or email, password);
   `/invitation#<token>` accepts an invitation and creates the account (the
   only way to sign up); `/forgot-password` and `/reset-password#<token>` do
