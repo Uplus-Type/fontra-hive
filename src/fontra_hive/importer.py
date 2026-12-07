@@ -67,6 +67,10 @@ PASS_FAILED = (
     "Hive could not keep what Fontra leaves out of this Glyphs file (export "
     "flags, bracket layers, colors, metrics keys): the font was imported without it."
 )
+TEMPLATE_LEFT_OUT = (
+    "The Glyphs source in this .fontra package was left out: export to Glyphs "
+    "comes back once its .glyphs is imported."
+)
 BRACKETS_LEFT_IN_GLYPH = (
     "Some bracket layers stayed in their glyph: the name of their glyph is too "
     "long to be a file."
@@ -410,6 +414,7 @@ def convertToFontra(
         raise ImportError_(f"Hive cannot read .{suffix} files.")
     source = findFont(unpacked, extensions)
     if source.suffix.lower() == ".fontra":
+        told.extend(uploaded_template(work, source))
         return source  # already the right format
     check_features(unpacked, source)
     destination = work / "converted.fontra"
@@ -426,6 +431,46 @@ def convertToFontra(
     if glyphsfeatures.is_glyphs(source):
         told.extend(glyphs_pass(source, destination))
     return destination
+
+
+def uploaded_template(work: pathlib.Path, package: pathlib.Path) -> list[str]:
+    """What an uploaded ``.fontra`` package has under ``hive/`` (the Glyphs
+    source of a project exported from Hive), kept only as an import from
+    Glyphs keeps it (:func:`fontra_hive.glyphsexport.keep_template`): one
+    template, at most :data:`~fontra_hive.glyphsexport.MAX_TEMPLATE_BYTES`,
+    its feature code checked (:func:`check_glyphs_features`: an include can
+    only name a file beside it, and nothing else of the upload is kept
+    there), without ``xyz.fontra.invalid-features``. Nothing else of
+    ``hive/``. What the person is told: :data:`TEMPLATE_LEFT_OUT` when a
+    template was left out."""
+    from .glyphsexport import keep_template, template_in
+
+    hive = package / "hive"
+    if not os.path.lexists(hive):
+        return []
+    template = template_in(package)
+    aside = None
+    if template is not None:
+        aside = work / "glyphs-source" / template.name
+        aside.parent.mkdir()
+        template.rename(aside)
+    if hive.is_dir() and not hive.is_symlink():
+        shutil.rmtree(hive)
+    else:
+        hive.unlink()
+    if aside is None:
+        return []
+    try:
+        check_glyphs_features(aside.parent, aside)
+        kept = keep_template(aside, package)
+    except ImportError_:
+        kept = False
+    finally:
+        shutil.rmtree(aside.parent, ignore_errors=True)
+    if not kept:
+        logger.warning("Glyphs source of %s left out", package.name)
+        return [TEMPLATE_LEFT_OUT]
+    return []
 
 
 def glyphs_pass(source: pathlib.Path, destination: pathlib.Path) -> list[str]:
