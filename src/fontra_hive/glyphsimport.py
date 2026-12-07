@@ -1,0 +1,600 @@
+"""Import from Glyphs: what a ``.glyphs`` says that Fontra's model does not
+keep, put into the ``.fontra`` package after ``copyFont``.
+
+fontra-glyphs converts the drawing, the kerning and the features. Four
+notions of Glyphs are left out of Fontra's model, or kept where Hive cannot
+use them; :func:`apply` reads the ``.glyphs`` again (its raw data, as
+fontra-glyphs loads it) and writes them into the package:
+
+========================  ===================================================
+Glyphs                    In the ``.fontra``
+========================  ===================================================
+``export = 0``            the font's ``customData``, :data:`SKIP_EXPORT`
+                          (``public.skipExportGlyphs``, the name of UFO,
+                          which the Download already honours)
+bracket layers            a glyph ``<base>.BRACKET.varAlt01`` (``varAlt02``…
+                          for another range, the names fontc gives them),
+                          one source per master that has a bracket layer
+                          and one copied from the master layer for each
+                          master that has none (an implicit bracket, marked,
+                          not exported back); a rule in
+                          ``conditionalSubstitutions``; :data:`BRACKET` in
+                          the replacement glyph's ``customData``; the
+                          bracket layers taken off the base glyph
+colors                    Fontra's development statuses: one definition
+                          (:data:`STATUS_DEFINITIONS`) per color the font
+                          uses, the glyph's color as the status of each of
+                          its sources, a layer's color as the status of
+                          that source (:data:`STATUS`)
+metrics keys              :data:`METRICS_KEYS` (``{left, right, width}``) in
+                          the glyph's ``customData``, and in a source's for
+                          the keys of a layer
+========================  ===================================================
+
+The color fontra-glyphs keeps in the glyph's ``customData``
+(``com.glyphsapp.glyph-color``) is taken off: the statuses say it now.
+
+The export to Glyphs (:mod:`fontra_hive.glyphsexport`) translates back; a
+font imported then exported is the file it came from.
+
+Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import pathlib
+import re
+from dataclasses import dataclass, field, replace
+
+logger = logging.getLogger(__name__)
+
+# --- the names, in the .fontra -------------------------------------------------------
+
+# The font's customData: the glyphs not to export (UFO's name).
+SKIP_EXPORT = "public.skipExportGlyphs"
+# The replacement glyph's customData: where its bracket layers came from.
+#   {"parent": "dollar",                      the base glyph
+#    "axisRules": [{"min": 600}],             the layers' rule, as Glyphs wrote it
+#    "layers": [{"layerName": <in this glyph>, "parentLayerName": <in the
+#                parent, as fontra-glyphs names it>, "layerId": <Glyphs>,
+#                "name": "[600]", "master": <master id>}, ...],
+#    "implicit": [<layer names of the sources copied from a master>]}
+BRACKET = "com.fontrahive.bracket"
+# The glyph's (and a source's) customData: {"left": "=H", "right": "=|n",
+# "width": "=240"}, the keys that are set.
+METRICS_KEYS = "com.fontrahive.metricsKeys"
+# Fontra's development statuses.
+STATUS_DEFINITIONS = "fontra.sourceStatusFieldDefinitions"
+STATUS = "fontra.development.status"
+# What fontra-glyphs puts in a glyph's customData (taken off by the pass).
+GLYPHS_COLOR = "com.glyphsapp.glyph-color"
+GLYPHS_LAYER_ID = "com.glyphsapp.layer.layerId"
+
+BRACKET_INFIX = ".BRACKET."
+IMPLICIT_PREFIX = "implicit-"
+
+# Glyphs' twelve colors, by index: their names (the statuses' labels) and
+# RGBA, as glyphsLib gives them.
+GLYPHS_COLOR_NAMES = (
+    "Red",
+    "Orange",
+    "Brown",
+    "Yellow",
+    "Light green",
+    "Dark green",
+    "Light blue",
+    "Dark blue",
+    "Purple",
+    "Magenta",
+    "Light gray",
+    "Charcoal",
+)
+GLYPHS_COLORS = (
+    (0.85, 0.26, 0.06, 1),
+    (0.99, 0.62, 0.11, 1),
+    (0.65, 0.48, 0.2, 1),
+    (0.97, 1, 0, 1),
+    (0.67, 0.95, 0.38, 1),
+    (0.04, 0.57, 0.04, 1),
+    (0, 0.67, 0.91, 1),
+    (0.18, 0.16, 0.78, 1),
+    (0.5, 0.09, 0.79, 1),
+    (0.98, 0.36, 0.67, 1),
+    (0.75, 0.75, 0.75, 1),
+    (0.25, 0.25, 0.25, 1),
+)
+COLOR_EPSILON = 1 / 512
+
+# The metrics keys of a glyph and of a layer, by format of the file.
+METRICS_KEY_NAMES = {
+    3: {"left": "metricLeft", "right": "metricRight", "width": "metricWidth"},
+    2: {"left": "leftMetricsKey", "right": "rightMetricsKey", "width": "widthMetricsKey"},
+}
+# Glyphs 2: a bracket layer says its rule in its name ("Bold [600]", "]600]").
+BRACKET_LAYER_RE = re.compile(r".*(?P<first_bracket>[\[\]])\s*(?P<value>\d+)\s*\].*")
+
+
+@dataclass
+class ImportReport:
+    """What the pass put into the package."""
+
+    skipped: list[str] = field(default_factory=list)  # not exported
+    brackets: dict = field(default_factory=dict)  # replacement -> parent
+    implicit: list[str] = field(default_factory=list)  # "replacement/master"
+    colors: list[str] = field(default_factory=list)  # the statuses' labels
+    statuses: int = 0  # sources given a status
+    metricsKeys: list[str] = field(default_factory=list)  # glyphs with keys
+    problems: list[str] = field(default_factory=list)
+
+    def to_json(self) -> dict:
+        return {
+            "skipped": self.skipped,
+            "brackets": self.brackets,
+            "implicit": self.implicit,
+            "colors": self.colors,
+            "statuses": self.statuses,
+            "metricsKeys": self.metricsKeys,
+            "problems": self.problems,
+        }
+
+
+# --- pure helpers ---------------------------------------------------------------------
+
+
+def number(value):
+    """A number of the file (int, float or a string of one), as a number;
+    an int when it is one."""
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return None
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def format_version(rawFont: dict) -> int:
+    return 3 if number(rawFont.get(".formatVersion", 2)) == 3 else 2
+
+
+def color_key(value):
+    """A color of the file: an index (int), or a tuple of ints (RGBA, or
+    gray and alpha); None for none."""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        values = tuple(number(v) for v in value)
+        return values if all(isinstance(v, (int, float)) for v in values) else None
+    value = number(value)
+    return value if isinstance(value, int) else None
+
+
+def color_rgba(key) -> tuple:
+    """Fontra's RGBA (0 to 1) of a color of the file."""
+    if isinstance(key, int):
+        if 0 <= key < len(GLYPHS_COLORS):
+            return GLYPHS_COLORS[key]
+        return (0, 0, 0, 1)
+    values = [v / 255 for v in key]
+    if len(values) == 1:
+        values = values * 3 + [1]
+    elif len(values) == 2:  # gray, alpha
+        values = [values[0]] * 3 + [values[1]]
+    elif len(values) == 3:
+        values = values + [1]
+    return tuple(round(v, 4) for v in values[:4])
+
+
+def color_label(key) -> str:
+    if isinstance(key, int) and 0 <= key < len(GLYPHS_COLOR_NAMES):
+        return GLYPHS_COLOR_NAMES[key]
+    if isinstance(key, int):
+        return f"Color {key}"
+    return ",".join(str(v) for v in key)
+
+
+def same_rgba(a, b) -> bool:
+    return len(a) == len(b) and all(abs(x - y) <= COLOR_EPSILON for x, y in zip(a, b))
+
+
+def glyphs_color(rgba):
+    """The color of the file for a status' RGBA: one of the twelve, by
+    index, when it is one; else RGBA in 0–255."""
+    rgba = tuple(rgba)
+    if len(rgba) == 3:
+        rgba = rgba + (1,)
+    for index, known in enumerate(GLYPHS_COLORS):
+        if same_rgba(known, rgba):
+            return index
+    return tuple(int(round(max(0, min(1, v)) * 255)) for v in rgba)
+
+
+def status_of_color(key, definitions) -> int | None:
+    """The status (a definition's value) whose color is this one."""
+    if key is None or not definitions:
+        return None
+    rgba = color_rgba(key)
+    for definition in definitions:
+        if same_rgba(tuple(definition.get("color", ())), rgba):
+            return definition.get("value")
+    return None
+
+
+def is_bracket_layer(rawLayer: dict, version: int) -> bool:
+    if version == 3:
+        attr = rawLayer.get("attr")
+        return isinstance(attr, dict) and "axisRules" in attr
+    return bool(BRACKET_LAYER_RE.match(str(rawLayer.get("name", ""))))
+
+
+def axis_rules(rawLayer: dict, version: int) -> list:
+    """A bracket layer's rule, one ``(min, max)`` per axis of the font
+    (None: open), as glyphsLib reads it."""
+    if version == 3:
+        rules = []
+        for rule in rawLayer.get("attr", {}).get("axisRules", []) or []:
+            rule = rule if isinstance(rule, dict) else {}
+            rules.append((number(rule.get("min")), number(rule.get("max"))))
+        return rules
+    match = BRACKET_LAYER_RE.match(str(rawLayer.get("name", "")))
+    value = int(match.group("value"))
+    return [(None, value)] if match.group("first_bracket") == "]" else [(value, None)]
+
+
+def box_of(rules: list, axes: list) -> tuple:
+    """The region of a rule, as glyphsLib makes it: ``((axis, min, max),
+    ...)`` for the axes the rule narrows, the open ends filled with the
+    axis' extremes. ``axes``: ``[(name, minimum, maximum)]``, the font's
+    axes in order (design coordinates)."""
+    box = []
+    for (name, lo, hi), (rmin, rmax) in zip(axes, rules):
+        rmin = lo if rmin is None else rmin
+        rmax = hi if rmax is None else rmax
+        if (rmin, rmax) != (lo, hi):
+            box.append((name, rmin, rmax))
+    return tuple(box)
+
+
+def rule_name(box: tuple) -> str:
+    """glyphsLib's name for a bracket rule: ``BRACKET.Weight_600_900``."""
+    return "BRACKET." + ".".join(
+        f"{name}_{number(lo)}_{number(hi)}" for name, lo, hi in sorted(box)
+    )
+
+
+def replacement_name(parent: str, index: int) -> str:
+    """The name fontc and glyphsLib give a bracket glyph (1 for the first
+    range met)."""
+    return f"{parent}{BRACKET_INFIX}varAlt{index:02d}"
+
+
+def feature_tags(rawFont: dict) -> list[str]:
+    """The feature the bracket rules go to: rvrn, unless the font's custom
+    parameter *Feature for Feature Variations* says otherwise."""
+    for parameter in rawFont.get("customParameters", []) or []:
+        if parameter.get("name") == "Feature for Feature Variations":
+            value = str(parameter.get("value") or "").strip()
+            if value and value != "rvrn":
+                return [value]
+    return ["rvrn"]
+
+
+def metrics_keys(raw: dict, version: int) -> dict:
+    """The metrics keys of a glyph or a layer of the file: ``{left, right,
+    width}``, the ones that are set."""
+    names = METRICS_KEY_NAMES[version]
+    found = {}
+    for side, key in names.items():
+        value = raw.get(key)
+        if value is not None and str(value) != "":
+            found[side] = str(value)
+    return found
+
+
+def layer_id(layerName: str, layer) -> str:
+    """The Glyphs layer id of a Fontra layer read by fontra-glyphs: kept in
+    its customData, else its name (a master layer is named by its id)."""
+    return (getattr(layer, "customData", None) or {}).get(GLYPHS_LAYER_ID) or layerName
+
+
+# --- the pass -------------------------------------------------------------------------
+
+
+def _open_glyphs(source: pathlib.Path):
+    import fontra_glyphs.backend as fgb
+
+    cls = (
+        fgb.GlyphsPackageBackend
+        if source.suffix.lower() == ".glyphspackage"
+        else fgb.GlyphsBackend
+    )
+    return cls.fromPath(source)
+
+
+def _axes(glyphs) -> list:
+    """``[(name, minimum, maximum)]``: the font's axes in design coordinates,
+    from its masters (what glyphsLib's designspace has)."""
+    axes = []
+    locations = list(glyphs.locationByMasterID.values())
+    for name in glyphs.axisNames:
+        values = [loc[name] for loc in locations if name in loc]
+        if values:
+            axes.append((name, min(values), max(values)))
+        else:
+            axes.append((name, 0, 0))
+    return axes
+
+
+async def apply(source: pathlib.Path, package: pathlib.Path) -> ImportReport:
+    """Put into ``package`` (the ``.fontra`` that ``copyFont`` made of
+    ``source``, a ``.glyphs`` file or a ``.glyphspackage``) what the
+    ``.glyphs`` says that the conversion left out."""
+    from fontra.backends import getFileSystemBackend
+    from fontra.core.classes import (
+        ConditionalSubstitutions,
+        GlyphSource,
+        Layer,
+        SubstitutionCondition,
+        SubstitutionConditionSet,
+        SubstitutionRule,
+        VariableGlyph,
+    )
+
+    report = ImportReport()
+    source, package = pathlib.Path(source), pathlib.Path(package)
+    glyphs = _open_glyphs(source)
+    font = getFileSystemBackend(package)
+    try:
+        version = format_version(glyphs.rawFontData)
+        rawGlyphs = {g.get("glyphname"): g for g in glyphs.rawGlyphsData}
+        glyphMap = await font.getGlyphMap()
+        customData = dict(await font.getCustomData())
+        axes = _axes(glyphs)
+        masterIds = list(glyphs.locationByMasterID)
+
+        # The colors the font uses: the twelve by index first, then the
+        # others in the order met.
+        used = []
+        for raw in glyphs.rawGlyphsData:
+            for key in [color_key(raw.get("color"))] + [
+                color_key(L.get("color")) for L in raw.get("layers", []) or []
+            ]:
+                if key is not None and key not in used:
+                    used.append(key)
+        used.sort(key=lambda k: (0, k, ()) if isinstance(k, int) else (1, 0, ()))
+        definitions = list(customData.get(STATUS_DEFINITIONS) or [])
+        valueOf = {}
+        for key in used:
+            rgba = color_rgba(key)
+            found = next(
+                (d for d in definitions if same_rgba(tuple(d.get("color", ())), rgba)), None
+            )
+            if found is None:
+                found = {"color": list(rgba), "label": color_label(key), "value": len(definitions)}
+                definitions.append(found)
+                report.colors.append(found["label"])
+            valueOf[key] = found["value"]
+
+        skipped = [
+            name
+            for name, raw in rawGlyphs.items()
+            if name in glyphMap and number(raw.get("export", 1)) == 0
+        ]
+
+        rules: dict[tuple, dict] = {}  # box -> {"name", "substitutions"}
+        changedGlyphs = {}
+        newGlyphs = {}
+        for name in glyphMap:
+            raw = rawGlyphs.get(name)
+            if raw is None:
+                continue
+            glyph = await font.getGlyph(name)
+            if glyph is None:
+                continue
+            rawLayers = {L.get("layerId"): L for L in raw.get("layers", []) or []}
+            glyphColor = color_key(raw.get("color"))
+            changed = False
+
+            # Metrics keys of the glyph.
+            customGlyph = dict(glyph.customData)
+            if GLYPHS_COLOR in customGlyph:
+                del customGlyph[GLYPHS_COLOR]
+                changed = True
+            keys = metrics_keys(raw, version)
+            if keys:
+                customGlyph[METRICS_KEYS] = keys
+                report.metricsKeys.append(name)
+                changed = True
+
+            def status_for(rawLayer):
+                key = color_key(rawLayer.get("color")) if rawLayer else None
+                key = glyphColor if key is None else key
+                return valueOf.get(key) if key is not None else None
+
+            def source_data(glyphSource, rawLayer):
+                data = dict(glyphSource.customData)
+                status = status_for(rawLayer)
+                if status is not None:
+                    data[STATUS] = status
+                    report.statuses += 1
+                layerKeys = metrics_keys(rawLayer, version) if rawLayer else {}
+                if layerKeys:
+                    data[METRICS_KEYS] = layerKeys
+                return data
+
+            sources = []
+            for glyphSource in glyph.sources:
+                layer = glyph.layers.get(glyphSource.layerName)
+                rawLayer = rawLayers.get(layer_id(glyphSource.layerName, layer))
+                data = source_data(glyphSource, rawLayer)
+                if data != glyphSource.customData:
+                    changed = True
+                sources.append(replace(glyphSource, customData=data))
+            layers = dict(glyph.layers)
+
+            # Bracket layers: a replacement glyph per range.
+            byLayerId = {layer_id(n, L): n for n, L in glyph.layers.items() if "^" in n}
+            boxes: dict[tuple, list] = {}
+            rulesOf: dict[tuple, list] = {}
+            for rawLayer in raw.get("layers", []) or []:
+                if not is_bracket_layer(rawLayer, version):
+                    continue
+                rawRules = axis_rules(rawLayer, version)
+                box = box_of(rawRules, axes)
+                if not box:
+                    report.problems.append(f"{name}: a bracket layer without a range")
+                    continue
+                boxes.setdefault(box, []).append(rawLayer)
+                rulesOf.setdefault(box, rawLayer.get("attr", {}).get("axisRules"))
+            for index, (box, bracketLayers) in enumerate(boxes.items(), start=1):
+                newName = replacement_name(name, index)
+                if newName in glyphMap:
+                    report.problems.append(f"{name}: {newName} is already a glyph")
+                    continue
+                newSources, newLayers, entries, implicit = [], {}, [], []
+                masters = []
+                for rawLayer in bracketLayers:
+                    layerId = rawLayer.get("layerId")
+                    master = rawLayer.get("associatedMasterId")
+                    parentLayerName = byLayerId.get(layerId)
+                    if parentLayerName is None or master not in glyphs.locationByMasterID:
+                        report.problems.append(f"{name}: bracket layer {layerId} not found")
+                        continue
+                    masters.append(master)
+                    newSources.append(
+                        GlyphSource(
+                            name="",
+                            layerName=layerId,
+                            locationBase=master,
+                            customData=source_data(GlyphSource(name="", layerName=layerId), rawLayer),
+                        )
+                    )
+                    newLayers[layerId] = layers.pop(parentLayerName)
+                    background = parentLayerName + "/background"
+                    if background in layers:
+                        newLayers[layerId + "^background"] = layers.pop(background)
+                    entries.append(
+                        {
+                            "layerName": layerId,
+                            "parentLayerName": parentLayerName,
+                            "layerId": layerId,
+                            "name": rawLayer.get("name", ""),
+                            "master": master,
+                        }
+                    )
+                if not entries:
+                    continue
+                # A master without a bracket layer: its own layer (glyphsLib's
+                # implicit bracket), copied, not exported back.
+                for master in masterIds:
+                    if master in masters:
+                        continue
+                    parentSource = next(
+                        (
+                            s
+                            for s in sources
+                            if s.locationBase == master and not s.location
+                        ),
+                        None,
+                    )
+                    if parentSource is None:
+                        continue
+                    layerName = IMPLICIT_PREFIX + master
+                    newSources.append(
+                        GlyphSource(
+                            name="",
+                            layerName=layerName,
+                            locationBase=master,
+                            customData={
+                                k: v
+                                for k, v in parentSource.customData.items()
+                                if k == STATUS
+                            },
+                        )
+                    )
+                    parentLayer = layers[parentSource.layerName]
+                    newLayers[layerName] = Layer(
+                        glyph=copy.deepcopy(parentLayer.glyph),
+                        customData={
+                            k: v for k, v in parentLayer.customData.items() if k != GLYPHS_LAYER_ID
+                        },
+                    )
+                    implicit.append(layerName)
+                    report.implicit.append(f"{newName}/{master}")
+                # Sources in the order of the masters.
+                order = {m: i for i, m in enumerate(masterIds)}
+                newSources.sort(key=lambda s: order.get(s.locationBase, len(order)))
+                info = {
+                    "parent": name,
+                    "axisRules": copy.deepcopy(rulesOf[box]) if version == 3 else None,
+                    "layers": entries,
+                    "implicit": implicit,
+                }
+                if version != 3:
+                    info.pop("axisRules")
+                newGlyphs[newName] = VariableGlyph(
+                    name=newName,
+                    axes=copy.deepcopy(glyph.axes),
+                    sources=newSources,
+                    layers=newLayers,
+                    customData={BRACKET: info},
+                )
+                report.brackets[newName] = name
+                changed = True
+                if name in skipped:
+                    skipped.append(newName)  # as glyphsLib: no rule
+                    continue
+                rule = rules.setdefault(box, {"name": rule_name(box), "substitutions": {}})
+                rule["substitutions"][name] = newName
+
+            if changed:
+                changedGlyphs[name] = replace(
+                    glyph, sources=sources, layers=layers, customData=customGlyph
+                )
+
+        for name, glyph in changedGlyphs.items():
+            await font.putGlyph(name, glyph, list(glyphMap[name]))
+        for name, glyph in newGlyphs.items():
+            await font.putGlyph(name, glyph, [])
+
+        if rules:
+            substitutions = await font.getConditionalSubstitutions()
+            tags = substitutions.featureTags if substitutions.rules else feature_tags(glyphs.rawFontData)
+            newRules = list(substitutions.rules)
+            for box, rule in rules.items():
+                newRules.append(
+                    SubstitutionRule(
+                        name=rule["name"],
+                        conditionSets=[
+                            SubstitutionConditionSet(
+                                conditions=[
+                                    SubstitutionCondition(name=axis, minValue=lo, maxValue=hi)
+                                    for axis, lo, hi in box
+                                ]
+                            )
+                        ],
+                        substitutions=dict(rule["substitutions"]),
+                    )
+                )
+            await font.putConditionalSubstitutions(
+                ConditionalSubstitutions(featureTags=list(tags), rules=newRules)
+            )
+
+        newCustom = dict(customData)
+        if skipped:
+            known = list(newCustom.get(SKIP_EXPORT) or [])
+            newCustom[SKIP_EXPORT] = known + [n for n in skipped if n not in known]
+            report.skipped = skipped
+        if used:
+            newCustom[STATUS_DEFINITIONS] = definitions
+        if newCustom != customData:
+            await font.putCustomData(newCustom)
+    finally:
+        await font.aclose()
+        await glyphs.aclose()
+    if report.problems:
+        logger.warning("Glyphs import: %s", "; ".join(report.problems[:10]))
+    return report

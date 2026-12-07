@@ -12,7 +12,10 @@ of bounded size.
 
 A ``.glyphs`` or ``.glyphspackage`` is also kept as it came, in the package
 under ``hive/glyphs/`` (:func:`fontra_hive.glyphsexport.keep_template`): the
-template the font is exported to Glyphs into.
+template the font is exported to Glyphs into. Then a pass
+(:mod:`fontra_hive.glyphsimport`) puts into the package what Fontra's model
+leaves out of a ``.glyphs``: export flags, bracket layers, colors, metrics
+keys.
 """
 
 from __future__ import annotations
@@ -350,7 +353,30 @@ def convertToFontra(
     from .glyphsexport import keep_template
 
     keep_template(source, destination)
+    if source.suffix.lower() in (".glyphs", ".glyphspackage"):
+        glyphs_pass(source, destination)
     return destination
+
+
+def glyphs_pass(source: pathlib.Path, destination: pathlib.Path) -> None:
+    """What the ``.glyphs`` says that the conversion left out (export flags,
+    bracket layers, colors, metrics keys), put into the package
+    (:mod:`fontra_hive.glyphsimport`). A pass that fails leaves the font as
+    converted: the export to Glyphs still gives the file back."""
+    from . import glyphsimport
+
+    try:
+        report = asyncio.run(glyphsimport.apply(source, destination))
+    except Exception:
+        logger.exception("Glyphs import pass failed on %s", source.name)
+        return
+    logger.info(
+        "Glyphs import pass: %d not exported, %d brackets, %d colors, %d glyphs with metrics keys",
+        len(report.skipped),
+        len(report.brackets),
+        len(report.colors),
+        len(report.metricsKeys),
+    )
 
 
 def newFont(path: pathlib.Path) -> None:
