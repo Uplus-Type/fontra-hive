@@ -39,7 +39,13 @@ from multidict import CIMultiDict
 from . import importer
 from . import remote as git_remote
 from .access import CAPABILITIES, Access, markReadOnlyConnection, splitReadOnlyMark
-from .gitstore import DEFAULT_BRANCH, SERVER_SIGNATURE, GitRepoStore, one_line
+from .gitstore import (
+    DEFAULT_BRANCH,
+    SERVER_SIGNATURE,
+    GitRepoStore,
+    RefMovedError,
+    one_line,
+)
 from .hiveapi import (
     ACCESS_COOKIE,
     HiveApi,
@@ -141,6 +147,25 @@ def _newBranchOf(request) -> str | None:
     """``?branch=`` of an import: the new branch to import into, or None."""
     query = getattr(request, "query", None)
     return query.get("branch") if query is not None else None
+
+
+def _importCommit(path, font, branch: str, message: str, author, attempts: int = 5) -> str:
+    """The commit of an import (the whole package), with a repository
+    object of its own: blocking, run in a thread. An editor's commit that
+    moves the branch meanwhile makes it start again on the new head (the
+    import replaces every file anyway)."""
+    store = GitRepoStore.open(path)
+    try:
+        for attempt in range(attempts):
+            try:
+                return store.import_directory(
+                    font, branch=branch, message=message, author=author
+                )
+            except RefMovedError:
+                if attempt == attempts - 1:
+                    raise
+    finally:
+        store.close()
 
 
 def _cannotChange(access: Access) -> str:
@@ -701,7 +726,12 @@ class HiveProjectManager(DevHiveProjectManager):
                     raise web.HTTPNotFound(
                         text="This project has no font yet: import it first."
                     )
-                done = self.importIntoNewBranch(
+                # The commit off the event loop (audit G1-6): a large font
+                # and its Glyphs source take seconds to read, hash and
+                # compress, and every editor of the server would wait.
+                self.flushBranch(path, projectAccess.defaultBranch)
+                done = await asyncio.to_thread(
+                    self.importIntoNewBranch,
                     path,
                     projectAccess.access,
                     projectAccess.defaultBranch,
@@ -711,7 +741,7 @@ class HiveProjectManager(DevHiveProjectManager):
                 )
                 return web.json_response({**done, **told})
             if not path.is_dir():
-                self._ensureRepo(projectAccess, font, message)
+                await asyncio.to_thread(self._ensureRepo, projectAccess, font, message)
                 store = GitRepoStore.open(path)
                 try:
                     head = store.head(projectAccess.defaultBranch)
@@ -719,20 +749,14 @@ class HiveProjectManager(DevHiveProjectManager):
                     store.close()
                 return web.json_response({"head": head, "created": True, **told})
             branch = projectAccess.defaultBranch
-            fontHandler = self.fontHandlers.get(self._handlerKey(path, branch))
-            backend = fontHandler.backend if fontHandler is not None else None
-            store = backend.store if backend is not None else GitRepoStore.open(path)
-            try:
-                if backend is not None:
-                    backend.flush()  # pending edits first: they stay in the history
-                head = store.import_directory(
-                    font, branch=branch, message=message, author=author
-                )
-                if backend is not None:
-                    await backend.check_external_changes()
-            finally:
-                if backend is None:
-                    store.close()
+            # Pending edits first, on the event loop: they stay in the
+            # history. Then the commit, in a thread (audit G1-6).
+            backend = self.flushBranch(path, branch)
+            head = await asyncio.to_thread(
+                _importCommit, path, font, branch, message, author
+            )
+            if backend is not None:
+                await backend.check_external_changes()
         return web.json_response({"head": head, "created": False, **told})
 
     # --- Fontra's project manager protocol --------------------------------------

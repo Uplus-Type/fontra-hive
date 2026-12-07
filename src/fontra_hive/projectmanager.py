@@ -1826,22 +1826,23 @@ class DevHiveProjectManager(CommentRoutesMixin):
         the project would. The default branch does not change; a merge
         brings what one wants of it (*Font settings only*, *Kerning only*,
         some glyphs). The way back from production: the ``.glyphs`` that the
-        engineers changed comes back as a branch. Pending edits of the
-        default branch are committed first. Raises 409 for a branch that
-        exists, 400 for a name git refuses."""
+        engineers changed comes back as a branch. Raises 409 for a branch
+        that exists, 400 for a name git refuses.
+
+        Blocking, with a repository object of its own: run in a thread (the
+        commit of a large font, its Glyphs source up to 200 MB, reads and
+        compresses every file). The pending edits of the default branch are
+        committed first, on the event loop, by the caller
+        (:meth:`flushBranch`)."""
         branch = (branch or "").strip()
         _refuseFollowsRemote(branch)
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, default))
-        backend = fontHandler.backend if fontHandler is not None else None
-        store = backend.store if backend is not None else GitRepoStore.open(repoPath)
+        store = GitRepoStore.open(repoPath)
         try:
             if branch in store.branches():
                 raise web.HTTPConflict(text=f"There is already a branch {branch!r}.")
             error = store.branch_name_error(branch)
             if error:
                 raise web.HTTPBadRequest(text=error)
-            if backend is not None:
-                backend.flush()
             sha = store.head(default)
             if sha is None:
                 raise web.HTTPNotFound(text="This project has no font yet: import it first.")
@@ -1871,9 +1872,17 @@ class DevHiveProjectManager(CommentRoutesMixin):
             store.set_branch_info(branch, info, author=author)
             data = self._branchJSON(store, branch, default, store.branch_info())
         finally:
-            if backend is None:
-                store.close()
+            store.close()
         return {"head": head, "created": False, "branch": data}
+
+    def flushBranch(self, repoPath: pathlib.Path, branch: str):
+        """The backend of ``branch`` if it is open in an editor, its pending
+        edits committed now (on the event loop); None when it is not open."""
+        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
+        backend = fontHandler.backend if fontHandler is not None else None
+        if backend is not None:
+            backend.flush()
+        return backend
 
     async def deleteBranchHandler(self, request: web.Request) -> web.Response:
         """Delete a branch (``branch``): managers and admins, or whoever made
