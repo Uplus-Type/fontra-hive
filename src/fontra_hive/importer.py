@@ -6,9 +6,10 @@ UFOs, ``.glyphspackage``…) comes as a ``.zip``; a single-file font (``.ttf``,
 ``.otf``, ``.woff2``, ``.glyphs``…) comes as is. Zips are unpacked with
 limits (size, file count, no path outside the folder, no links).
 
-The feature code of the UFOs is checked before Fontra reads it
-(:func:`check_features`): an ``include`` can only name a file of the upload,
-of bounded size.
+The feature code of the UFOs, and of a ``.glyphs`` or ``.glyphspackage``
+(read as data, :mod:`fontra_hive.glyphsfeatures`), is checked before Fontra
+reads it (:func:`check_features`): an ``include`` can only name a file of
+the upload, of bounded size.
 
 A ``.glyphs`` or ``.glyphspackage`` is also kept as it came, in the package
 under ``hive/glyphs/`` (:func:`fontra_hive.glyphsexport.keep_template`): the
@@ -33,6 +34,7 @@ import zipfile
 from contextlib import aclosing
 from importlib.metadata import entry_points
 
+from . import glyphsfeatures
 from .export import (
     FEATURES_REFUSED,
     FeaturesRefused,
@@ -222,7 +224,26 @@ def _check_included(
     again. A family keeps one ``features.fea`` next to its UFOs, and each
     UFO's ``features.fea`` says ``include(features.fea);``: looked for in
     the UFO too, that name is the including file itself, not a loop."""
-    names = _include_names(features)
+    _check_names(_include_names(features), folders, parent, root, budget, depth, chain)
+
+
+def _check_names(
+    names: set[str],
+    folders: list[pathlib.Path],
+    parent: pathlib.Path | None,
+    root: pathlib.Path,
+    budget: list[int],
+    depth: int,
+    chain: frozenset[pathlib.Path] = frozenset(),
+    *,
+    required: bool = False,
+) -> None:
+    """The files that ``names`` (included names) mean, checked as
+    :func:`_check_included` checks them, and the files they include in
+    turn. ``required``: each name must be a file of the upload, and so must
+    the names of the files it includes (a Glyphs file: a name fontra-glyphs
+    does not find beside the file, it looks for in the server's working
+    folder)."""
     if not names:
         return
     if depth >= MAX_INCLUDE_DEPTH:
@@ -235,6 +256,8 @@ def _check_included(
                 path = folder / spelling
                 if os.path.lexists(path):
                     found.append(_inside(path, root))
+        if required and not found:
+            raise FeaturesRefused(FEATURES_REFUSED)
         if found and all(included in chain for included in found):
             # Every file this name can mean is already open on the chain: a
             # loop, which Fontra would follow again and again.
@@ -243,14 +266,15 @@ def _check_included(
             if included in chain:
                 continue  # the including file itself (a family's shared name)
             text = _read_feature_file(included, root, budget)
-            _check_included(
-                text,
+            _check_names(
+                _include_names(text),
                 folders,
                 included.parent,
                 root,
                 budget,
                 depth + 1,
                 chain | {included},
+                required=required,
             )
 
 
@@ -274,10 +298,40 @@ def _designspace_ufos(
     return ufos
 
 
+def check_glyphs_features(unpacked: pathlib.Path, source: pathlib.Path) -> None:
+    """Raise :class:`ImportError_` unless the feature code of the Glyphs file
+    ``source`` (a ``.glyphs`` or a ``.glyphspackage`` of the upload
+    ``unpacked``) only includes files of the upload, of bounded size, and
+    files that are there. Read as data (:mod:`fontra_hive.glyphsfeatures`):
+    every prefix, class and feature, disabled ones included, the text
+    fontra-glyphs reads instead of them (``xyz.fontra.invalid-features``),
+    the custom parameters. Then the included files, as for a UFO: found
+    beside the file (or in the package), their real path in the upload,
+    regular files, :data:`MAX_INCLUDED` bytes together,
+    :data:`MAX_INCLUDE_DEPTH` deep."""
+    root = pathlib.Path(os.path.realpath(unpacked))
+    real = pathlib.Path(os.path.realpath(source))
+    try:
+        texts = glyphsfeatures.feature_texts(source)
+    except glyphsfeatures.GlyphsUnreadable:
+        raise ImportError_(f"Could not read {source.name}.")
+    folders = [real.parent] + ([real] if real.is_dir() else [])
+    try:
+        _inside(real, root)
+        names = glyphsfeatures.include_names(texts)
+        _check_names(names, folders, None, root, [MAX_INCLUDED], 0, required=True)
+    except FeaturesRefused:
+        logger.warning("import refused: feature code of %s", source.name)
+        raise ImportError_(FEATURES_REFUSED)
+
+
 def check_features(unpacked: pathlib.Path, source: pathlib.Path) -> None:
     """Raise :class:`ImportError_` unless the feature code of every UFO of the
-    upload (and of the designspace being imported) only includes files of
+    upload (and of the designspace being imported), and of the Glyphs file
+    being imported (:func:`check_glyphs_features`), only includes files of
     the upload, of bounded size. Nothing is converted before this."""
+    if glyphsfeatures.is_glyphs(source):
+        check_glyphs_features(unpacked, source)
     root = pathlib.Path(os.path.realpath(unpacked))
     ufos = {
         pathlib.Path(os.path.realpath(path))
