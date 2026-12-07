@@ -40,7 +40,10 @@ files (they are read, never modified):
   ``.fontra`` (:mod:`fontra_hive.glyphsimport`) goes back to what Glyphs
   says: a replacement glyph ``<base>.BRACKET.varAltNN`` becomes the bracket
   layers of its base glyph again (same layer ids; not written as a glyph;
-  the implicit ones left out), its rule their ``axisRules``; the glyphs in
+  the implicit ones left out), its rule their ``axisRules``; a replacement
+  is believed only when its bracket info is the import's and its layers go
+  to free places of its parent (:func:`accept_replacements`), else it is
+  written as a glyph and the report says so (``problems``); the glyphs in
   ``public.skipExportGlyphs`` get ``export = 0``; the statuses become colors
   (the original color when the status did not change); the metrics keys
   become ``metricLeft``, ``metricRight``, ``metricWidth`` (of the glyph, of a
@@ -166,6 +169,9 @@ class ExportReport:
     layersKept: int = 0  # layers of written glyphs taken back as they were
     # Export flag, colors, metrics keys or bracket rule changed in Hive.
     propertiesWritten: list[str] = field(default_factory=list)
+    # What was not written as Hive has it ("name: why"): a replacement glyph
+    # written as a glyph, a layer written as fontra-glyphs writes it…
+    problems: list[str] = field(default_factory=list)
     seconds: float = 0.0
     package: bool = False  # a .glyphspackage
 
@@ -202,6 +208,8 @@ class ExportReport:
             text += f"; {len(self.decomposed)} decomposed: {names(self.decomposed)}"
         if self.refused:
             text += f"; {len(self.refused)} left out: {names(self.refused)}"
+        if self.problems:
+            text += f"; {count(len(self.problems), 'problem')}: {names(self.problems)}"
         return text
 
     def to_json(self) -> dict:
@@ -217,6 +225,7 @@ class ExportReport:
             "groupsRestored": self.groupsRestored,
             "layersKept": self.layersKept,
             "propertiesWritten": self.propertiesWritten,
+            "problems": self.problems,
             "seconds": self.seconds,
             "package": self.package,
             "summary": self.summary(),
@@ -667,6 +676,105 @@ class GlyphsModel:
     glyphs: dict = field(default_factory=dict)
 
 
+# A replacement glyph's name: its parent's, then BRACKET.varAlt01, 02…
+REPLACEMENT_NAME = re.compile(r"(?P<parent>.+)\.BRACKET\.varAlt[0-9]{2,}", re.DOTALL)
+
+
+def replacement_parent(name: str, info, glyphNames) -> str | None:
+    """The parent of the replacement glyph ``name`` (its bracket info
+    ``info``), or None when the glyph is no replacement the export can
+    believe: its name is ``<parent>.BRACKET.varAltNN`` for the parent its
+    info names, and that parent is a glyph of the font (not a replacement)."""
+    if not isinstance(info, dict):
+        return None
+    parent = info.get("parent")
+    match = REPLACEMENT_NAME.fullmatch(name)
+    if not isinstance(parent, str) or match is None or match["parent"] != parent:
+        return None
+    if parent not in glyphNames or glyphsimport.BRACKET_INFIX in parent:
+        return None
+    return parent
+
+
+def _bracket_targets(replacement, masterIds, sourceLayers) -> list | None:
+    """``[(layer name in the parent, Glyphs layer id)]`` where the bracket
+    info of ``replacement`` sends its layers back, or None when that info is
+    not what the import pass writes: a list of dicts, each with the layer's
+    name in the replacement and in the parent; the latter a bracket layer of
+    a master of the template (``<master id>^<name>``, no background), never
+    one of the parent's sources."""
+    from . import glyphsimport as gi
+
+    info = replacement.customData.get(gi.BRACKET)
+    layers, implicit = info.get("layers", []), info.get("implicit", [])
+    if not isinstance(layers, list) or not isinstance(implicit, list):
+        return None
+    if not all(isinstance(name, str) for name in implicit):
+        return None
+    if info.get("axisRules") is not None and not isinstance(info.get("axisRules"), list):
+        return None
+    targets, seen = [], set()
+    for entry in layers:
+        if not isinstance(entry, dict):
+            return None
+        layerName, parentLayerName = entry.get("layerName"), entry.get("parentLayerName")
+        layerId, label = entry.get("layerId"), entry.get("name")
+        if not isinstance(layerName, str) or not isinstance(parentLayerName, str):
+            return None
+        if not all(v is None or isinstance(v, str) for v in (layerId, label)):
+            return None
+        if layerName in seen:
+            return None
+        seen.add(layerName)
+        master, separator, rest = parentLayerName.partition("^")
+        if not separator or not rest or master not in masterIds:
+            return None
+        if rest == "background" or rest.endswith("/background"):
+            return None
+        if parentLayerName in sourceLayers:
+            return None
+        targets.append((parentLayerName, layerId or layerName))
+    return targets
+
+
+def accept_replacements(glyph, found, masterIds, problems: list) -> list:
+    """Of the replacement glyphs ``found`` (``[(name, glyph)]``) of
+    ``glyph``, those the export writes back as its bracket layers: their
+    info as the import pass writes it (:func:`_bracket_targets`), and each
+    layer going to a place of the parent that is free (no layer of the
+    parent, no layer id of its sources, nothing another replacement takes:
+    the first by name keeps it). The others are written as glyphs of their
+    own, and said in ``problems``."""
+    from . import glyphsimport as gi
+
+    sourceLayers = {s.layerName for s in glyph.sources}
+    taken = set(glyph.layers)
+    takenIds = {gi.layer_id(s.layerName, glyph.layers.get(s.layerName)) for s in glyph.sources}
+    accepted = []
+    for name, replacement in sorted(found, key=lambda item: item[0]):
+        targets = _bracket_targets(replacement, masterIds, sourceLayers)
+        if targets is None:
+            problems.append(f"{name}: its bracket info is not the import's: written as a glyph")
+            continue
+        names = {n for n, _ in targets}
+        ids = {i for _, i in targets}
+        if (
+            len(names) != len(targets)
+            or len(ids) != len(targets)
+            or names & taken
+            or ids & takenIds
+        ):
+            problems.append(
+                f"{name}: its bracket layers take the place of other layers of "
+                f"{glyph.name}: written as a glyph"
+            )
+            continue
+        taken |= names | {n + "/background" for n in names}
+        takenIds |= ids
+        accepted.append((name, replacement))
+    return accepted
+
+
 def _without(data: dict, *keys) -> dict:
     return {k: v for k, v in data.items() if k not in keys}
 
@@ -1110,16 +1218,30 @@ async def export(
                 locationToTuple(target.defaultLocation)
             ),
         )
+        # A replacement is believed only when it is what the pass made and
+        # sends its layers to free places of its parent (accept_replacements):
+        # a glyph made or duplicated in Hive never writes over another.
+        candidates: dict[str, list] = {}
         for name in sourceMap:
             if glyphsimport.BRACKET_INFIX not in name:
                 continue
             replacement = await source.getGlyph(name)
             info = replacement.customData.get(glyphsimport.BRACKET) if replacement else None
-            if isinstance(info, dict) and info.get("parent"):
-                model.replacements.setdefault(info["parent"], []).append(
-                    (name, remap(replacement))
-                )
-                model.replacementNames.add(name)
+            if info is None:
+                continue  # a glyph of that name, without bracket info
+            parent = replacement_parent(name, info, sourceMap)
+            if parent is None:
+                problems.append(f"{name}: not a bracket glyph of its parent: written as a glyph")
+                continue
+            candidates.setdefault(parent, []).append((name, remap(replacement)))
+        masterIds = set(target.locationByMasterID)
+        for parent, found in candidates.items():
+            accepted = accept_replacements(
+                remap(await source.getGlyph(parent)), found, masterIds, problems
+            )
+            if accepted:
+                model.replacements[parent] = accepted
+                model.replacementNames.update(name for name, _ in accepted)
 
         deleted = [n for n in templateMap if n not in sourceMap]
         for name in deleted:
@@ -1301,6 +1423,7 @@ async def export(
         if target is not None:
             await target.aclose()
     if problems:
-        logger.warning("layers written as fontra-glyphs wrote them: %s", "; ".join(problems[:10]))
+        logger.warning("export to Glyphs: %s", "; ".join(problems[:10]))
+    report.problems = problems
     report.seconds = round(time.monotonic() - started, 2)
     return report
