@@ -62,6 +62,22 @@ def without_template(tmp_path):
     return package
 
 
+def give_glyph_order(package, order) -> None:
+    """public.glyphOrder in the font's customData."""
+    from fontra.backends import getFileSystemBackend
+
+    async def go():
+        backend = getFileSystemBackend(package)
+        try:
+            custom = dict(await backend.getCustomData())
+            custom["public.glyphOrder"] = list(order)
+            await backend.putCustomData(custom)
+        finally:
+            await backend.aclose()
+
+    run(go())
+
+
 def components(data) -> list:
     return [
         shape
@@ -109,11 +125,11 @@ def test_hivetest_without_its_template(tmp_path):
 
 def test_hivetest_without_its_template_compiles_to_the_same_drawing(tmp_path):
     """glyf, gvar, hmtx, cmap, GSUB, GPOS: the same as the binary of
-    HiveTest.glyphs. The template's glyphOrder parameter is not a setting:
-    a skeleton has the package's order, and fontc numbers the kerning
-    classes by glyph order. So the package is given the original's order
-    first (a font born in Hive in that order). The other tables that
-    differ are printed, for the journal (one line each there)."""
+    HiveTest.glyphs. The template's glyphOrder parameter is not a setting,
+    and fontc numbers the kerning classes by glyph order. So the package is
+    given the original's order as public.glyphOrder (a font born in Hive
+    from a UFO in that order), which a skeleton follows. The other tables
+    that differ are printed, for the journal (one line each there)."""
     needs_glyphs()
     fontc = find_fontc()
     if fontc is None:
@@ -122,11 +138,7 @@ def test_hivetest_without_its_template_compiles_to_the_same_drawing(tmp_path):
     order = next(
         p["value"] for p in glyphsdiff.load(HIVETEST)["customParameters"] if p["name"] == "glyphOrder"
     )
-    info = package / "glyph-info.csv"
-    header, *lines = info.read_text("utf-8").splitlines()
-    rank = {name: i for i, name in enumerate(order)}
-    lines.sort(key=lambda line: rank.get(line.split(";", 1)[0], len(rank)))
-    info.write_text("\n".join([header, *lines]) + "\n", "utf-8")
+    give_glyph_order(package, order)
     out = tmp_path / "HiveTest.glyphs"
     skeleton_export(package, out)
     compile_with_fontc(fontc, HIVETEST, tmp_path / "original.ttf")
@@ -226,7 +238,8 @@ def test_a_discrete_axis_gives_one_file_per_value(tmp_path):
     assert [m["name"] for m in italic["fontMaster"]] == ["Light Italic"]
     # All that they have in common, in each: glyphs, settings.
     for data in (upright, italic):
-        assert [g["glyphname"] for g in data["glyphs"]] == ["A", "H", "O", "acute", "Aacute", "space"]
+        # Glyphs' standard order (test_glyphs_order.py).
+        assert [g["glyphname"] for g in data["glyphs"]] == ["A", "H", "O", "Aacute", "space", "acute"]
         assert data["familyName"] == "Hive Born"
         assert [a["tag"] for a in data["axes"]] == ["wght", "wdth"]
     assert export.combination_stem("HiveBorn", {"Italic": 1.0}) == "HiveBorn-Italic-1"

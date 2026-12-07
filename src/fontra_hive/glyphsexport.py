@@ -556,6 +556,102 @@ def glyph_order_parameter(raw_font: dict):
     return None
 
 
+# --- the order of the glyphs of a font without template ------------------------------
+#
+# Fontra has no glyph order; Glyphs keeps the order of the file. A skeleton
+# (a font born in Hive) gets the order of public.glyphOrder when the font
+# has one (a UFO's, kept by the import), the others after, and the
+# glyphOrder parameter, as glyphsLib writes it; else Glyphs' standard order:
+# category, subcategory, script, Unicode (glyphsLib's data). A font with
+# template keeps the template's order. The binaries do not change (D16).
+
+GLYPH_ORDER = "public.glyphOrder"
+# As Glyphs 3 shows them in Font view.
+CATEGORY_ORDER = ("Letter", "Number", "Separator", "Punctuation", "Symbol", "Mark", "Other")
+SUBCATEGORY_ORDER = (
+    "Uppercase",
+    "Lowercase",
+    "Smallcaps",
+    "Superscript",
+    "Ligature",
+    "Modifier",
+    "Decimal Digit",
+    "Fraction",
+    "Small",
+    "Space",
+    "Nonspacing",
+    "Spacing",
+)
+SCRIPT_ORDER = ("latin", "greek", "cyrillic")
+
+
+def _rank(order, value):
+    return (order.index(value), "") if value in order else (len(order), value or "")
+
+
+# Glyphs' data says a letter's case apart from its subcategory.
+CASE_SUBCATEGORY = {"upper": "Uppercase", "lower": "Lowercase", "smallCaps": "Smallcaps", "minor": "Superscript"}
+
+
+def standard_order_key(glyphMap: dict):
+    """The sort key of Glyphs' standard order, for the glyphs of
+    ``glyphMap`` (name -> code points). A glyph without code point follows
+    its base glyph (``a.alt`` after ``a``)."""
+    from glyphsLib import glyphdata
+
+    def attributes(name, codes):
+        data = glyphdata.GLYPHDATA
+        found = glyphdata._lookup_attributes(name, data)
+        for code in codes:
+            if found:
+                break
+            found = glyphdata._lookup_attributes_by_unicode(f"{code:04X}", data)
+        return found or {}
+
+    def key(name):
+        codes = list(glyphMap.get(name) or [])
+        info = glyphdata.get_glyph(name, unicodes=[f"{c:04X}" for c in codes])  # loads the data
+        base = name.split(".", 1)[0]
+        if not codes and base and base != name:
+            codes = list(glyphMap.get(base) or [])
+        attrs = attributes(name, codes) or attributes(base, codes)
+        subCategory = info.subCategory or CASE_SUBCATEGORY.get(attrs.get("case"))
+        code = min(codes) if codes else float("inf")
+        return (
+            _rank(CATEGORY_ORDER, info.category),
+            _rank(SUBCATEGORY_ORDER, subCategory),
+            _rank(SCRIPT_ORDER, info.script or attrs.get("script")),
+            code,
+            0 if name == base else 1,
+            name,
+        )
+
+    return key
+
+
+def glyphs_order(glyphMap: dict, customData: dict) -> tuple[list[str], list | None]:
+    """The order of the glyphs of a skeleton, and the glyphOrder parameter's
+    value (None: no parameter)."""
+    names = list(glyphMap)
+    order = customData.get(GLYPH_ORDER) if isinstance(customData, dict) else None
+    if isinstance(order, list) and order and all(isinstance(n, str) for n in order):
+        listed = list(dict.fromkeys(n for n in order if n in glyphMap))
+        known = set(listed)
+        return listed + [n for n in names if n not in known], list(order)
+    return sorted(names, key=standard_order_key(glyphMap)), None
+
+
+def put_in_order(rawFont: dict, rawGlyphs: list, glyphMap: dict, customData: dict) -> None:
+    """A skeleton's glyphs in :func:`glyphs_order`, and its glyphOrder
+    parameter when the font has public.glyphOrder (first, as glyphsLib)."""
+    order, parameter = glyphs_order(glyphMap, customData)
+    rank = {name: i for i, name in enumerate(order)}
+    rawGlyphs.sort(key=lambda g: rank.get(g.get("glyphname"), len(rank)))
+    if parameter is not None:
+        others = [p for p in rawFont.get("customParameters") or [] if p.get("name") != "glyphOrder"]
+        rawFont["customParameters"] = [{"name": "glyphOrder", "value": parameter}] + others
+
+
 def in_original_order(raw: dict, original: dict) -> dict:
     """A glyph's keys in the original's order, new keys after, sorted."""
     return {
@@ -1615,6 +1711,8 @@ async def export(
                 previous = placed.get(name)
                 names.insert(names.index(previous) + 1 if previous in names else len(names), name)
             order["value"] = names
+        if skeleton:
+            put_in_order(rawFont, target.rawGlyphsData, sourceMap, fontCustom)
         target._updateGlyphNameToIndex()
         # Each glyph's keys in the original's order (the kerning groups are
         # taken off and put back, which would move them to the end).
