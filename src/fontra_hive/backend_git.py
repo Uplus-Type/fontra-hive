@@ -16,7 +16,9 @@ What this class adds:
 * external change detection: the branch head is polled and, when someone else
   moved it (a merge, a restore, another server), the affected glyphs are
   reloaded and the FontHandler is notified exactly as the file-system backend
-  notifies it for external file changes.
+  notifies it for external file changes; when it moved under a commit of
+  ours (made again on the new head), what the others committed is reloaded
+  the same way once ours is done (audit G2-2).
 """
 
 from __future__ import annotations
@@ -115,6 +117,9 @@ class GitFontraBackend(FontraBackend):
         self._commits_since_compaction_check = 0
         self._dependencies_task: asyncio.Future | None = None
         self._dependencyEdits: set[str] = set()  # glyph files written meanwhile
+        # Reloads of what others committed while a commit of ours was in
+        # flight (_CommitJob.external), running on the event loop.
+        self._reloads: set[asyncio.Task] = set()
 
         super().__init__(path=GitPath(self.tree))
 
@@ -252,12 +257,16 @@ class GitFontraBackend(FontraBackend):
             job.ran = True
 
     def _finish_job(self, job: "_CommitJob") -> None:
-        """Back on the event loop."""
+        """Back on the event loop. ``job.finished`` is done once what others
+        committed meanwhile is reloaded too (``job.reload``)."""
         self._apply_job(job)
         if self._job is job:
             self._job = None
         if job.finished is not None and not job.finished.done():
-            job.finished.set_result(None)
+            if job.reload is not None and not job.reload.done():
+                job.reload.add_done_callback(lambda _task, job=job: _settle(job.finished))
+            else:
+                job.finished.set_result(None)
         if self.tree.has_pending() and self._commit_handle is None:
             self._schedule_commit()
         self._check_compaction(len(job.done))
@@ -276,6 +285,11 @@ class GitFontraBackend(FontraBackend):
                 self._last_commit_at[author.email] = now
             self.tree.apply_committed(job.head, committed, entries=job.entries)
             self._last_commit_by_us = job.head
+            if job.external:
+                # The branch had moved under this commit: the head is ours
+                # now, so the poll would never see what moved it (audit G2-2).
+                external, job.external = job.external, {}
+                job.reload = self._reload_soon(external)
         if job.error is not None:
             failed = self.tree.inflight
             self.tree.restore_inflight()
@@ -341,6 +355,7 @@ class GitFontraBackend(FontraBackend):
             by_author.setdefault(author.email, (author, {}))[1][path] = data
 
         head, moved = job.base, False
+        foreign: list[tuple[str | None, str]] = []  # (ours, theirs): moves of the branch
         for author, subset in by_author.values():
             for attempt in range(3):
                 # Said in words against the parent it is committed on.
@@ -366,6 +381,7 @@ class GitFontraBackend(FontraBackend):
                         self.branch,
                         e,
                     )
+                    foreign.append((head, e.actual))
                     head, moved = e.actual, True
             else:
                 raise RuntimeError(
@@ -375,6 +391,18 @@ class GitFontraBackend(FontraBackend):
             job.head = head
         if moved:
             job.entries = store.list_tree(head)
+            # What the others committed meanwhile (Update metrics, Restore,
+            # another server…): the open font must reload it, as
+            # check_external_changes would have, had the branch not been
+            # taken by this commit (audit G2-2). Our own files win: those
+            # stay as the font has them.
+            ours = set(job.changes)
+            external: dict[str, str] = {}
+            for before, after in foreign:
+                for change in store.diff(before, after):
+                    if change.path not in ours:
+                        external[change.path] = change.kind
+            job.external = external
 
     def _check_compaction(self, commits: int) -> None:
         """Every COMPACTION_CHECK commits, see whether the repository needs
@@ -400,6 +428,10 @@ class GitFontraBackend(FontraBackend):
                 pass
             self._poll_task = None
         await super().aclose()  # flush(): what is pending is committed
+        for task in list(self._reloads):
+            task.cancel()  # nobody is left to tell
+        if self._reloads:
+            await asyncio.gather(*self._reloads, return_exceptions=True)
         if self._commit_store is not None:
             self._commit_store.close()
             self._commit_store = None
@@ -554,6 +586,11 @@ class GitFontraBackend(FontraBackend):
         pending = self.tree.pending
         self.tree.reset(head)
         self.tree.pending = pending
+        return await self._reload(changes)
+
+    async def _reload(self, changes) -> dict[str, Any] | None:
+        """What changed (``{(Change, path)}``, the tree already holding it)
+        read again, and the FontHandler notified: the reload pattern."""
         self._updateGlyphDependencies(changes)
         # FontraBackend reads kerning.csv and features.txt again only when
         # they exist: one deleted (a restoration to a version without
@@ -567,6 +604,32 @@ class GitFontraBackend(FontraBackend):
         if reloadPattern or reloadPattern is None:
             await self.fileWatcherNotifyCallbacks(reloadPattern)
         return reloadPattern
+
+    def _reload_soon(self, external: dict[str, str]) -> asyncio.Task | None:
+        """Reload, on the event loop, the files others committed while a
+        commit of ours was in flight (``{path: kind}``, :class:`_CommitJob`
+        ``external``). None without a running loop (nobody to tell)."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        changes = {
+            (
+                Change.deleted if kind == "delete" else Change.modified,
+                str(self.path / path),
+            )
+            for path, kind in external.items()
+        }
+        task = loop.create_task(self._reload_external(changes))
+        self._reloads.add(task)
+        task.add_done_callback(self._reloads.discard)
+        return task
+
+    async def _reload_external(self, changes) -> None:
+        try:
+            await self._reload(changes)
+        except Exception:  # pragma: no cover - the poll goes on whatever happens
+            logger.exception("error while reloading what moved %s", self.branch)
 
 
 # The commits' threads: a commit of a CJK font is pure Python work (the
@@ -593,6 +656,11 @@ class _CommitJob:
         self.done: list[tuple[Signature, dict[str, bytes | None]]] = []
         self.head: str | None = None
         self.entries: dict[str, str] | None = None
+        # What others committed while the branch moved under this commit
+        # ({path: "add" | "modify" | "delete"}, our own files left out), and
+        # the reload of it (GitFontraBackend._reload_soon).
+        self.external: dict[str, str] = {}
+        self.reload: asyncio.Task | None = None
         self.error: Exception | None = None
         self.ran = False  # the thread (or the forced flush) went through it
         self.applied = False  # its result is in the tree
@@ -600,6 +668,11 @@ class _CommitJob:
         self.finished: asyncio.Future | None = (
             asyncio.get_running_loop().create_future() if loop else None
         )
+
+
+def _settle(future: asyncio.Future | None) -> None:
+    if future is not None and not future.done():
+        future.set_result(None)
 
 
 def _before(
