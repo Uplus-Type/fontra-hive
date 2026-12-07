@@ -1,0 +1,914 @@
+"""Export to Glyphs: a project's ``.fontra`` package written into the
+``.glyphs`` (or ``.glyphspackage``) it was imported from.
+
+When a ``.glyphs`` or ``.glyphspackage`` is imported, Hive keeps the file in
+the project's tree, under :data:`TEMPLATE_FOLDER` (:func:`keep_template`): it
+follows the branch, the history, the snapshots and the merges, and it belongs
+to the font settings. The export copies that template and writes into it, with
+fontra-glyphs, the glyphs, the kerning and the features of the version
+exported. Everything Fontra does not represent (instances, custom parameters,
+properties, vertical metrics, colors, metrics keys, export flags, bracket
+layers, layers that are no source…) stays as the template had it.
+
+fontra-glyphs writes into an existing file glyph by glyph, saving the whole
+file each time. :func:`export` drives it differently, without changing its
+files (they are read, never modified):
+
+- one save at the end: the intermediate saves are switched off;
+- each glyph is read from the template before it is written (written unread,
+  fontra-glyphs takes it for a new glyph and adds it twice); a glyph that
+  Fontra sees unchanged is not written at all (``force`` writes it anyway);
+- in a glyph that is written, a layer Fontra sees unchanged keeps its
+  original data, and so do the glyph's keys fontra-glyphs does not write,
+  in their original order: what was not changed is written as Glyphs wrote it;
+- ``deepcopy`` of a glyph no longer copies its font (``GSGlyph.parent``),
+  which made the export quadratic in the number of glyphs;
+- kerning and features are written only when they changed; of the font's own
+  keys, only those are taken from glyphsLib; a feature, class or prefix whose
+  code changed only by its surrounding white space keeps its original text,
+  and the features' labels (``featureNames`` in Fontra's text) go back to
+  ``labels``;
+- kerning groups without pairs, which fontra-glyphs drops for glyphs without
+  a writing direction (© ®), are put back;
+- several code points are written on one line, as Glyphs does;
+- new glyphs go after their base glyph (``A.alt`` after ``A`` and its other
+  variants) in the glyph list and in the ``glyphOrder`` parameter; deleted
+  ones leave both;
+- a glyph fontra-glyphs refuses is left out (and reported), without
+  breaking the glyphs after it;
+- slanted components are written with Glyphs' ``slant`` (glyphsLib splits a
+  matrix into position, scale, rotation and slant, in Glyphs' order); a
+  matrix Glyphs cannot express is decomposed into contours.
+
+Each export says what it did (:class:`ExportReport`). The functions and
+methods of fontra-glyphs replaced during an export are listed in
+:data:`REPLACED_FUNCTIONS` and :data:`DRIVEN_METHODS`; :func:`check_fontra_glyphs`
+checks them, so that an update of fontra-glyphs breaks a test, not an export.
+
+One export at a time per process: the runner gives each build its own.
+
+Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
+"""
+
+from __future__ import annotations
+
+import copy
+import inspect
+import logging
+import pathlib
+import re
+import shutil
+import time
+from dataclasses import dataclass, field, replace
+
+logger = logging.getLogger(__name__)
+
+# Where the template lives in a project's tree (and in a .fontra package
+# exported from it). A folder without a dot: git and the merges keep it.
+TEMPLATE_FOLDER = "hive/glyphs"
+TEMPLATE_SUFFIXES = (".glyphs", ".glyphspackage")
+# A template larger than this is not kept at import (the font is imported,
+# without the export to Glyphs). A .glyphs compresses about tenfold in git,
+# and each pass through production adds one version.
+MAX_TEMPLATE_BYTES = 200 * 1024 * 1024
+
+KERN_KEYS = ("kerningLTR", "kerningRTL", "kerningVertical")
+FEATURE_KEYS = ("featurePrefixes", "features", "classes")
+# The keys of a glyph that fontra-glyphs writes itself; the others are taken
+# from the template.
+GLYPH_KEYS_FROM_FONTRA = {
+    "layers",
+    "unicode",
+    "kernLeft",
+    "kernRight",
+    "kernTop",
+    "kernBottom",
+    "leftKerningGroup",
+    "rightKerningGroup",
+    "partsSettings",
+    "glyphname",
+}
+EPSILON = 1e-9
+
+# What the export replaces in fontra_glyphs.backend while it runs, with the
+# parameters it expects them to take.
+REPLACED_FUNCTIONS = {
+    "deepcopy": None,  # copy.deepcopy, imported by the module
+    "fontraComponentToGSComponent": ("component",),
+}
+# The methods of GlyphsBackend (and GlyphsPackageBackend) the export switches
+# off or calls itself, with their parameters (``self`` left out).
+DRIVEN_METHODS = {
+    "GlyphsBackend": {
+        "fromPath": ("path",),
+        "_writeRawGlyph": ("glyphName", "isNewGlyph"),
+        "_updateDeletedGlyph": ("glyphName",),
+        "_writeFontData": ("changedGlyphs",),
+        "_writeRawFontData": ("changedGlyphs",),
+        "_getRawData": ("object",),
+        "_putKerning": ("kerning", "ltrGlyph", "rtlGlyphs"),
+        "_getGlyphClassifications": (),
+        "_updateKerningGroups": (),
+        "_updateGlyphNameToIndex": (),
+        "getGlyph": ("glyphName",),
+        "putGlyph": ("glyphName", "glyph", "codePoints"),
+        "deleteGlyph": ("glyphName",),
+    },
+    "GlyphsPackageBackend": {
+        "_writeRawGlyph": ("glyphName", "isNewGlyph"),
+        "_updateGlyphOrder": (),
+        "getGlyphFilePath": ("glyphName",),
+    },
+}
+# The attributes of a backend the export reads or changes.
+BACKEND_ATTRIBUTES = (
+    "gsFont",
+    "rawFontData",
+    "rawGlyphsData",
+    "glyphNameToIndex",
+    "glyphMap",
+    "kerningGroups",
+    "axisNames",
+    "locationByMasterID",
+    "masterIDByLocationTuple",
+    "defaultLocation",
+)
+
+
+class GlyphsExportError(Exception):
+    """The export cannot be made (the message says why, for people)."""
+
+
+@dataclass
+class ExportReport:
+    """What an export did. Glyph names, in the order of the ``.fontra``."""
+
+    written: list[str] = field(default_factory=list)  # changed, written again
+    unchanged: int = 0  # the same for Fontra, not written
+    added: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    refused: list[str] = field(default_factory=list)  # "name: reason"
+    decomposed: list[str] = field(default_factory=list)  # components to contours
+    kerningWritten: bool = False
+    featuresWritten: bool = False
+    groupsRestored: list[str] = field(default_factory=list)  # "left:name"
+    layersKept: int = 0  # layers of written glyphs taken back as they were
+    seconds: float = 0.0
+    package: bool = False  # a .glyphspackage
+
+    def summary(self, limit: int = 3) -> str:
+        """One sentence for the Download panel."""
+
+        def names(items):
+            shown = [n.split(":", 1)[0] for n in items[:limit]]
+            more = len(items) - len(shown)
+            return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+
+        def count(n, word):
+            return f"{n} {word}" + ("" if n == 1 else "s")
+
+        parts = []
+        if self.written:
+            parts.append(count(len(self.written), "glyph") + " written")
+        if self.added:
+            parts.append(f"{len(self.added)} added")
+        if self.deleted:
+            parts.append(f"{len(self.deleted)} deleted")
+        if self.kerningWritten:
+            parts.append("kerning")
+        if self.featuresWritten:
+            parts.append("features")
+        if not parts:
+            parts.append("nothing changed")
+        text = "Glyphs: " + ", ".join(parts)
+        if self.decomposed:
+            text += f"; {len(self.decomposed)} decomposed: {names(self.decomposed)}"
+        if self.refused:
+            text += f"; {len(self.refused)} left out: {names(self.refused)}"
+        return text
+
+    def to_json(self) -> dict:
+        return {
+            "written": self.written,
+            "unchanged": self.unchanged,
+            "added": self.added,
+            "deleted": self.deleted,
+            "refused": self.refused,
+            "decomposed": self.decomposed,
+            "kerningWritten": self.kerningWritten,
+            "featuresWritten": self.featuresWritten,
+            "groupsRestored": self.groupsRestored,
+            "layersKept": self.layersKept,
+            "seconds": self.seconds,
+            "package": self.package,
+            "summary": self.summary(),
+        }
+
+
+# --- the template ------------------------------------------------------------------
+
+
+def is_template_path(path: str) -> bool:
+    """A path of a project's tree that belongs to the template."""
+    return path.startswith(TEMPLATE_FOLDER + "/")
+
+
+def is_template_name(name: str) -> bool:
+    return not name.startswith(".") and name.lower().endswith(TEMPLATE_SUFFIXES)
+
+
+def template_in(package: pathlib.Path) -> pathlib.Path | None:
+    """The template of a ``.fontra`` package written from a project's tree
+    (``hive/glyphs/<name>.glyphs`` or ``.glyphspackage``), or None."""
+    folder = pathlib.Path(package) / TEMPLATE_FOLDER
+    if not folder.is_dir():
+        return None
+    for path in sorted(folder.iterdir()):
+        if not is_template_name(path.name):
+            continue
+        if path.suffix.lower() == ".glyphs" and path.is_file():
+            return path
+        if path.suffix.lower() == ".glyphspackage" and path.is_dir():
+            return path
+    return None
+
+
+def _size(path: pathlib.Path) -> int:
+    if path.is_file():
+        return path.stat().st_size
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+
+
+def keep_template(source: pathlib.Path, package: pathlib.Path) -> bool:
+    """Keep the imported ``source`` (a ``.glyphs`` file or a
+    ``.glyphspackage`` folder) as the template of ``package`` (the
+    ``.fontra`` package to commit), under its own name. False when it is not
+    kept: not a Glyphs source, or larger than :data:`MAX_TEMPLATE_BYTES`."""
+    source = pathlib.Path(source)
+    if source.suffix.lower() not in TEMPLATE_SUFFIXES:
+        return False
+    if _size(source) > MAX_TEMPLATE_BYTES:
+        logger.warning("Glyphs source not kept: %s is too large", source.name)
+        return False
+    folder = pathlib.Path(package) / TEMPLATE_FOLDER
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    target = folder / source.name
+    if source.is_dir():
+        shutil.copytree(
+            source,
+            target,
+            symlinks=False,
+            ignore=lambda _dir, names: [n for n in names if n.startswith(".")],
+        )
+    else:
+        shutil.copyfile(source, target)
+    return True
+
+
+def template_of_tree(paths) -> str | None:
+    """The template's path (``hive/glyphs/<name>``) among the paths of a
+    tree, or None."""
+    names = sorted(
+        {
+            p[len(TEMPLATE_FOLDER) + 1 :].split("/", 1)[0]
+            for p in paths
+            if is_template_path(p)
+        }
+    )
+    for name in names:
+        if is_template_name(name):
+            return f"{TEMPLATE_FOLDER}/{name}"
+    return None
+
+
+def can_export() -> bool:
+    """fontra-glyphs is installed (it is what writes the file)."""
+    import importlib.util
+
+    return importlib.util.find_spec("fontra_glyphs") is not None
+
+
+def check_fontra_glyphs() -> list[str]:
+    """What the export expects of fontra-glyphs and does not find: functions
+    and methods missing or taking other parameters. Empty when all is well."""
+    import fontra_glyphs.backend as fgb
+
+    problems = []
+
+    def params(function):
+        names = list(inspect.signature(function).parameters)
+        # A method read on its class takes self first; a classmethod is bound.
+        return tuple(names if inspect.ismethod(function) else names[1:])
+
+    for name, expected in REPLACED_FUNCTIONS.items():
+        function = getattr(fgb, name, None)
+        if function is None:
+            problems.append(f"fontra_glyphs.backend.{name} is missing")
+        elif name == "deepcopy":
+            if function is not copy.deepcopy:
+                problems.append("fontra_glyphs.backend.deepcopy is not copy.deepcopy")
+        else:
+            found = tuple(inspect.signature(function).parameters)
+            if found != expected:
+                problems.append(f"fontra_glyphs.backend.{name}{found}")
+    for className, methods in DRIVEN_METHODS.items():
+        cls = getattr(fgb, className, None)
+        if cls is None:
+            problems.append(f"fontra_glyphs.backend.{className} is missing")
+            continue
+        for name, expected in methods.items():
+            function = getattr(cls, name, None)
+            if function is None:
+                problems.append(f"{className}.{name} is missing")
+            elif params(function) != expected:
+                problems.append(f"{className}.{name}{params(function)}")
+    for name in ("deepcopy", "fontraComponentToGSComponent"):
+        if name not in fgb.__dict__:
+            problems.append(f"fontra_glyphs.backend.{name} is not a global of the module")
+    return problems
+
+
+def check_backend(backend) -> list[str]:
+    """The attributes of an open backend the export reads, when missing."""
+    return [f"backend.{a} is missing" for a in BACKEND_ATTRIBUTES if not hasattr(backend, a)]
+
+
+# --- small helpers (pure) ------------------------------------------------------------
+
+
+def _norm_kerning(kerning):
+    if kerning is None:
+        return None
+    return (
+        sorted((n, sorted(m)) for n, m in kerning.groupsSide1.items()),
+        sorted((n, sorted(m)) for n, m in kerning.groupsSide2.items()),
+        list(kerning.sourceIdentifiers),
+        {a: dict(b) for a, b in kerning.values.items()},
+    )
+
+
+LABELS_RE = re.compile(r'^featureNames \{\n((?:  name "(?:[^"\\]|\\.)*";\n)+)\};\n')
+
+
+def split_labels(entry: dict) -> dict:
+    """glyphsLib puts a feature's labels in a ``featureNames`` block at the
+    start of its code; Glyphs writes them as ``labels``."""
+    code = str(entry.get("code", ""))
+    match = LABELS_RE.match(code)
+    if not match or "labels" in entry:
+        return entry
+    names = [
+        re.sub(r"\\(.)", r"\1", n)
+        for n in re.findall(r'  name "((?:[^"\\]|\\.)*)";', match.group(1))
+    ]
+    new = dict(
+        entry,
+        code=code[match.end() :],
+        labels=[{"language": "dflt", "value": n} for n in names],
+    )
+    return {k: new[k] for k in sorted(new)}
+
+
+def keep_text(original, new, ident):
+    """``(entries, kept)``: the new features, classes or prefixes, each one
+    whose code changed only by its surrounding white space taken back as it
+    was. None when there are none."""
+    if new is None:
+        return None
+    if ident == "tag":
+        new = [split_labels(e) for e in new]
+    pool: dict = {}
+    for entry in original or []:
+        pool.setdefault(entry.get(ident), []).append(entry)
+    out, kept = [], 0
+    for entry in new:
+        candidates = pool.get(entry.get(ident), [])
+        hit = next(
+            (
+                o
+                for o in candidates
+                if str(o.get("code", "")).strip() == str(entry.get("code", "")).strip()
+                and o.get("labels") == entry.get("labels", o.get("labels"))
+            ),
+            None,
+        )
+        if hit is not None:
+            candidates.remove(hit)
+            out.append(hit)
+            kept += 1
+        else:
+            out.append(entry)
+    return out, kept
+
+
+def _base_name(name: str) -> str:
+    return name.split(".", 1)[0]
+
+
+def place_new(raw_glyphs: list, new_names: list, source_order: list) -> dict:
+    """Put each new glyph after its base glyph and its variants, else after
+    the glyph before it in the ``.fontra``'s order, else at the end.
+    Returns ``{new glyph: the glyph it follows}``."""
+    after = {}
+    names = [g["glyphname"] for g in raw_glyphs]
+    for name in new_names:
+        names.remove(name)
+    position = {n: i for i, n in enumerate(source_order)}
+    for name in new_names:
+        base = _base_name(name)
+        family = [m for m in names if m == base or m.startswith(base + ".")]
+        if family:
+            previous = family[-1]
+        else:
+            before = [m for m in names if position.get(m, 1e9) < position.get(name, 0)]
+            previous = (
+                max(before, key=lambda m: position[m])
+                if before
+                else (names[-1] if names else None)
+            )
+        names.insert(names.index(previous) + 1 if previous else len(names), name)
+        after[name] = previous
+    byName = {g["glyphname"]: g for g in raw_glyphs}
+    raw_glyphs[:] = [byName[n] for n in names]
+    return after
+
+
+def order_like(new, original, depth):
+    """The same contents, keys in the original's order (kerning: master,
+    left, right)."""
+    if not isinstance(new, dict) or not isinstance(original, dict):
+        return new
+    keys = [k for k in original if k in new] + [k for k in new if k not in original]
+    return {
+        k: (order_like(new[k], original.get(k), depth - 1) if depth > 1 else new[k])
+        for k in keys
+    }
+
+
+def unicode_on_one_line(raw_glyph: dict) -> dict:
+    """Several code points: Glyphs writes them on one line, ``unicode =
+    (126,8764);``."""
+    value = raw_glyph.get("unicode")
+    if isinstance(value, list):
+        raw_glyph["unicode"] = tuple(value)
+    return raw_glyph
+
+
+def glyph_order_parameter(raw_font: dict):
+    for parameter in raw_font.get("customParameters", []):
+        if parameter.get("name") == "glyphOrder":
+            return parameter
+    return None
+
+
+def in_original_order(raw: dict, original: dict) -> dict:
+    """A glyph's keys in the original's order, new keys after, sorted."""
+    return {
+        **{k: raw[k] for k in original if k in raw},
+        **{k: raw[k] for k in sorted(raw) if k not in original},
+    }
+
+
+# --- fontra-glyphs, driven -------------------------------------------------------------
+
+
+def _parse_glyph(raw, formatVersion, font):
+    import glyphsLib
+
+    glyph = glyphsLib.classes.GSGlyph()
+    parser = glyphsLib.parser.Parser(current_type=glyph.__class__, format_version=formatVersion)
+    parser.parse_into_object(glyph, copy.deepcopy(raw))
+    glyph.parent = font
+    return glyph
+
+
+def _layer_print(layer, axisNames):
+    from fontra_glyphs.backend import gsLayerToFontraLayer
+
+    return (
+        layer.name,
+        layer.associatedMasterId,
+        gsLayerToFontraLayer(layer, axisNames, layer.width, None),
+        (
+            gsLayerToFontraLayer(layer.background, axisNames, layer.width, None)
+            if layer.hasBackground
+            else None
+        ),
+    )
+
+
+def _restore_unchanged(backend, name, original, report, problems) -> None:
+    """In a glyph that was written, take back the layers and the keys Fontra
+    did not change."""
+    index = backend.glyphNameToIndex[name]
+    new = backend.rawGlyphsData[index]
+    formatVersion = backend.gsFont.format_version
+    try:
+        before = _parse_glyph(original, formatVersion, backend.gsFont)
+        after = _parse_glyph(new, formatVersion, backend.gsFont)
+        printsBefore = {L.layerId: _layer_print(L, backend.axisNames) for L in before.layers}
+        printsAfter = {L.layerId: _layer_print(L, backend.axisNames) for L in after.layers}
+    except Exception as error:  # fontra-glyphs' writing, as it is
+        problems.append(f"{name}: {type(error).__name__}: {error}")
+        return
+    originalLayers = {L.get("layerId"): L for L in original.get("layers", [])}
+    layers = []
+    for layer in new.get("layers", []):
+        layerId = layer.get("layerId")
+        if (
+            layerId in originalLayers
+            and layerId in printsBefore
+            and printsBefore[layerId] == printsAfter.get(layerId)
+        ):
+            layers.append(originalLayers[layerId])
+            report.layersKept += 1
+        else:
+            layers.append(layer)
+    out = {}
+    for key in original:  # the original's order
+        if key == "layers":
+            out[key] = layers
+        elif key in GLYPH_KEYS_FROM_FONTRA:
+            if key in new:
+                out[key] = new[key]
+        else:
+            out[key] = original[key]
+    for key in sorted(new):
+        if key not in out and key in GLYPH_KEYS_FROM_FONTRA:
+            out[key] = layers if key == "layers" else new[key]
+    backend.rawGlyphsData[index] = out
+
+
+def matrix_expressible(matrix) -> bool:
+    """Glyphs can say this matrix with position, scale, rotation and slant
+    (glyphsLib knows how to split it)."""
+    import glyphsLib.classes
+
+    decompose = getattr(glyphsLib.classes, "decomposeGlyphs3Transform", None)
+    return decompose is not None and decompose(tuple(matrix)) is not None
+
+
+def _slanted(transformation) -> bool:
+    return abs(transformation.skewX) > EPSILON or abs(transformation.skewY) > EPSILON
+
+
+def _component_writer(original):
+    """fontraComponentToGSComponent, with slanted components: the matrix is
+    given whole to glyphsLib, which writes it as Glyphs does (``slant``)."""
+    from glyphsLib.types import Transform as GSTransform
+
+    def fontraComponentToGSComponent(component):
+        transformation = component.transformation
+        if not _slanted(transformation):
+            return original(component)
+        straight = replace(
+            component, transformation=replace(transformation, skewX=0, skewY=0)
+        )
+        gsComponent = original(straight)
+        gsComponent.transform = GSTransform(*transformation.toTransform())
+        return gsComponent
+
+    return fontraComponentToGSComponent
+
+
+async def _decompose_inexpressible(glyph, instancer, sourceLocations):
+    """The glyph with each component Glyphs cannot place (a slanted matrix it
+    cannot express) decomposed into contours, at the location of its layer.
+    Returns ``(glyph, decomposed?)``."""
+    from fontra.core.path import joinPaths
+
+    layerLocations = {}
+    for source in glyph.sources:
+        base = sourceLocations.get(source.locationBase, {}) if source.locationBase else {}
+        layerLocations[source.layerName] = {**base, **source.location}
+    changed = False
+    layers = dict(glyph.layers)
+    for layerName, layer in glyph.layers.items():
+        components = layer.glyph.components
+        if not any(
+            _slanted(c.transformation)
+            and not matrix_expressible(c.transformation.toTransform())
+            for c in components
+        ):
+            continue
+        location = layerLocations.get(layerName.split("^", 1)[0], {})
+        paths = [layer.glyph.path]
+        kept = []
+        for component in components:
+            matrix = component.transformation.toTransform()
+            if not _slanted(component.transformation) or matrix_expressible(matrix):
+                kept.append(component)
+                continue
+            glyphInstancer = await instancer.getGlyphInstancer(component.name, True)
+            instance = glyphInstancer.instantiate({**location, **component.location})
+            static = await instance.decomposed(matrix)
+            paths.append(static.path)
+        staticGlyph = replace(layer.glyph, path=joinPaths(paths), components=kept)
+        layers[layerName] = replace(layer, glyph=staticGlyph)
+        changed = True
+    if not changed:
+        return glyph, False
+    return replace(glyph, layers=layers), True
+
+
+_RUNNING = False
+
+
+async def export(
+    package: pathlib.Path,
+    template: pathlib.Path,
+    out: pathlib.Path,
+    *,
+    force: bool = False,
+) -> ExportReport:
+    """Write the font of ``package`` (a ``.fontra`` folder) into a copy of
+    ``template`` (a ``.glyphs`` file or a ``.glyphspackage`` folder) at
+    ``out`` (same kind). ``force``: write every glyph, the kerning and the
+    features, even unchanged (for the tests: the result must be the same)."""
+    global _RUNNING
+
+    import fontra_glyphs.backend as fgb
+    from fontra.backends import getFileSystemBackend
+    from fontra.core.instancer import FontInstancer
+    from fontra.core.varutils import locationToTuple, makeDenseLocation
+
+    if _RUNNING:
+        raise GlyphsExportError("Another export to Glyphs is running in this process.")
+    started = time.monotonic()
+    package, template, out = pathlib.Path(package), pathlib.Path(template), pathlib.Path(out)
+    isPackage = template.suffix.lower() == ".glyphspackage"
+    if (out.suffix.lower() == ".glyphspackage") != isPackage:
+        raise GlyphsExportError("The export keeps the template's format.")
+    if isPackage:
+        if out.exists():
+            shutil.rmtree(out)
+        shutil.copytree(template, out)
+        backendClass = fgb.GlyphsPackageBackend
+    else:
+        if template.resolve() != out.resolve():
+            shutil.copyfile(template, out)
+        backendClass = fgb.GlyphsBackend
+
+    report = ExportReport(package=isPackage)
+    problems: list[str] = []
+    _RUNNING = True
+    originalDeepcopy = fgb.deepcopy
+    originalComponentWriter = fgb.fontraComponentToGSComponent
+    source = getFileSystemBackend(package)
+    target = None
+    try:
+        target = backendClass.fromPath(out)
+        missing = check_backend(target)
+        if missing:
+            raise GlyphsExportError("fontra-glyphs changed: " + "; ".join(missing))
+        # One save, at the end: the intermediate ones are switched off.
+        target._writeRawGlyph = lambda *args, **kwargs: None
+        target._updateDeletedGlyph = lambda *args, **kwargs: None
+        target._writeFontData = lambda *args, **kwargs: None
+
+        # deepcopy of a GSGlyph copied its font too (GSGlyph.parent), with all
+        # the glyphs read so far: the memo keeps the font as it is.
+        def deepcopy(obj, memo=None):
+            memo = {} if memo is None else memo
+            memo.setdefault(id(target.gsFont), target.gsFont)
+            return copy.deepcopy(obj, memo)
+
+        fgb.deepcopy = deepcopy
+        fgb.fontraComponentToGSComponent = _component_writer(originalComponentWriter)
+
+        originalGlyphs = {g["glyphname"]: copy.deepcopy(g) for g in target.rawGlyphsData}
+        originalNames = [g["glyphname"] for g in target.rawGlyphsData]
+        originalFont = copy.deepcopy(target.rawFontData)
+        sourceMap = await source.getGlyphMap()
+        templateMap = await target.getGlyphMap()
+
+        # The .fontra's sources -> the template's masters.
+        sourceSources = await source.getSources()
+        sourceAxes = (await source.getAxes()).axes
+        axisDefaults = {a.name: a.defaultValue for a in sourceAxes}
+        idMap, remapped = {}, {}
+        for sourceId, fontSource in sourceSources.items():
+            if sourceId in target.locationByMasterID:
+                idMap[sourceId] = sourceId
+                continue
+            if any(
+                k not in target.axisNames and v != axisDefaults.get(k, v)
+                for k, v in fontSource.location.items()
+            ):
+                idMap[sourceId] = remapped[sourceId] = None  # beyond the template's axes
+                continue
+            location = makeDenseLocation(
+                {k: v for k, v in fontSource.location.items() if k in target.axisNames},
+                target.defaultLocation,
+            )
+            idMap[sourceId] = remapped[sourceId] = target.masterIDByLocationTuple.get(
+                locationToTuple(location)
+            )
+
+        def remap(glyph):
+            if not remapped:
+                return glyph
+            sources = []
+            for glyphSource in glyph.sources:
+                base = glyphSource.locationBase
+                fontSource = sourceSources.get(base) if base is not None else None
+                if fontSource is not None and idMap.get(base) is None and fontSource.isSparse is False:
+                    continue  # a master the template does not have
+                if base is not None and base not in target.locationByMasterID:
+                    if idMap.get(base):
+                        glyphSource = replace(glyphSource, locationBase=idMap[base])
+                    elif base in sourceSources:
+                        glyphAxes = {a.name for a in glyph.axes}
+                        location = {**sourceSources[base].location, **glyphSource.location}
+                        glyphSource = replace(
+                            glyphSource,
+                            locationBase=None,
+                            location={
+                                k: v
+                                for k, v in location.items()
+                                if k in target.axisNames or k in glyphAxes
+                            },
+                        )
+                sources.append(glyphSource)
+            keep = {s.layerName for s in sources}
+            layers = {
+                n: L
+                for n, L in glyph.layers.items()
+                if n in keep or any(n.startswith(k + "^") for k in keep)
+            }
+            return replace(glyph, sources=sources, layers=layers)
+
+        instancer = FontInstancer(source)
+        sourceLocations = {k: dict(v.location) for k, v in sourceSources.items()}
+
+        deleted = [n for n in templateMap if n not in sourceMap]
+        for name in deleted:
+            await target.deleteGlyph(name)
+        report.deleted = deleted
+
+        newNames = []
+        for name, codePoints in sourceMap.items():
+            glyph = remap(await source.getGlyph(name))
+            exists = name in target.glyphNameToIndex
+            if exists:
+                current = await target.getGlyph(name)  # read before writing
+                if not force and current == glyph and templateMap.get(name) == codePoints:
+                    report.unchanged += 1
+                    continue
+            glyph, decomposed = await _decompose_inexpressible(
+                glyph, instancer, sourceLocations
+            )
+            countGlyphs, countRaw = len(target.gsFont.glyphs), len(target.rawGlyphsData)
+            try:
+                await target.putGlyph(name, glyph, list(codePoints))
+            except Exception as error:
+                # A new glyph refused stays in gsFont.glyphs but not in the raw
+                # data: without this, every new glyph after it fails too.
+                while len(target.gsFont.glyphs) > countGlyphs:
+                    del target.gsFont.glyphs[len(target.gsFont.glyphs) - 1]
+                del target.rawGlyphsData[countRaw:]
+                target._updateGlyphNameToIndex()
+                if not exists:
+                    target.glyphMap.pop(name, None)
+                report.refused.append(f"{name}: {error}")
+                logger.info("glyph %s not exported to Glyphs", name, exc_info=True)
+                continue
+            if decomposed:
+                report.decomposed.append(name)
+            if exists:
+                report.written.append(name)
+                _restore_unchanged(target, name, originalGlyphs[name], report, problems)
+            else:
+                report.added.append(name)
+                newNames.append(name)
+
+        touched = set()
+        sourceFeatures, templateFeatures = await source.getFeatures(), await target.getFeatures()
+        if force or sourceFeatures.text != templateFeatures.text:
+            await target.putFeatures(sourceFeatures)
+            touched.update(FEATURE_KEYS)
+            report.featuresWritten = True
+        sourceKerning, templateKerning = await source.getKerning(), await target.getKerning()
+        kern = sourceKerning.get("kern")
+        if kern is not None and remapped:
+            keep = [j for j, i in enumerate(kern.sourceIdentifiers) if idMap.get(i, i) is not None]
+            kern = replace(
+                kern,
+                sourceIdentifiers=[
+                    idMap.get(kern.sourceIdentifiers[j]) or kern.sourceIdentifiers[j]
+                    for j in keep
+                ],
+                values={
+                    left: {right: [v[j] for j in keep] for right, v in rights.items()}
+                    for left, rights in kern.values.items()
+                },
+            )
+            sourceKerning = {**sourceKerning, "kern": kern}
+        if force or {k: _norm_kerning(v) for k, v in sourceKerning.items()} != {
+            k: _norm_kerning(v) for k, v in templateKerning.items()
+        }:
+            ltr, rtl = await target._getGlyphClassifications()
+            target._putKerning(sourceKerning, ltr, rtl)
+            # The groups without pairs that splitKerningByDirection left out.
+            if kern is not None:
+                for side, groups in (("left", kern.groupsSide1), ("right", kern.groupsSide2)):
+                    for groupName, members in groups.items():
+                        if groupName not in target.kerningGroups[side]:
+                            target.kerningGroups[side][groupName] = list(members)
+                            report.groupsRestored.append(f"{side}:{groupName}")
+                target._updateKerningGroups()
+            touched.update(KERN_KEYS)
+            report.kerningWritten = True
+
+        # The font's own keys: the original's, and only those written.
+        rawFont = copy.deepcopy(originalFont)
+        if touched:
+            glyphs = list(target.gsFont.glyphs.values())
+            target.gsFont.glyphs = []
+            try:
+                newFont = target._getRawData(target.gsFont)
+            finally:
+                target.gsFont.glyphs = glyphs
+            for key in KERN_KEYS:
+                if key in touched:
+                    if key in newFont:
+                        rawFont[key] = order_like(newFont[key], originalFont.get(key), 3)
+                    else:
+                        rawFont.pop(key, None)
+            if "features" in touched:
+                for key, ident in (("featurePrefixes", "name"), ("features", "tag"), ("classes", "name")):
+                    kept = keep_text(originalFont.get(key), newFont.get(key), ident)
+                    if kept is None:
+                        rawFont.pop(key, None)
+                    else:
+                        rawFont[key] = kept[0]
+                userData = dict(rawFont.get("userData") or {})
+                newUserData = newFont.get("userData") or {}
+                if fgb.invalidFeaturesUserDataKey in newUserData:
+                    userData[fgb.invalidFeaturesUserDataKey] = newUserData[fgb.invalidFeaturesUserDataKey]
+                else:
+                    userData.pop(fgb.invalidFeaturesUserDataKey, None)
+                if userData:
+                    rawFont["userData"] = userData
+                else:
+                    rawFont.pop("userData", None)
+
+        # New glyphs in place, and the glyphOrder parameter.
+        placed = {}
+        if newNames and originalGlyphs:
+            placed = place_new(target.rawGlyphsData, newNames, list(sourceMap))
+        order = glyph_order_parameter(rawFont)
+        if order is not None and (deleted or newNames):
+            names = [n for n in order["value"] if n not in deleted]
+            for name in newNames:
+                previous = placed.get(name)
+                names.insert(names.index(previous) + 1 if previous in names else len(names), name)
+            order["value"] = names
+        target._updateGlyphNameToIndex()
+        # Each glyph's keys in the original's order (the kerning groups are
+        # taken off and put back, which would move them to the end).
+        for i, raw in enumerate(target.rawGlyphsData):
+            original = originalGlyphs.get(raw["glyphname"])
+            if original is not None and list(raw) != list(original):
+                target.rawGlyphsData[i] = in_original_order(raw, original)
+        for raw in target.rawGlyphsData:
+            unicode_on_one_line(raw)
+
+        target.rawFontData = rawFont
+        changedGlyphs = [
+            raw["glyphname"]
+            for raw in target.rawGlyphsData
+            if originalGlyphs.get(raw["glyphname"]) != raw
+        ]
+        names = [raw["glyphname"] for raw in target.rawGlyphsData]
+        if isPackage:
+            # Only the files that change: fontinfo.plist, the glyphs written,
+            # the glyphs deleted, order.plist.
+            if rawFont != originalFont:
+                fontInfo = dict(rawFont)
+                fontInfo.pop("glyphs", None)
+                target.rawFontData = fontInfo
+                fgb.GlyphsPackageBackend._writeRawFontData(target)
+            for name in changedGlyphs:
+                fgb.GlyphsPackageBackend._writeRawGlyph(target, name, False)
+            for name in deleted:
+                path = fgb.GlyphsPackageBackend.getGlyphFilePath(target, name)
+                if path.exists():
+                    path.unlink()
+            if names != originalNames:
+                fgb.GlyphsPackageBackend._updateGlyphOrder(target)
+        elif changedGlyphs or deleted or names != originalNames or rawFont != originalFont:
+            fgb.GlyphsBackend._writeRawFontData(target)
+    finally:
+        fgb.deepcopy = originalDeepcopy
+        fgb.fontraComponentToGSComponent = originalComponentWriter
+        _RUNNING = False
+        await source.aclose()
+        if target is not None:
+            await target.aclose()
+    if problems:
+        logger.warning("layers written as fontra-glyphs wrote them: %s", "; ".join(problems[:10]))
+    report.seconds = round(time.monotonic() - started, 2)
+    return report
