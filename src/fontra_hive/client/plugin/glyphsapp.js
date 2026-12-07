@@ -507,6 +507,138 @@ export function parametersWith(parameters, index, entry) {
   return list;
 }
 
+// --- the metrics keys ----------------------------------------------------------------
+//
+// The keys the import keeps (=H, =H+10, =|n, =240, ==H…, glyphsimport.METRICS_KEYS):
+// {left, right, width} in the customData of a glyph, and in that of one of
+// its sources (the key of a layer: it goes first). The server alone says
+// what a key means and what it gives (fontra_hive.metricskeys); this is
+// what the panel needs to show it and to apply an answer.
+
+export const METRICS_KEYS = "com.fontrahive.metricsKeys";
+export const METRICS_SIDES = ["left", "right", "width"];
+export const METRICS_LABELS = { left: "Left", right: "Right", width: "Width" };
+// How many glyphs the server looks at in one request (metricskeys.MAX_ASKED).
+export const METRICS_MAX_ASKED = 300;
+
+// The keys of a customData: only the sides that have a text.
+export function keysOf(customData) {
+  const found = {};
+  const keys = customData?.[METRICS_KEYS];
+  if (!keys || typeof keys !== "object") return found;
+  for (const side of METRICS_SIDES) {
+    if (typeof keys[side] === "string" && keys[side].trim() !== "") found[side] = keys[side];
+  }
+  return found;
+}
+
+// The keys with one side changed (a text, or none to remove it); undefined
+// when no key is left, so that the customData keeps nothing.
+export function keysWith(keys, side, text) {
+  const next = { ...keysOf({ [METRICS_KEYS]: keys }) };
+  const value = (text ?? "").trim();
+  if (value === "") delete next[side];
+  else next[side] = value;
+  return Object.keys(next).length ? next : undefined;
+}
+
+// Which key a side follows on a layer: that of the source, else that of the
+// glyph. {text, from: "source" | "glyph"}, or null.
+export function effectiveKey(glyphKeys, sourceKeys, side) {
+  if (sourceKeys?.[side]) return { text: sourceKeys[side], from: "source" };
+  if (glyphKeys?.[side]) return { text: glyphKeys[side], from: "glyph" };
+  return null;
+}
+
+// What the answer of the server says of one glyph: its layers that do not
+// follow their keys, [{layer, source, dx, xAdvance, sides: {side: {key, now, target}}}].
+export function driftOf(answer, glyphName) {
+  const found = (answer?.outOfSync || []).find((g) => g.glyph === glyphName);
+  return found ? found.layers : [];
+}
+
+// The keys Hive cannot apply on a glyph, said once each: [{side, key, text}].
+export function problemsOf(answer, glyphName) {
+  const seen = new Set();
+  const problems = [];
+  for (const p of answer?.problems || []) {
+    if (p.glyph !== glyphName) continue;
+    const id = `${p.side}|${p.key}|${p.text}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    problems.push({ side: p.side, key: p.key, text: p.text });
+  }
+  return problems;
+}
+
+// One side updated alone on one layer, as Glyphs' button does: the left
+// side moves the drawing (and the width with it), the right side changes
+// the width, the width is set. {dx, dAdvance} or {dx: 0, advance}.
+export function sideChange(side, now, target) {
+  if (side === "left") return { dx: target - now, dAdvance: target - now };
+  if (side === "right") return { dx: 0, dAdvance: target - now };
+  return { dx: 0, advance: target };
+}
+
+// Move the drawing of a layer (its paths, the offsets of its components, its
+// anchors) by dx, and give it its width. ``layer`` is a StaticGlyph.
+export function moveLayer(layer, change) {
+  const dx = change.dx || 0;
+  if (dx) {
+    const coordinates = layer.path?.coordinates;
+    if (coordinates) {
+      for (let i = 0; i < coordinates.length; i += 2) coordinates[i] += dx;
+    }
+    for (const component of layer.components || []) {
+      component.transformation.translateX = (component.transformation.translateX || 0) + dx;
+    }
+    for (const anchor of layer.anchors || []) anchor.x += dx;
+  }
+  if (change.advance !== undefined) layer.xAdvance = change.advance;
+  else if (change.dAdvance) layer.xAdvance = (layer.xAdvance || 0) + change.dAdvance;
+}
+
+// Apply what the server says (the layers of one glyph, driftOf) to a glyph.
+// Returns how many layers it changed.
+export function applyDrift(glyph, layers) {
+  let done = 0;
+  for (const change of layers) {
+    const layer = glyph.layers?.[change.layer]?.glyph;
+    if (!layer) continue;
+    moveLayer(layer, { dx: change.dx, advance: change.xAdvance });
+    done++;
+  }
+  return done;
+}
+
+// The names of the glyphs of the text, once each, at most ``max``.
+export function textGlyphNames(positionedLines, max = METRICS_MAX_ASKED) {
+  const names = [];
+  const seen = new Set();
+  for (const line of positionedLines || []) {
+    for (const glyph of line?.glyphs || []) {
+      const name = glyph?.glyphName;
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      names.push(name);
+      if (names.length >= max) return names;
+    }
+  }
+  return names;
+}
+
+// "12 glyphs do not follow their metrics keys." (the preview of the whole font).
+export function previewSentence(answer) {
+  const n = answer?.outOfSyncCount ?? 0;
+  if (!n) return "Every glyph follows its metrics keys.";
+  return `${n} glyph${n === 1 ? " does" : "s do"} not follow ${n === 1 ? "its" : "their"} metrics keys.`;
+}
+
+// What a side says in the panel: "Left 100 · =H gives 70".
+export function driftLine(side, entry) {
+  return `${METRICS_LABELS[side]} ${formatNumber(entry.now)} · ${entry.key} gives ${formatNumber(entry.target)}`;
+}
+
 // --- what may be changed -------------------------------------------------------------
 
 // null: may change the font settings; else the words of the refusal.
@@ -581,6 +713,13 @@ const STYLES = `
   textarea { font-family: monospace; min-height: 2.2em; }
   .instance, .parameter { border: 1px solid rgba(128,128,128,0.3); border-radius: 0.4em; padding: 0.4em 0.5em; display: grid; gap: 0.3em; }
   .error { color: #d23; font-size: 0.9em; }
+  .keys { display: grid; gap: 0.2em; }
+  .keys .scope { font-size: 0.85em; color: var(--hive-glyphsapp-muted); }
+  .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.3em; }
+  .fields .key { display: grid; gap: 0.1em; font-size: 0.85em; }
+  input.out-of-sync { border-color: #d23; color: #d23; }
+  .drift { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; color: #d23; font-size: 0.92em; }
+  .note.preview-names { word-break: break-word; }
   button[disabled], input[disabled], select[disabled], textarea[disabled] { opacity: 0.55; }
 `;
 
@@ -615,6 +754,13 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.rendering = Promise.resolve();
     this.renderQueued = false;
     this.problem = ""; // the last refusal, shown under the header
+    this.metricsAnswer = null; // {glyph, answer}: what the server says of the selected glyph's keys
+    this.metricsDelay = 600; // ms of quiet before the keys are looked at again
+    this.metricsTimer = null;
+    this.metricsPending = Promise.resolve();
+    this.metricsResolve = null;
+    this.metricsNote = ""; // what the last Update metrics did
+    this.preview = null; // the whole-font preview: {loading} | {answer}
 
     const shadow = this.attachShadow({ mode: "open" });
     shadow.append(el("style", {}, [STYLES]));
@@ -631,10 +777,17 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     );
 
     const settings = editor.sceneController?.sceneSettingsController;
-    settings?.addKeyListener(["selectedGlyphName"], () => this.scheduleRender());
+    settings?.addKeyListener(["selectedGlyphName"], () => {
+      this.preview = null;
+      this.metricsNote = "";
+      this.scheduleRender();
+      this.scheduleMetrics();
+    });
+    settings?.addKeyListener(["editLayerName"], () => this.scheduleRender());
     const font = editor.fontController;
     font?.addChangeListener?.({ customData: null, conditionalSubstitutions: null, glyphs: null, sources: null }, () => {
       this.scheduleRender();
+      this.scheduleMetrics();
     });
     this.installNoticeLayer();
     this.loadCapabilities();
@@ -689,6 +842,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     if (on) {
       this.fileLoaded = false;
       this.scheduleRender();
+      this.scheduleMetrics();
     }
   }
 
@@ -707,6 +861,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
 
   // For tests and for whoever waits for the panel to show what is now.
   async settled() {
+    await this.metricsPending;
     let last;
     do {
       last = this.rendering;
@@ -786,6 +941,9 @@ export class HiveGlyphsAppPanel extends HTMLElement {
 
     // Color, on all the sources at once.
     if (glyph) parts.push(this.colorSection(name, glyph));
+
+    // Metrics keys of the glyph and of its current source.
+    if (glyph) parts.push(this.metricsSection(name, glyph));
 
     // Brackets of a parent.
     if (!isReplacement) {
@@ -980,6 +1138,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       paramSection.append(this.parameterBlock(list, null, -1, refusal));
     }
     parts.push(paramSection);
+    parts.push(this.fontMetricsSection());
     return parts;
   }
 
@@ -1083,6 +1242,299 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       off.addEventListener("change", save);
     }
     return block;
+  }
+
+  // --- metrics keys -------------------------------------------------------------
+
+  metricsURL(glyphs) {
+    const url = this.apiURL("metrics");
+    if (glyphs) url.searchParams.set("glyphs", JSON.stringify(glyphs));
+    return url;
+  }
+
+  // What the server says of these glyphs (all the keyed ones without a list).
+  async fetchMetrics(glyphs) {
+    const response = await fetch(this.metricsURL(glyphs));
+    if (!response.ok) throw new Error((await response.text()) || response.statusText);
+    return await response.json();
+  }
+
+  // The selected glyph's keys, looked at again once the edits have stopped
+  // (the server reads the font where it is committed: pending edits first).
+  scheduleMetrics() {
+    if (!this.visible || !this.selectedGlyphName) return;
+    clearTimeout(this.metricsTimer);
+    if (!this.metricsResolve) this.metricsPending = new Promise((resolve) => (this.metricsResolve = resolve));
+    this.metricsTimer = setTimeout(async () => {
+      const resolve = this.metricsResolve;
+      this.metricsResolve = null;
+      const name = this.selectedGlyphName;
+      let answer = null;
+      try {
+        if (name) answer = await this.fetchMetrics([name]);
+      } catch (error) {
+        answer = null; // the panel shows the keys, not whether they follow
+      }
+      this.metricsAnswer = { glyph: name, answer };
+      this.scheduleRender();
+      resolve();
+    }, this.metricsDelay);
+  }
+
+  get editLayerName() {
+    return this.editor.sceneController?.sceneSettings?.editLayerName ?? null;
+  }
+
+  metricsSection(name, glyph) {
+    const refusal = glyphRefusal(this.capabilities);
+    const layerName = this.editLayerName;
+    const source = layerName ? (glyph.sources || []).find((s) => s.layerName === layerName) : null;
+    const glyphKeys = keysOf(glyph.customData);
+    const sourceKeys = source ? keysOf(source.customData) : {};
+    const answer = this.metricsAnswer?.glyph === name ? this.metricsAnswer.answer : null;
+    const layers = driftOf(answer, name);
+    const here = layers.find((l) => l.layer === layerName);
+
+    const fields = (scope, keys) =>
+      el(
+        "div",
+        { class: "fields" },
+        METRICS_SIDES.map((side) => {
+          const effective = effectiveKey(glyphKeys, sourceKeys, side);
+          const out = !!here?.sides?.[side] && effective?.from === scope;
+          return el("label", { class: "key" }, [
+            METRICS_LABELS[side],
+            el("input", {
+              type: "text",
+              class: `key-${scope}-${side}${out ? " out-of-sync" : ""}`,
+              value: keys[side] ?? "",
+              placeholder: "=H",
+              disabled: !!refusal,
+              spellcheck: "false",
+              "aria-label": `${METRICS_LABELS[side]} key of the ${scope}`,
+              onchange: (event) => this.setKey(name, scope, side, event.target.value, layerName),
+            }),
+          ]);
+        })
+      );
+
+    const parts = [
+      el("h4", {}, ["Metrics keys"]),
+      el("div", { class: "keys glyph-keys" }, [el("span", { class: "scope" }, ["Glyph"]), fields("glyph", glyphKeys)]),
+      source
+        ? el("div", { class: "keys source-keys" }, [
+            el("span", { class: "scope" }, [`Source ${source.name || layerName}`]),
+            fields("source", sourceKeys),
+          ])
+        : el("div", { class: "note" }, ["Between sources: choose a source to give it a key of its own (it goes before the glyph's)."]),
+      this.refusalBadge(refusal),
+    ];
+
+    for (const layer of layers) {
+      for (const [side, entry] of Object.entries(layer.sides || {})) {
+        parts.push(
+          el("div", { class: `drift drift-${side}`, "data-layer": layer.layer }, [
+            el("span", {}, [`${layer.source || layer.layer}: ${driftLine(side, entry)}`]),
+            el(
+              "button",
+              { class: "update-side", disabled: !!refusal, onclick: () => this.updateSide(name, layer.layer, side, entry) },
+              ["Update"]
+            ),
+          ])
+        );
+      }
+    }
+    for (const problem of problemsOf(answer, name)) {
+      parts.push(
+        el("div", { class: "error key-problem" }, [`${METRICS_LABELS[problem.side]} ${problem.key}: ${problem.text}. It stays as it is.`])
+      );
+    }
+    if (answer && !layers.length && !problemsOf(answer, name).length && answer.checked) {
+      parts.push(el("div", { class: "note in-sync" }, ["Follows its keys."]));
+    }
+    parts.push(
+      el("div", { class: "row" }, [
+        el(
+          "button",
+          { class: "update-glyph", disabled: !!refusal || !layers.length, onclick: () => this.updateGlyph(name, layers) },
+          ["Update metrics: this glyph"]
+        ),
+        el("button", { class: "update-text", disabled: !!refusal, onclick: () => this.updateText() }, ["The glyphs of the text"]),
+      ]),
+      ...this.fontMetricsBlock(refusal)
+    );
+    if (this.metricsNote) parts.push(el("div", { class: "note metrics-note" }, [this.metricsNote]));
+    return el("section", { class: "metrics" }, parts);
+  }
+
+  // The whole font: a preview first, then one commit.
+  fontMetricsBlock(refusal) {
+    const nodes = [];
+    if (!this.preview) {
+      nodes.push(
+        el("div", { class: "row" }, [
+          el("button", { class: "font-preview", disabled: !!refusal, onclick: () => this.previewFont() }, ["Update metrics: the whole font…"]),
+        ])
+      );
+    } else if (this.preview.loading) {
+      nodes.push(el("div", { class: "note" }, ["Looking at the keys of the whole font…"]));
+    } else {
+      const answer = this.preview.answer;
+      const count = answer.outOfSyncCount || 0;
+      const names = (answer.outOfSync || []).slice(0, 30).map((g) => g.glyph);
+      nodes.push(el("div", { class: "note preview" }, [previewSentence(answer)]));
+      if (names.length) {
+        const more = count > names.length ? `, and ${count - names.length} more` : "";
+        nodes.push(el("div", { class: "note preview-names" }, [names.join(", ") + more]));
+      }
+      if (answer.problemsCount) {
+        nodes.push(
+          el("div", { class: "note" }, [
+            `${answer.problemsCount} key${answer.problemsCount === 1 ? "" : "s"} Hive cannot apply stay as they are.`,
+          ])
+        );
+      }
+      nodes.push(
+        el("div", { class: "row" }, [
+          count
+            ? el(
+                "button",
+                { class: "font-update", disabled: !!refusal, onclick: () => this.updateFont() },
+                [`Update ${count} glyph${count === 1 ? "" : "s"} in one commit`]
+              )
+            : null,
+          el("button", { class: "font-cancel", onclick: () => this.cancelPreview() }, [count ? "Cancel" : "Close"]),
+        ])
+      );
+    }
+    return nodes;
+  }
+
+  fontMetricsSection() {
+    const refusal = glyphRefusal(this.capabilities);
+    return el("section", { class: "metrics font-metrics" }, [
+      el("h4", {}, ["Metrics keys"]),
+      el("div", { class: "note" }, [
+        "A side bearing or a width that follows another glyph (=H, =|n, =240…) is set again from its key. One commit, in your name; Font history can restore it.",
+      ]),
+      ...this.fontMetricsBlock(refusal),
+      this.metricsNote ? el("div", { class: "note metrics-note" }, [this.metricsNote]) : null,
+    ]);
+  }
+
+  async editGlyph(name, func) {
+    this.showProblem("");
+    try {
+      await this.editor.sceneController.editNamedGlyphAndRecordChanges(name, func, this);
+      return true;
+    } catch (error) {
+      this.showProblem(`Not changed: ${error.message || error}`);
+      return false;
+    }
+  }
+
+  // A key of the glyph, or of the source of this layer.
+  async setKey(name, scope, side, text, layerName) {
+    // The same text again (a field that loses focus as the panel is drawn
+    // anew fires change twice): no second change, no second undo.
+    const now = await this.glyph(name);
+    const holder = scope === "source" ? (now?.sources || []).find((s) => s.layerName === layerName) : now;
+    if ((keysOf(holder?.customData)[side] ?? "") === (text ?? "").trim()) return;
+    await this.editGlyph(name, (glyph) => {
+      const target = scope === "source" ? (glyph.sources || []).find((s) => s.layerName === layerName) : glyph;
+      if (!target) return "metrics key";
+      target.customData ??= {};
+      const next = keysWith(target.customData?.[METRICS_KEYS], side, text);
+      if (next === undefined) delete target.customData[METRICS_KEYS];
+      else target.customData[METRICS_KEYS] = next;
+      return `metrics key ${side}`;
+    });
+    this.metricsNote = "";
+    this.scheduleMetrics();
+    this.scheduleRender();
+  }
+
+  // One side of one layer, as Glyphs' button next to it does.
+  async updateSide(name, layerName, side, entry) {
+    const change = sideChange(side, entry.now, entry.target);
+    await this.editGlyph(name, (glyph) => {
+      const layer = glyph.layers?.[layerName]?.glyph;
+      if (layer) moveLayer(layer, change);
+      return `update ${side}`;
+    });
+    this.scheduleMetrics();
+  }
+
+  // Every layer of the glyph that does not follow: one change, one undo.
+  async updateGlyph(name, layers) {
+    await this.editGlyph(name, (glyph) => {
+      applyDrift(glyph, layers);
+      return "update metrics";
+    });
+    this.metricsNote = "";
+    this.scheduleMetrics();
+  }
+
+  // The glyphs of the text line: one change, one undo, for each.
+  async updateText() {
+    this.showProblem("");
+    this.metricsNote = "";
+    try {
+      const names = textGlyphNames(this.editor.sceneController?.sceneSettings?.positionedLines);
+      if (!names.length) {
+        this.metricsNote = "There is no glyph in the text.";
+      } else {
+        const answer = await this.fetchMetrics(names);
+        let done = 0;
+        for (const found of answer.outOfSync || []) {
+          if (await this.editGlyph(found.glyph, (glyph) => (applyDrift(glyph, found.layers), "update metrics"))) done++;
+        }
+        this.metricsNote = done
+          ? `${done} glyph${done === 1 ? "" : "s"} of the text updated. ⌘Z undoes one glyph at a time.`
+          : "Every glyph of the text follows its metrics keys.";
+      }
+    } catch (error) {
+      this.showProblem(`Not changed: ${error.message || error}`);
+    }
+    this.scheduleMetrics();
+    this.scheduleRender();
+  }
+
+  async previewFont() {
+    this.showProblem("");
+    this.metricsNote = "";
+    this.preview = { loading: true };
+    this.scheduleRender();
+    try {
+      this.preview = { answer: await this.fetchMetrics(null) };
+    } catch (error) {
+      this.preview = null;
+      this.showProblem(`Not looked at: ${error.message || error}`);
+    }
+    this.scheduleRender();
+  }
+
+  cancelPreview() {
+    this.preview = null;
+    this.scheduleRender();
+  }
+
+  // The whole font, by the server: one commit, in the name of the person.
+  async updateFont() {
+    this.showProblem("");
+    try {
+      const response = await fetch(this.apiURL("metrics/update"), { method: "POST" });
+      if (!response.ok) throw new Error((await response.text()) || response.statusText);
+      const answer = await response.json();
+      this.metricsNote = answer.changed
+        ? `${answer.result} It is the last line of Font history, where Restore brings it back.`
+        : answer.result;
+    } catch (error) {
+      this.showProblem(`Not changed: ${error.message || error}`);
+    }
+    this.preview = null;
+    this.scheduleMetrics();
+    this.scheduleRender();
   }
 
   showProblem(text) {

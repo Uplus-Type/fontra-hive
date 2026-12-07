@@ -87,22 +87,31 @@ def hivetest(**changes):
 
 
 SETUP = """
-async ({ font: given, capabilities, file, selected }) => {
+async ({ font: given, capabilities, file, selected, metrics, update, layer, lines }) => {
   const module = await import("./glyphsapp.js");
   window.G = module;
   document.querySelectorAll("hive-glyphsapp-panel").forEach((p) => p.remove());
   const font = JSON.parse(JSON.stringify(given));
-  const state = { edits: [], glyphEdits: [], opened: [], listeners: [], keyListeners: [], location: {}, font };
+  const state = { edits: [], glyphEdits: [], opened: [], listeners: [], keyListeners: [], location: {}, font, fetches: [] };
   window.state = state;
   const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
-  window.fetch = async (url) => {
-    const route = new URL(url, location.href).pathname.split("/").pop();
+  window.fetch = async (url, init) => {
+    const where = new URL(url, location.href);
+    const route = where.pathname.split("/").pop();
+    if (route === "metrics" || route === "update") {
+      state.fetches.push({ route, method: init?.method || "GET", glyphs: where.searchParams.get("glyphs") });
+      const wanted = route === "update" ? update : metrics;
+      if (!wanted) return new Response("", { status: 404 });
+      if (wanted.status) return new Response(wanted.text || "", { status: wanted.status });
+      const answer = typeof wanted === "function" ? wanted(where.searchParams.get("glyphs")) : wanted;
+      return json(answer);
+    }
     if (route === "access") return json({ role: "x", capabilities });
     if (route === "glyphs-file" && file) return json(file);
     return new Response("", { status: 404 });
   };
   const notify = () => state.listeners.forEach((f) => f());
-  const sceneSettings = { selectedGlyphName: selected ?? null };
+  const sceneSettings = { selectedGlyphName: selected ?? null, editLayerName: layer ?? null, positionedLines: lines ?? [] };
   const fontController = {
     get customData() { return font.customData; },
     get axes() { return { axes: font.axes }; },
@@ -188,10 +197,19 @@ def browser_page(playwright):
     return browser, page
 
 
-def open_panel(page, font=None, capabilities=MANAGER, file=None, selected=None):
+def open_panel(page, font=None, capabilities=MANAGER, file=None, selected=None, metrics=None, update=None, layer=None, lines=None):
     page.evaluate(
         SETUP,
-        {"font": font or HIVETEST, "capabilities": capabilities, "file": file, "selected": selected},
+        {
+            "font": font or HIVETEST,
+            "capabilities": capabilities,
+            "file": file,
+            "selected": selected,
+            "metrics": metrics,
+            "update": update,
+            "layer": layer,
+            "lines": lines,
+        },
     )
 
 
