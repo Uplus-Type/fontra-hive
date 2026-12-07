@@ -34,7 +34,7 @@ from dulwich import diff_tree
 from dulwich.index import commit_tree
 from dulwich.object_store import iter_tree_contents
 from dulwich.file import FileLocked
-from dulwich.objects import Blob, Commit, Tag
+from dulwich.objects import Blob, Commit, Tag, Tree
 from dulwich.repo import Repo
 
 from .sizedcache import SizedCache
@@ -730,6 +730,40 @@ class GitRepoStore:
         except KeyError:
             return None
         return sha
+
+    def glyphs_template(self, commit_sha: str) -> str | None:
+        """The path of the Glyphs source kept at import in a commit's tree
+        (``hive/glyphs/<name>.glyphs`` or ``.glyphspackage``), or None: two
+        trees read, whatever the size of the font."""
+        from .glyphsexport import TEMPLATE_FOLDER, is_template_name
+
+        sha = self._sha_of_path(commit_sha, TEMPLATE_FOLDER)
+        if sha is None:
+            return None
+        folder = self.repo.object_store[sha]
+        if not isinstance(folder, Tree):
+            return None
+        for entry in sorted(folder.iteritems(), key=lambda e: e.path):
+            name = _s(entry.path)
+            if not is_template_name(name):
+                continue
+            isFolder = stat.S_ISDIR(entry.mode)
+            if isFolder == name.lower().endswith(".glyphspackage"):
+                return f"{TEMPLATE_FOLDER}/{name}"
+        return None
+
+    def folder_files(self, commit_sha: str | None, folder: str) -> dict[str, str]:
+        """``path -> blob sha`` of the files under ``folder`` in a commit
+        (paths from the tree's root); empty when it is absent."""
+        if commit_sha is None:
+            return {}
+        sha = self._sha_of_path(commit_sha, folder)
+        if sha is None or not isinstance(self.repo.object_store[sha], Tree):
+            return {}
+        return {
+            f"{folder}/{_s(entry.path)}": _s(entry.sha)
+            for entry in iter_tree_contents(self.repo.object_store, sha)
+        }
 
     def folder_list(self, tree_sha: str | bytes) -> dict[bytes, bytes]:
         """``name -> blob sha`` of the files of a folder (a tree), read once

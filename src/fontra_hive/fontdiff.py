@@ -1305,6 +1305,66 @@ def copies_reference(
     return {d for d in WRITE_DOMAINS if mine[d] == theirs[d]}
 
 
+# --- the Glyphs source (hive/glyphs/) -------------------------------------------------
+#
+# The .glyphs a font came from, kept at import (fontra_hive.glyphsexport):
+# one of the font's settings, told as a change of the font info.
+
+GLYPHS_SOURCE_WORDS = "Glyphs source"
+
+
+def glyphs_source_changes(before: str | None, after: str | None) -> list[FontChange]:
+    """What changed in the Glyphs source, given the ids of its folder
+    (``hive/glyphs``) in two versions (None: absent)."""
+    if before == after:
+        return []
+    if before is None:
+        summary = "Glyphs source added"
+    elif after is None:
+        summary = "Glyphs source removed"
+    else:
+        summary = "Glyphs source updated"
+    return [FontChange("fontInfo", summary, words=GLYPHS_SOURCE_WORDS)]
+
+
+def glyphs_source_after(
+    base: Mapping[str, str], ours: Mapping[str, str], theirs: Mapping[str, str]
+) -> dict[str, str]:
+    """The files of the Glyphs source (``{path: blob id}``) once ``theirs``
+    is merged into ``ours``, file by file; where both changed a file,
+    theirs (a conflict, which changes the source anyway)."""
+    after = {}
+    for path in sorted(set(base) | set(ours) | set(theirs)):
+        b, o, t = base.get(path), ours.get(path), theirs.get(path)
+        value = o if t == b else t
+        if value is not None:
+            after[path] = value
+    return after
+
+
+def glyphs_source_domains(
+    ours: Mapping[str, str],
+    after: Mapping[str, str],
+    default: Mapping[str, str] | None,
+    origin: Mapping[str, str] | None,
+) -> tuple[list[FontChange], set[str]]:
+    """A write (a merge) that changes the Glyphs source from ``ours`` to
+    ``after`` touches the font settings, unless it brings the default
+    branch's source (``default``) to a branch whose source is still the one
+    it started from (``origin``: the source at the merge base with the
+    default branch), as :func:`domains_written` lets the font's other
+    settings come along."""
+    if dict(ours) == dict(after):
+        return [], set()
+    changes = glyphs_source_changes(
+        "ours" if ours else None, "after" if after else None
+    )
+    if default is not None and origin is not None:
+        if dict(after) == dict(default) and dict(ours) == dict(origin):
+            return changes, set()
+    return changes, {FONTSETTINGS}
+
+
 def sort_changes(changes: Iterable[FontChange]) -> list[FontChange]:
     order = {area: i for i, area in enumerate(AREAS)}
     return sorted(changes, key=lambda c: order[c.area])

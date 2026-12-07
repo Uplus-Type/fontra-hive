@@ -140,11 +140,13 @@ def part_refusal(key: str) -> str:
 
 
 def is_font_path(path: str) -> bool:
-    """A file of the ``.fontra`` package (what "the whole font" is)."""
+    """A file of the ``.fontra`` package (what "the whole font" is), or of
+    the Glyphs source kept with it (``hive/glyphs/``)."""
     return (
         path in FONT_FILES
         or path.startswith("glyphs/")
         or path.startswith("background-images/")
+        or path.startswith("hive/glyphs/")
     )
 
 

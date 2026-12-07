@@ -58,6 +58,8 @@ FEATURES_FILE = "features.txt"
 STATUS_DEFINITIONS_KEY = "fontra.sourceStatusFieldDefinitions"
 SOURCE_STATUS_KEY = "fontra.development.status"
 BACKGROUND_IMAGES = "background-images/"
+# The .glyphs the font came from (fontra_hive.glyphsexport.TEMPLATE_FOLDER).
+GLYPHS_SOURCE_FOLDER = "hive/glyphs/"
 
 # The areas a unit belongs to: those of the restoration's parts
 # (fontrestore.PARTS), the glyphs, and the files Hive does not know.
@@ -132,6 +134,8 @@ def unit_area(unit: Unit) -> str:
             return "features"
         if path.startswith(BACKGROUND_IMAGES):
             return GLYPHS
+        if path.startswith(GLYPHS_SOURCE_FOLDER):
+            return "fontInfo"  # the Glyphs source: a font setting
         return "other"
     raise ValueError(f"not a unit: {unit!r}")
 

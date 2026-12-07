@@ -9,6 +9,10 @@ limits (size, file count, no path outside the folder, no links).
 The feature code of the UFOs is checked before Fontra reads it
 (:func:`check_features`): an ``include`` can only name a file of the upload,
 of bounded size.
+
+A ``.glyphs`` or ``.glyphspackage`` is also kept as it came, in the package
+under ``hive/glyphs/`` (:func:`fontra_hive.glyphsexport.keep_template`): the
+template the font is exported to Glyphs into.
 """
 
 from __future__ import annotations
@@ -343,6 +347,9 @@ def convertToFontra(
     except Exception as error:
         logger.exception("could not convert %s", source.name)
         raise ImportError_(f"Could not read {source.name}: {error}")
+    from .glyphsexport import keep_template
+
+    keep_template(source, destination)
     return destination
 
 

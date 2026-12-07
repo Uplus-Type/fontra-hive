@@ -40,6 +40,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from aiohttp import web
+from dulwich.objects import Blob
 from fontra.backends.filenames import fileNameToString, stringToFileName
 from fontra.core.fonthandler import FontHandler
 from fontra.core.protocols import ProjectManager
@@ -101,6 +102,7 @@ from .fontracompat import guard_feature_reading
 from .recipe import projectResolverFor
 from .writedomains import LABELS as DOMAIN_LABELS
 from .writedomains import FONTSETTINGS, WRITE_DOMAINS, refusal
+from .glyphsexport import TEMPLATE_FOLDER as GLYPHS_SOURCE
 
 # Fontra reading OpenType features with an outside program (sr-aef): best
 # effort, in Try (no program in the browser) and on the server.
@@ -2130,7 +2132,35 @@ class DevHiveProjectManager(CommentRoutesMixin):
         defaultHead = store.head(default)
         reference = self._fontFilesAt(store, defaultHead) if defaultHead else None
         origins = fontdiff.default_branch_origins(store, state["intoHead"], defaultHead)
-        return fontdiff.domains_written(before, after, reference, origins)
+        changes, domains = fontdiff.domains_written(before, after, reference, origins)
+        ours = store.folder_files(state["intoHead"], GLYPHS_SOURCE)
+        sourceAfter = dict(ours)
+        for path, data in result.changes.items():
+            if not path.startswith(GLYPHS_SOURCE + "/"):
+                continue
+            if data is None:
+                sourceAfter.pop(path, None)
+            else:
+                sourceAfter[path] = Blob.from_string(data).id.decode("ascii")
+        return self._withGlyphsSource(
+            store, state["intoHead"], defaultHead, ours, sourceAfter, changes, domains
+        )
+
+    @staticmethod
+    def _withGlyphsSource(store, intoHead, defaultHead, ours, after, changes, domains):
+        """A merge's changes beyond the glyph and its write domains, with
+        the Glyphs source (hive/glyphs/: a font setting)."""
+        if ours == after:
+            return changes, domains
+        default = origin = None
+        if defaultHead:
+            default = store.folder_files(defaultHead, GLYPHS_SOURCE)
+            base = fontdiff.merge_base(store, intoHead, defaultHead)
+            origin = store.folder_files(base, GLYPHS_SOURCE) if base else {}
+        more, touched = fontdiff.glyphs_source_domains(ours, after, default, origin)
+        changes = fontdiff.sort_changes([*changes, *more])
+        domains = [d for d in WRITE_DOMAINS if d in touched or d in domains]
+        return changes, domains
 
     def _mergeWork(self, repoPath, source, target, default, resolutions, access, choices=None):
         """For :meth:`mergeHandler`, in the history's executor (its own
@@ -2339,7 +2369,17 @@ class DevHiveProjectManager(CommentRoutesMixin):
         result = merging.UnitMerge(
             files(base) if base else {}, files(ours), files(theirs), store.read_blob, values
         ).merge(resolutions=resolutions, prefer=prefer)
-        return self._mergeDomains(store, {"intoHead": ours}, result, default)
+        changes, domains = self._mergeDomains(store, {"intoHead": ours}, result, default)
+        # The Glyphs source, merged file by file.
+        oursSource = store.folder_files(ours, GLYPHS_SOURCE)
+        after = fontdiff.glyphs_source_after(
+            store.folder_files(base, GLYPHS_SOURCE) if base else {},
+            oursSource,
+            store.folder_files(theirs, GLYPHS_SOURCE),
+        )
+        return self._withGlyphsSource(
+            store, ours, store.head(default), oursSource, after, changes, domains
+        )
 
     @staticmethod
     def _broughtBack(store: GitRepoStore, state: dict, result, default: str, domains):
@@ -2910,7 +2950,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 fontdiff.FONT_FILES
                 if "glyphInfo" in areas
                 else fontdiff.BEYOND_THE_GLYPH_FILES
-            )
+            ) + (GLYPHS_SOURCE,)
         limit = min(int(request.query.get("limit", "50")), 500)
         # Reading the history and describing its changes (fontdiff) is
         # done off the event loop, in the history's executor: a large font
@@ -3106,6 +3146,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     described = []
                 cache[key] = described
             changes += described
+        changes += fontdiff.glyphs_source_changes(
+            store.file_sha(old, GLYPHS_SOURCE) if old else None,
+            store.file_sha(new, GLYPHS_SOURCE),
+        )
         return fontdiff.sort_changes(changes)
 
     def _addFontChanges(self, store: GitRepoStore, commits: list[dict]) -> None:
