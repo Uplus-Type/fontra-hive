@@ -34,6 +34,12 @@ metrics keys              :data:`METRICS_KEYS` (``{left, right, width}``) in
 The color fontra-glyphs keeps in the glyph's ``customData``
 (``com.glyphsapp.glyph-color``) is taken off: the statuses say it now.
 
+The settings fontra-glyphs does not read (instances, custom parameters,
+properties, the licence URL, the description and sample text) go into the
+package too, by :func:`fontra_hive.glyphssettings.apply_to_package`: in
+Fontra's own fields what Fontra has a field for, in the three keys
+``com.fontrahive.glyphs.*`` of the font's ``customData`` the rest.
+
 The export to Glyphs (:mod:`fontra_hive.glyphsexport`) translates back; a
 font imported then exported is the file it came from.
 
@@ -48,6 +54,8 @@ import os
 import pathlib
 import re
 from dataclasses import dataclass, field, replace
+
+from . import glyphssettings
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +139,8 @@ class ImportReport:
     colors: list[str] = field(default_factory=list)  # the statuses' labels
     statuses: int = 0  # sources given a status
     metricsKeys: list[str] = field(default_factory=list)  # glyphs with keys
+    # The settings put into the package (glyphssettings.GlyphsSettings.to_json).
+    settings: dict = field(default_factory=dict)
     # Glyphs whose bracket layers (some of them) stayed in the glyph: the
     # replacement glyph's name too long for a file.
     keptInParent: list[str] = field(default_factory=list)
@@ -145,6 +155,7 @@ class ImportReport:
             "statuses": self.statuses,
             "metricsKeys": self.metricsKeys,
             "keptInParent": self.keptInParent,
+            "settings": self.settings,
             "problems": self.problems,
         }
 
@@ -660,6 +671,11 @@ async def apply(
             newCustom[STATUS_DEFINITIONS] = definitions
         if newCustom != customData:
             await font.putCustomData(newCustom)
+
+        # The settings fontra-glyphs does not read.
+        settings = await glyphssettings.apply_to_package(glyphs.rawFontData, font)
+        report.settings = settings.to_json()
+        report.problems += settings.problems
     finally:
         await font.aclose()
         await glyphs.aclose()

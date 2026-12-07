@@ -50,7 +50,21 @@ files (they are read, never modified):
   layer) (:func:`to_glyphs_glyph`, :func:`write_properties`);
 - slanted components are written with Glyphs' ``slant`` (glyphsLib splits a
   matrix into position, scale, rotation and slant, in Glyphs' order); a
-  matrix Glyphs cannot express is decomposed into contours.
+  matrix Glyphs cannot express is decomposed into contours;
+- the settings changed in Hive (font info, axes, masters, instances, custom
+  parameters, properties) are written, part by part
+  (:mod:`fontra_hive.glyphssettings`): a part the package has as the
+  import made it of the template keeps the template's text; a master added
+  in Hive is added to the template before the glyphs are written (its
+  layers and its kerning are then written as the others'), a master
+  deleted leaves with its layers and its kerning.
+
+A font without template (born in Hive, or a version without it) is written
+into a skeleton built from its settings (:func:`glyphssettings.build_skeleton`,
+Glyphs 3, :data:`glyphssettings.APP_VERSION`): every glyph is new, in the
+order of the ``.fontra``; a component without alignment setting is given
+``alignment = -1``, which keeps it where Fontra, UFO and fontc put it (Glyphs
+would otherwise offer to realign it). Nothing is written into the project.
 
 Each export says what it did (:class:`ExportReport`). The functions and
 methods of fontra-glyphs replaced during an export are listed in
@@ -73,7 +87,7 @@ import shutil
 import time
 from dataclasses import dataclass, field, replace
 
-from . import glyphsfeatures, glyphsimport
+from . import glyphsfeatures, glyphsimport, glyphssettings
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +188,29 @@ class ExportReport:
     problems: list[str] = field(default_factory=list)
     seconds: float = 0.0
     package: bool = False  # a .glyphspackage
+    # The parts of the settings written as Hive has them (glyphssettings.PARTS).
+    settingsWritten: list[str] = field(default_factory=list)
+    mastersAdded: list[str] = field(default_factory=list)  # master names
+    mastersDeleted: list[str] = field(default_factory=list)
+    mastersChanged: list[str] = field(default_factory=list)
+    # No template: a skeleton built from the settings (a font born in Hive).
+    skeleton: bool = False
+    componentsFrozen: int = 0  # given alignment = -1 (skeleton only)
+
+    def settings_phrase(self) -> list[str]:
+        """The settings written, in the words of the Download panel."""
+
+        def count(n, word):
+            return f"{n} {word}" + ("" if n == 1 else "s")
+
+        out = []
+        for part in self.settingsWritten:
+            if part == "masters":
+                n = len(self.mastersAdded) + len(self.mastersDeleted) + len(self.mastersChanged)
+                out.append(count(n, "master") if n else "masters")
+            else:
+                out.append(glyphssettings.PART_LABELS.get(part, part))
+        return out
 
     def summary(self, limit: int = 3) -> str:
         """One sentence for the Download panel."""
@@ -187,9 +224,11 @@ class ExportReport:
             return f"{n} {word}" + ("" if n == 1 else "s")
 
         parts = []
+        if self.skeleton:
+            parts.append("new file, " + count(len(self.added), "glyph"))
         if self.written:
             parts.append(count(len(self.written), "glyph") + " written")
-        if self.added:
+        if self.added and not self.skeleton:
             parts.append(f"{len(self.added)} added")
         if self.deleted:
             parts.append(f"{len(self.deleted)} deleted")
@@ -197,10 +236,12 @@ class ExportReport:
             parts.append("kerning")
         if self.featuresWritten:
             parts.append("features")
-        if self.propertiesWritten:
+        if self.propertiesWritten and not self.skeleton:
             parts.append(
                 "properties of " + count(len(self.propertiesWritten), "glyph")
             )
+        if not self.skeleton:
+            parts += self.settings_phrase()
         if not parts:
             parts.append("nothing changed")
         text = "Glyphs: " + ", ".join(parts)
@@ -228,6 +269,12 @@ class ExportReport:
             "problems": self.problems,
             "seconds": self.seconds,
             "package": self.package,
+            "settingsWritten": self.settingsWritten,
+            "mastersAdded": self.mastersAdded,
+            "mastersDeleted": self.mastersDeleted,
+            "mastersChanged": self.mastersChanged,
+            "skeleton": self.skeleton,
+            "componentsFrozen": self.componentsFrozen,
             "summary": self.summary(),
         }
 
@@ -718,6 +765,8 @@ def _bracket_targets(replacement, masterIds, sourceLayers) -> list | None:
         if not isinstance(entry, dict):
             return None
         layerName, parentLayerName = entry.get("layerName"), entry.get("parentLayerName")
+        if isinstance(layerName, str) and layerName not in replacement.layers:
+            continue  # a bracket layer deleted in Hive (with its master): nothing to write
         layerId, label = entry.get("layerId"), entry.get("name")
         if not isinstance(layerName, str) or not isinstance(parentLayerName, str):
             return None
@@ -1071,9 +1120,70 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
 _RUNNING = False
 
 
+def freeze_components(rawGlyphs: list, names) -> int:
+    """``alignment = -1`` on each component without alignment setting of the
+    glyphs ``names`` (layers and their backgrounds): Glyphs would otherwise
+    take it for one left by an old version and offer to realign it (which
+    moves accents and changes widths). Returns how many."""
+    names = set(names)
+    frozen = 0
+    for raw in rawGlyphs:
+        if raw.get("glyphname") not in names:
+            continue
+        for layer in raw.get("layers") or []:
+            for owner in (layer, layer.get("background") or {}):
+                shapes = owner.get("shapes")
+                if not shapes:
+                    continue
+                for i, shape in enumerate(shapes):
+                    if isinstance(shape, dict) and "ref" in shape and "alignment" not in shape:
+                        shapes[i] = {"alignment": -1, **shape}
+                        frozen += 1
+    return frozen
+
+
+async def _write_settings_first(target, backendClass, out, settingsPlan, report, problems):
+    """The masters and axes changed in Hive, written into the copy of the
+    template before the glyphs (fontra-glyphs reads the masters once, when
+    it opens the file): then the file is opened again."""
+    import fontra_glyphs.backend as fgb
+
+    parts = set(settingsPlan.parts)
+    before = {
+        g.get("glyphname"): len(g.get("layers") or []) for g in target.rawGlyphsData
+    }
+    try:
+        result = glyphssettings.write_masters(
+            target.rawFontData,
+            target.rawGlyphsData,
+            target.gsFont,
+            settingsPlan.package,
+            settingsPlan.template,
+            axes="axes" in parts,
+            masters="masters" in parts,
+        )
+    except glyphssettings.SettingsError as error:
+        problems.append(f"settings: {error}")
+        return target, False
+    report.mastersAdded = result["added"]
+    report.mastersDeleted = result["removed"]
+    report.mastersChanged = result["changed"]
+    changed = [
+        g["glyphname"]
+        for g in target.rawGlyphsData
+        if before.get(g.get("glyphname")) != len(g.get("layers") or [])
+    ]
+    if backendClass is fgb.GlyphsPackageBackend:
+        fgb.GlyphsPackageBackend._writeRawFontData(target, changed)
+    else:
+        fgb.GlyphsBackend._writeRawFontData(target)
+    await target.aclose()
+    return backendClass.fromPath(out), True
+
+
 async def export(
     package: pathlib.Path,
-    template: pathlib.Path,
+    template: pathlib.Path | None,
     out: pathlib.Path,
     *,
     force: bool = False,
@@ -1082,6 +1192,8 @@ async def export(
     ``template`` (a ``.glyphs`` file or a ``.glyphspackage`` folder) at
     ``out`` (same kind). ``force``: write every glyph, the kerning and the
     features, even unchanged (for the tests: the result must be the same).
+    ``template`` None: into a skeleton built from the package's settings
+    (``out`` is then a ``.glyphs``).
 
     The template's feature code is checked first, read as data
     (:func:`fontra_hive.glyphsfeatures.check_glyphs_file`): fontra-glyphs
@@ -1097,8 +1209,25 @@ async def export(
     if _RUNNING:
         raise GlyphsExportError("Another export to Glyphs is running in this process.")
     started = time.monotonic()
-    package, template, out = pathlib.Path(package), pathlib.Path(template), pathlib.Path(out)
-    glyphsfeatures.check_glyphs_file(template)
+    package, out = pathlib.Path(package), pathlib.Path(out)
+    skeleton = template is None
+    problems: list[str] = []
+    if skeleton:
+        if out.suffix.lower() != ".glyphs":
+            raise GlyphsExportError("A font without Glyphs source is written as a .glyphs file.")
+        skeletonSource = getFileSystemBackend(package)
+        try:
+            view = await glyphssettings.view_of_backend(skeletonSource)
+        finally:
+            await skeletonSource.aclose()
+        raw, skipped = glyphssettings.build_skeleton(view)
+        problems += skipped
+        out.parent.mkdir(parents=True, exist_ok=True)
+        glyphssettings.write_raw(raw, out)
+        template = out
+    template = pathlib.Path(template)
+    if not skeleton:
+        glyphsfeatures.check_glyphs_file(template)
     isPackage = template.suffix.lower() == ".glyphspackage"
     if (out.suffix.lower() == ".glyphspackage") != isPackage:
         raise GlyphsExportError("The export keeps the template's format.")
@@ -1112,18 +1241,33 @@ async def export(
             shutil.copyfile(template, out)
         backendClass = fgb.GlyphsBackend
 
-    report = ExportReport(package=isPackage)
-    problems: list[str] = []
+    report = ExportReport(package=isPackage, skeleton=skeleton)
     _RUNNING = True
     originalDeepcopy = fgb.deepcopy
     originalComponentWriter = fgb.fontraComponentToGSComponent
     source = getFileSystemBackend(package)
     target = None
+    settingsPlan = None
     try:
         target = backendClass.fromPath(out)
         missing = check_backend(target)
         if missing:
             raise GlyphsExportError("fontra-glyphs changed: " + "; ".join(missing))
+        # The settings: what differs from what the import made of the
+        # template. Masters and axes go in before the glyphs.
+        if not skeleton:
+            settingsPlan = await glyphssettings.plan(source, target)
+            if settingsPlan.structural:
+                target, written = await _write_settings_first(
+                    target, backendClass, out, settingsPlan, report, problems
+                )
+                if written:
+                    report.settingsWritten += [
+                        p for p in ("axes", "masters") if p in settingsPlan.parts
+                    ]
+                missing = check_backend(target)
+                if missing:
+                    raise GlyphsExportError("fontra-glyphs changed: " + "; ".join(missing))
         # One save, at the end: the intermediate ones are switched off.
         target._writeRawGlyph = lambda *args, **kwargs: None
         target._updateDeletedGlyph = lambda *args, **kwargs: None
@@ -1169,6 +1313,25 @@ async def export(
             )
 
         def remap(glyph):
+            # A glyph source whose font source is gone (a master deleted in
+            # Hive) leaves, with its layers.
+            orphans = {
+                s.layerName
+                for s in glyph.sources
+                if s.locationBase is not None
+                and s.locationBase not in sourceSources
+                and s.locationBase not in target.locationByMasterID
+            }
+            if orphans:
+                glyph = replace(
+                    glyph,
+                    sources=[s for s in glyph.sources if s.layerName not in orphans],
+                    layers={
+                        n: L
+                        for n, L in glyph.layers.items()
+                        if n not in orphans and n.split("^", 1)[0] not in orphans
+                    },
+                )
             if not remapped:
                 return glyph
             sources = []
@@ -1363,6 +1526,15 @@ async def export(
                     rawFont["userData"] = userData
                 else:
                     rawFont.pop("userData", None)
+        # The settings of the font level changed in Hive (font info, custom
+        # parameters, properties, instances); the others as the file has them.
+        if settingsPlan is not None:
+            fontParts = [p for p in settingsPlan.parts if p not in ("axes", "masters")]
+            if fontParts:
+                glyphssettings.write_font_level(rawFont, settingsPlan.package, fontParts)
+            report.settingsWritten = [
+                p for p in glyphssettings.PARTS if p in report.settingsWritten or p in fontParts
+            ]
 
         # New glyphs in place, and the glyphOrder parameter.
         placed = {}
@@ -1387,6 +1559,10 @@ async def export(
         for raw in target.rawGlyphsData:
             if write_properties(raw, model, problems):
                 report.propertiesWritten.append(raw["glyphname"])
+        # A font born elsewhere than in Glyphs: its components stay where
+        # Fontra, UFO and fontc put them (Glyphs would offer to realign them).
+        if skeleton:
+            report.componentsFrozen = freeze_components(target.rawGlyphsData, report.added)
         for raw in target.rawGlyphsData:
             unicode_on_one_line(raw)
 
