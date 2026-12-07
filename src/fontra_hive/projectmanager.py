@@ -1739,6 +1739,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     # Delete any branch (else only those one made), merge.
                     "delete": can("merge") and not self.readOnly,
                     "merge": can("merge") and not self.readOnly,
+                    # Import a font into a new branch (Hive's server).
+                    "import": self._mayImport(access),
                 },
             }
         )
@@ -1801,6 +1803,77 @@ class DevHiveProjectManager(CommentRoutesMixin):
             if backend is None:
                 store.close()
         return web.json_response({"branch": data})
+
+    def _mayImport(self, access: Access | None) -> bool:
+        """May import a font (into a new branch, from the Branches menu):
+        only where there is an import route (Hive's server)."""
+        return False
+
+    def importIntoNewBranch(
+        self,
+        repoPath: pathlib.Path,
+        access: Access | None,
+        default: str,
+        branch: str,
+        font: pathlib.Path,
+        *,
+        filename: str,
+    ) -> dict:
+        """An imported font (``font``, the ``.fontra`` package made of the
+        upload, with its Glyphs source) as a new branch ``branch``, started
+        at the head of the default branch: its commit replaces the whole
+        package there (the font and the Glyphs source), as an import into
+        the project would. The default branch does not change; a merge
+        brings what one wants of it (*Font settings only*, *Kerning only*,
+        some glyphs). The way back from production: the ``.glyphs`` that the
+        engineers changed comes back as a branch. Pending edits of the
+        default branch are committed first. Raises 409 for a branch that
+        exists, 400 for a name git refuses."""
+        branch = (branch or "").strip()
+        _refuseFollowsRemote(branch)
+        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, default))
+        backend = fontHandler.backend if fontHandler is not None else None
+        store = backend.store if backend is not None else GitRepoStore.open(repoPath)
+        try:
+            if branch in store.branches():
+                raise web.HTTPConflict(text=f"There is already a branch {branch!r}.")
+            error = store.branch_name_error(branch)
+            if error:
+                raise web.HTTPBadRequest(text=error)
+            if backend is not None:
+                backend.flush()
+            sha = store.head(default)
+            if sha is None:
+                raise web.HTTPNotFound(text="This project has no font yet: import it first.")
+            try:
+                store.create_branch(branch, sha)
+            except ValueError as error:
+                raise web.HTTPConflict(text=str(error))
+            author = _author(access, self.author)
+            try:
+                head = store.import_directory(
+                    font, branch=branch, message=one_line(f"Import {filename}"), author=author
+                )
+            except Exception:
+                store.delete_branch(branch, default)
+                raise
+            user = access.user if access is not None else None
+            info = {
+                "createdBy": user.username if user else None,
+                "createdByName": user.name if user else None,
+                "created": int(time.time()),
+                "from": default,
+                "base": sha,
+                "imported": filename,
+            }
+            if user is not None and user.uid:
+                info[UIDS] = {user.username: user.uid}
+            store.set_branch_info(branch, info, author=author)
+            data = self._branchJSON(store, branch, default, store.branch_info())
+        finally:
+            if backend is None:
+                store.close()
+        return {"head": head, "created": False, "branch": data}
 
     async def deleteBranchHandler(self, request: web.Request) -> web.Response:
         """Delete a branch (``branch``): managers and admins, or whoever made

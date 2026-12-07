@@ -105,6 +105,28 @@ export function mostSpecificPerPerson(entries, exceptUsername) {
 
 // --- branches: pure helpers (exported for the tests) ---------------------------
 
+// Import into a new branch: the fonts the server reads (a folder as a .zip).
+export const IMPORT_ACCEPT = ".glyphs,.zip,.ttf,.otf,.woff,.woff2,.ttx,.designspace,.ufo";
+
+// The help line for a project imported from Glyphs before Hive kept what
+// Fontra's model leaves out of a .glyphs.
+export const GLYPHS_CATCH_UP =
+  "A project imported from Glyphs before Hive kept export flags, bracket layers, colors and metrics " +
+  "keys: import its .glyphs here, merge Font settings only, then the glyphs you want back with their " +
+  "colors, keys and brackets (and their .BRACKET. glyphs). A glyph redrawn in Hive since comes back " +
+  "as the .glyphs has it: leave it out.";
+
+// Why a file cannot be sent as it was picked (null: it can).
+export function importFileProblem(file) {
+  const fileName = file?.name || "";
+  if (/\.designspace$/i.test(fileName)) {
+    return "A .designspace needs its UFOs: choose a .zip of the folder that holds the .designspace and its UFOs.";
+  }
+  const folder = fileName.match(/\.(ufo|fontra|glyphspackage)$/i);
+  if (folder) return `A ${folder[0].toLowerCase()} is a folder: choose a .zip of it.`;
+  return null;
+}
+
 const BRANCH_ICON =
   '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><g fill="none" ' +
   'stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.7"/>' +
@@ -1862,6 +1884,16 @@ export class HiveViews {
           this.openNewBranch();
         },
       }, ["New branch…"]),
+      data.can.import
+        ? el("a", {
+            class: "import-branch",
+            title: `A font as a new branch from ${data.default}: then merge what you want of it`,
+            onclick: () => {
+              this.closeMenu();
+              this.openImportIntoBranch();
+            },
+          }, ["Import into a new branch…"])
+        : null,
     ]);
     this.showMenu(this.branchPill, rect);
   }
@@ -2034,6 +2066,67 @@ export class HiveViews {
     } catch (e) {
       // no snapshots: the branches are enough
     }
+  }
+
+  // A font as a new branch started at the head of the default branch,
+  // which does not change: most often the .glyphs back from production, of
+  // which a merge then takes what one wants (Font settings only, Kerning
+  // only, some glyphs). Admins (as for an import).
+  openImportIntoBranch() {
+    const main = this.branches?.default || "main";
+    const project = encodeURIComponent(this.project.name);
+    const { dialog, close } = this.dialog("Import into a new branch");
+    this.branchDialog = dialog;
+    const name = el("input", { "aria-label": "Branch name", placeholder: "e.g. production",
+                               maxlength: "100", autocomplete: "off", spellcheck: "false" });
+    const file = el("input", { type: "file", "aria-label": "Font", accept: IMPORT_ACCEPT });
+    const error = el("div", { class: "error" });
+    const status = el("div", { class: "note" });
+    const go = el("button", { class: "pill blue", disabled: "" }, ["Import"]);
+    const problem = () =>
+      (name.value.trim() ? branchNameProblem(name.value.trim()) : null) || importFileProblem(file.files[0]);
+    const update = () => {
+      error.textContent = problem() || "";
+      go.disabled = !name.value.trim() || !file.files[0] || !!problem();
+    };
+    name.addEventListener("input", update);
+    file.addEventListener("change", update);
+    go.addEventListener("click", async () => {
+      if (problem()) return;
+      go.disabled = true;
+      error.textContent = "";
+      status.textContent = `Importing ${file.files[0].name}…`;
+      try {
+        const check = await fetch(`/api/hive/projects/${project}/import/check`, { credentials: "same-origin" });
+        if (!check.ok && check.status !== 404) throw new Error(await check.text());
+        const body = new FormData();
+        body.append("file", file.files[0]);
+        const query = new URLSearchParams({ branch: name.value.trim() });
+        const imported = await api(`/api/hive/projects/${project}/import?${query}`, {
+          method: "POST",
+          body,
+        });
+        close();
+        this.gotoBranch(imported.branch.name);
+      } catch (e) {
+        status.textContent = "";
+        error.textContent = e.message.replace(/^\d+ /, "");
+        go.disabled = false;
+      }
+    });
+    dialog.append(
+      el("p", { class: "note", style: "margin-top:0" }, [
+        `The font becomes a new branch, started from ${main} as it is now: ${main} does not change. ` +
+          "Then merge what you want of it: Font settings only, Kerning only, some glyphs.",
+      ]),
+      el("p", { class: "note" }, [GLYPHS_CATCH_UP]),
+      el("label", {}, ["Name", name]),
+      el("label", {}, ["Font", file]),
+      error,
+      status,
+      el("div", { class: "footer" }, [el("button", { class: "pill plain", onclick: close }, ["Cancel"]), go])
+    );
+    name.focus();
   }
 
   openDeleteBranch(branch) {

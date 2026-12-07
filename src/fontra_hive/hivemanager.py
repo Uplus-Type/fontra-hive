@@ -137,6 +137,12 @@ _SKIP_RESPONSE_HEADERS = {
 }
 
 
+def _newBranchOf(request) -> str | None:
+    """``?branch=`` of an import: the new branch to import into, or None."""
+    query = getattr(request, "query", None)
+    return query.get("branch") if query is not None else None
+
+
 def _cannotChange(access: Access) -> str:
     """Why this font cannot be changed: the accounts service's words if it
     gave some."""
@@ -563,8 +569,16 @@ class HiveProjectManager(DevHiveProjectManager):
     async def importHandler(self, request: web.Request) -> web.Response:
         """Replace a project's font with an uploaded one (multipart field
         ``file``), converted from any format Fontra reads. A new commit:
-        the history before it stays. Admins who may change the font."""
+        the history before it stays. Admins who may change the font.
+
+        ``?branch=<name>``: into a new branch of that name instead, started
+        at the head of the default branch (Branches › *Import into a new
+        branch…*): the way a ``.glyphs`` comes back from production, to be
+        merged in part. The default branch does not change."""
         projectAccess = await self._importAccess(request)
+        branch = _newBranchOf(request)
+        if branch is not None:
+            self._checkNewBranch(projectAccess, branch)
         key = projectAccess.repo  # the repository: a rename keeps it
         self._importing.add(key)  # before any await: two requests at once
         try:
@@ -580,6 +594,33 @@ class HiveProjectManager(DevHiveProjectManager):
         projectAccess = await self._importAccess(request)
         await self._countImport(projectAccess, check=True)
         return web.json_response({"ok": True})
+
+    def _mayImport(self, access: Access | None) -> bool:
+        return (
+            access is not None
+            and not self.readOnly
+            and access.can("administer")
+            and access.can("edit")
+        )
+
+    def _checkNewBranch(self, projectAccess: ProjectAccess, branch: str) -> None:
+        """Before an upload into a new branch is read: the project has a
+        font, the name is free and acceptable."""
+        if self.readOnly:
+            raise web.HTTPForbidden(text="read-only server")
+        path = self._repoPathFor(projectAccess)
+        if not path.is_dir():
+            raise web.HTTPNotFound(text="This project has no font yet: import it first.")
+        branch = branch.strip()
+        store = GitRepoStore.open(path)
+        try:
+            if branch in store.branches():
+                raise web.HTTPConflict(text=f"There is already a branch {branch!r}.")
+            error = store.branch_name_error(branch)
+        finally:
+            store.close()
+        if error:
+            raise web.HTTPBadRequest(text=error)
 
     async def _importAccess(self, request: web.Request) -> ProjectAccess:
         """Who may import now, and where: refusals before the upload is read
@@ -650,6 +691,22 @@ class HiveProjectManager(DevHiveProjectManager):
             message = one_line(f"Import {filename}")
             author = projectAccess.access.user.signature
             path = self._repoPathFor(projectAccess)
+            branch = _newBranchOf(request)
+            if branch is not None:
+                if not path.is_dir():
+                    raise web.HTTPNotFound(
+                        text="This project has no font yet: import it first."
+                    )
+                return web.json_response(
+                    self.importIntoNewBranch(
+                        path,
+                        projectAccess.access,
+                        projectAccess.defaultBranch,
+                        branch,
+                        font,
+                        filename=filename,
+                    )
+                )
             if not path.is_dir():
                 self._ensureRepo(projectAccess, font, message)
                 store = GitRepoStore.open(path)

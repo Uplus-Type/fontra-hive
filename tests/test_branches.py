@@ -140,7 +140,7 @@ def test_list_compares_with_the_default_branch(manager, root):
     async def go():
         data = await body(await manager.branchesHandler(request()))
         assert data["default"] == "main"
-        assert data["can"] == {"create": True, "delete": True, "merge": True}
+        assert data["can"] == {"create": True, "delete": True, "merge": True, "import": False}
         byName = {b["name"]: b for b in data["branches"]}
         assert data["branches"][0]["name"] == "main"
         assert byName["main"]["isDefault"] and not byName["main"]["merged"]
@@ -289,13 +289,13 @@ def team(root, tmp_path):
 def test_who_may_create_and_delete(team, root):
     async def go():
         seen = await body(await team.branchesHandler(request(user="ria")))
-        assert seen["can"] == {"create": False, "delete": False, "merge": False}
+        assert seen["can"] == {"create": False, "delete": False, "merge": False, "import": False}
         assert seen["you"] == "ria"
         with pytest.raises(web.HTTPForbidden):
             await team.createBranchHandler(request(user="ria", name="nope"))
 
         seen = await body(await team.branchesHandler(request(user="dan")))
-        assert seen["can"] == {"create": True, "delete": False, "merge": False}
+        assert seen["can"] == {"create": True, "delete": False, "merge": False, "import": False}
         created = await body(
             await team.createBranchHandler(request(user="dan", name="dan-test"))
         )

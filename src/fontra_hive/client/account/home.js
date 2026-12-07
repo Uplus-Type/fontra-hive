@@ -144,6 +144,13 @@ export async function uploadFont(projectId, file, onProgress) {
   });
 }
 
+// A project imported from Glyphs before Hive kept what Fontra's model leaves
+// out of a .glyphs (the same words as the editor's Branches menu).
+const GLYPHS_CATCH_UP_HOME =
+  "From Glyphs, imported before Hive kept export flags, bracket layers, colors and metrics keys? " +
+  "In the editor, Branches › Import into a new branch… with its .glyphs, then merge Font settings only " +
+  "and the glyphs you want back.";
+
 // .designspace and .ufo too: not greyed out, fontProblem() says what to do.
 const FONT_ACCEPT = ".zip,.ttf,.otf,.woff,.woff2,.ttx,.glyphs,.designspace,.ufo";
 const FONT_HINT =
@@ -1665,6 +1672,7 @@ async function projectSection(projectId) {
         el("p", { class: "note" }, [
           "Replaces the project's font with the one you upload, as a new version: the history before it stays, and you can go back to it.",
         ]),
+        el("p", { class: "note" }, [GLYPHS_CATCH_UP_HOME]),
         form([...elements, status], "Import", async () => {
           if (!file.files[0]) throw new Error("Choose a font file.");
           if (fontProblem(file.files[0])) throw new Error(fontProblem(file.files[0]));
