@@ -73,3 +73,43 @@ def test_font_info_keeps_a_designer_to_the_bracket_rules(browser_and_url):  # no
     assert "BRACKET" in result["title"]
     assert page.errors == []
     page.close()
+
+
+def test_a_page_whose_plugin_did_not_load_says_to_reload(browser_and_url):  # noqa: F811
+    page = module_page(browser_and_url)
+    told = page.evaluate(
+        """async () => {
+          window.editorController = {};
+          delete window.hivePluginLoaded;
+          return await window.hiveModule.watchPluginLoaded({ timeout: 500, graceMs: 200 });
+        }"""
+    )
+    assert told is True
+    notice = page.locator(".hive-notice.hive-reload")
+    assert notice.locator(".message").inner_text() == "Hive was updated: reload the page"
+    assert notice.locator("button.reload").count() == 1
+    page.close()
+
+
+def test_a_page_whose_plugin_loaded_says_nothing(browser_and_url):  # noqa: F811
+    page = module_page(browser_and_url)
+    told = page.evaluate(
+        """async () => {
+          window.editorController = {};
+          window.hivePluginLoaded = true;
+          return await window.hiveModule.watchPluginLoaded({ timeout: 500, graceMs: 200 });
+        }"""
+    )
+    assert told is False
+    assert page.locator(".hive-notice.hive-reload").count() == 0
+    page.close()
+
+
+def test_the_plugin_marks_the_page_and_a_module_of_another_version_is_refused():
+    """The mark is set by init.js once its imports resolved; the server
+    refuses a module of another version (8509038), which is what leaves the
+    mark unset in a page loaded during a deployment."""
+    plugin = pathlib.Path(__file__).parent.parent / "src" / "fontra_hive" / "client" / "plugin" / "init.js"
+    text = plugin.read_text("utf-8")
+    assert "window.hivePluginLoaded = true;" in text
+    assert text.index("window.hivePluginLoaded = true;") > text.index('import { initGlyphsApp } from "./glyphsapp.js";')

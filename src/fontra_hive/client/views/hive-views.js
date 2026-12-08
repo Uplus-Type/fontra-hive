@@ -3188,10 +3188,43 @@ export async function start() {
   return hive;
 }
 
+// --- a page loaded during a deployment (audit G3-9) ------------------------------
+//
+// The editor imports the Hive plug-in (init.js) and its modules at the
+// address of one version: a page loaded while the server changed version
+// asks for a module that is no longer there (404), and Fontra catches the
+// failure (initPlugins: "Module didn't load" in the console) and opens the
+// editor without Hive's history, comments and GlyphsApp panel. init.js
+// marks the page (window.hivePluginLoaded); this page script, loaded apart,
+// waits for the editor, then for the mark, and says to reload.
+export const RELOAD_TEXT = "Hive was updated: reload the page";
+const PLUGIN_GRACE_MS = 8000;
+
+export function showReload(text = RELOAD_TEXT) {
+  ensureStyle();
+  if (document.querySelector(".hive-notice.hive-reload")) return null;
+  const notice = el("div", { class: "hive-notice error hive-reload", role: "alert" }, [
+    el("span", { class: "message" }, [text]),
+    el("button", { class: "reload", type: "button", onclick: () => location.reload() }, ["Reload"]),
+  ]);
+  document.body.append(notice);
+  return notice;
+}
+
+export async function watchPluginLoaded({ timeout = WAIT_TIMEOUT_MS, graceMs = PLUGIN_GRACE_MS } = {}) {
+  const editor = await waitFor(() => window.editorController, timeout);
+  if (!editor) return null;
+  const loaded = await waitFor(() => window.hivePluginLoaded, graceMs);
+  if (loaded) return false;
+  showReload();
+  return true;
+}
+
 if (!window.__hiveViewsNoAutoStart) {
   start();
   if (currentProject()) {
     guardEdits();
     if (currentView() === "fontinfo") mountFontInfoHistory();
+    if (currentView() === "editor" && !/^(local|demo):/.test(currentProject().name)) watchPluginLoaded();
   }
 }

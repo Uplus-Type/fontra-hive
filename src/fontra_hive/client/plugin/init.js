@@ -38,6 +38,13 @@
 import { initComments } from "./comments.js";
 import { initGlyphsApp } from "./glyphsapp.js";
 import { nameSidebarTab } from "./sidebar-titles.js";
+
+// The witness that the plug-in loaded (audit G3-9): every module of its
+// graph is there. Fontra catches a plug-in that fails to load (a module of
+// another version during a deployment: 404) and opens the editor without
+// it, with a line in the console only; hive-views.js, loaded apart, looks
+// for this mark and says to reload the page.
+window.hivePluginLoaded = true;
 import {
   appendContour,
   drawVersionGlyph,
