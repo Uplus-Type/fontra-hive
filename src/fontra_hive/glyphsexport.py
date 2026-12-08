@@ -825,7 +825,7 @@ class GlyphsModel:
 
 
 # A replacement glyph's name: its parent's, then BRACKET.varAlt01, 02…
-REPLACEMENT_NAME = re.compile(r"(?P<parent>.+)\.BRACKET\.varAlt[0-9]{2,}", re.DOTALL)
+REPLACEMENT_NAME = re.compile(r"(?P<parent>.+)\.BRACKET\.varAlt(?P<number>[0-9]{2,})", re.DOTALL)
 
 
 def replacement_parent(name: str, info, glyphNames) -> str | None:
@@ -1329,7 +1329,39 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
             attr = dict(rawLayer.get("attr") or {})
             attr["axisRules"] = _axis_rules(box, model.axes)
             _put(rawLayer, "attr", attr)
+    _brackets_in_name_order(raw, properties["brackets"])
     return raw != before
+
+
+def _name_rank(name: str):
+    match = REPLACEMENT_NAME.fullmatch(name)
+    return (int(match["number"]) if match and match.groupdict().get("number") else 0, name)
+
+
+def _brackets_in_name_order(raw: dict, brackets: list) -> None:
+    """The bracket layers of a glyph in the order of their replacements'
+    names (audit G3-4). The import numbers the brackets of a glyph in the
+    order it meets their layers in the file: ``varAlt01`` for the first.
+    The template keeps its layers where they were and fontra-glyphs adds new
+    ones at the end, so after a *Delete* and a new bracket under the freed
+    name, the names came back swapped. Only when the order differs are the
+    bracket layers moved, among the places they hold (the others stay)."""
+    owner = {}
+    for bracket in brackets:
+        for layerId, _ in bracket["ids"]:
+            owner[layerId] = bracket["name"]
+    layers = raw.get("layers") or []
+    places = [i for i, L in enumerate(layers) if L.get("layerId") in owner]
+    met = []
+    for i in places:
+        name = owner[layers[i]["layerId"]]
+        if name not in met:
+            met.append(name)
+    if met == sorted(met, key=_name_rank):
+        return
+    moved = sorted((layers[i] for i in places), key=lambda L: _name_rank(owner[L["layerId"]]))
+    for i, layer in zip(places, moved):
+        layers[i] = layer
 
 
 _RUNNING = False

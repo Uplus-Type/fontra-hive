@@ -226,3 +226,55 @@ def test_g3_3_a_brace_layer_on_a_file_with_an_axis_without_range(tmp_path):
     again = imported(tmp_path / "again", source=out, name="HiveFlat.glyphs")
     places = [s["location"] for s in glyph_of(again, "H")["sources"] if s.get("location")]
     assert places == [{"Weight": 600}]
+
+
+# --- G3-4 ------------------------------------------------------------------------------
+
+
+def delete_bracket(package, name):
+    """The panel's Delete, and what the server writes after it."""
+    from fontra.backends import getFileSystemBackend
+
+    async def go():
+        backend = getFileSystemBackend(package)
+        try:
+            await backend.deleteGlyph(name)
+            await bs.sync_backend(backend, {name})
+        finally:
+            await backend.aclose()
+
+    run(go())
+
+
+def ranges(package, parent):
+    return {
+        r["substitutions"][parent]: [(c["name"], c["minValue"], c["maxValue"]) for c in r["conditionSets"][0]["conditions"]]
+        for r in rules_of(package)
+        if parent in (r.get("substitutions") or {})
+    }
+
+
+def test_g3_4_the_names_stay_after_a_delete_and_a_round_trip(tmp_path):
+    one = imported(tmp_path / "one")
+    write_bracket(one, "dollar", {"Weight": (300, 400)})  # varAlt02
+    out1 = tmp_path / "out1.glyphs"
+    export_to(one, out1)
+    two = imported(tmp_path / "two", source=out1, name="HiveTest.glyphs")
+    assert ranges(two, "dollar") == {
+        "dollar.BRACKET.varAlt01": [("Weight", 600, 900)],
+        "dollar.BRACKET.varAlt02": [("Weight", 300, 400)],
+    }
+    delete_bracket(two, "dollar.BRACKET.varAlt01")
+    made = write_bracket(two, "dollar", {"Weight": (450, 550)})
+    assert made == "dollar.BRACKET.varAlt01"  # the first free name
+    out2 = tmp_path / "out2.glyphs"
+    export_to(two, out2)
+    three = imported(tmp_path / "three", source=out2, name="HiveTest.glyphs")
+    assert ranges(three, "dollar") == {
+        "dollar.BRACKET.varAlt01": [("Weight", 450, 550)],
+        "dollar.BRACKET.varAlt02": [("Weight", 300, 400)],
+    }
+    # Exported again unchanged: the same file.
+    out3 = tmp_path / "out3.glyphs"
+    export_to(three, out3)
+    assert out3.read_bytes() == out2.read_bytes()
