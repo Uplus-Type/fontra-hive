@@ -11,7 +11,9 @@ Glyphs and read back.
   fontra-glyphs reads it back as a source of H at Weight 600 with the same
   drawing; the import of Hive keeps it, and exports it again the same.
 - HiveBorn (born in Hive, two axes, no template): A gets a source at
-  Weight 400, Width 0: a brace layer ``{400,0}``.
+  Weight 400, Width 0: a brace layer ``{400,0}``; read back by Hive's
+  import, at its place (fontra-glyphs alone loses the place of a glyph's
+  only brace layer in a font of two axes; the import pass puts it back).
 - The smart glyphs of the inventory (§ 5.1): a glyph with a glyph axis
   whose sources are at its two poles is written with its smart axis and
   read back; a source between the poles is refused (fontra-glyphs), and
@@ -165,11 +167,53 @@ def test_a_brace_layer_made_in_a_font_born_in_hive(tmp_path):
     (layer,) = brace_layers(raw_glyph(out, "A"))
     assert layer["name"] == "{400,0}" and layer["attr"] == {"coordinates": [400, 0]}
     keep(out, "HiveBorn-brace-A.glyphs")
-    A = read_glyph(out, "A")
-    source = next(s for s in A.sources if s.location == {"Weight": 400, "Width": 0})
-    assert unstructure(A.layers[source.layerName].glyph) == drawing
     # The sparse source of the font stays what it was: a brace layer of H.
     assert [L["attr"]["coordinates"] for L in brace_layers(raw_glyph(out, "H"))] == [[500, 0]]
+
+    # Read back by Hive's import: A's source at its place. fontra-glyphs
+    # alone loses the place of a glyph's only brace layer in a font of two
+    # axes (fixSmartComponentSourceLocationsFromGlyphs): the import pass
+    # puts it back from the file (glyphsimport.brace_location).
+    again = imported(tmp_path / "two", source=out, name="HiveBorn.glyphs")
+    A, H = read_package_glyphs(again, ["A", "H"])
+    sources = [s for s in A.sources if s.locationBase is None]
+    assert [s.location for s in sources] == [{"Weight": 400, "Width": 0}], A.sources
+    assert unstructure(A.layers[sources[0].layerName].glyph) == drawing
+    assert [s.location for s in H.sources if s.locationBase is None] == [{"Weight": 500, "Width": 0}], H.sources
+
+
+def read_package_glyphs(package, names):
+    from fontra.backends import getFileSystemBackend
+
+    async def go():
+        backend = getFileSystemBackend(package)
+        try:
+            return [await backend.getGlyph(n) for n in names]
+        finally:
+            await backend.aclose()
+
+    return run(go())
+
+
+def test_the_place_of_a_brace_layer_and_the_order_of_the_axes():
+    import types
+
+    from fontra_hive import glyphsimport as gi
+
+    axes = ["Weight", "Width"]
+    assert gi.brace_location({"attr": {"coordinates": [400, 0]}}, 3, axes) == {"Weight": 400, "Width": 0}
+    assert gi.brace_location({"name": "Light {400, 0}"}, 2, axes) == {"Weight": 400, "Width": 0}
+    assert gi.brace_location({"name": "[600]"}, 2, axes) is None
+    assert gi.brace_location({"attr": {"axisRules": [{"min": 600}]}}, 3, axes) is None
+    # fontra-glyphs keeps the axes' names as a set: the file's order comes
+    # from its axes (that of axisRules and coordinates).
+    font = types.SimpleNamespace(
+        axes=[types.SimpleNamespace(name="Weight"), types.SimpleNamespace(name="Width")],
+        axisNames={"Width", "Weight"},
+        locationByMasterID={"a": {"Weight": 150, "Width": 0}, "b": {"Weight": 850, "Width": 100}},
+    )
+    assert gi.axis_order(font) == ["Weight", "Width"]
+    assert gi._axes(font) == [("Weight", 150, 850), ("Width", 0, 100)]
 
 
 def smart_glyph(package, name, poles_only=True) -> None:
@@ -223,7 +267,8 @@ def test_a_smart_glyph_at_its_poles_is_written_and_read_back(tmp_path):
     keep(out, "HiveBorn-smart.glyphs")
     glyph = read_glyph(out, "_part.bar")
     assert [(a.name, a.minValue, a.defaultValue, a.maxValue) for a in glyph.axes] == [("Height", 0, 0, 100)]
-    assert sorted(s.location.get("Height") for s in glyph.sources) == [0, 0, 0, 100, 100, 100]
+    # Height 0 is the axis' default: fontra-glyphs may leave it out.
+    assert sorted(s.location.get("Height", 0) for s in glyph.sources) == [0, 0, 0, 100, 100, 100]
 
 
 def test_a_smart_glyph_between_its_poles_is_refused_and_said(tmp_path):

@@ -50,7 +50,9 @@ USERS = {
 
 
 def run(coro):
-    return asyncio.run(coro)
+    """A coroutine in a thread of its own: Playwright's sync API keeps an
+    event loop running in this one."""
+    return in_thread(asyncio.run, coro)
 
 
 def files_of(folder: pathlib.Path) -> dict:
@@ -134,7 +136,7 @@ def test_a_bracket_made_in_hive_goes_the_whole_way(tmp_path, page):
     from r2c_bench import body, make_manager, request, store_of
 
     imported_ = in_thread(imported, tmp_path / "main")
-    manager = make_manager(tmp_path, imported_, users=USERS)
+    manager = in_thread(make_manager, tmp_path, imported_, users=USERS)
     work = tmp_path / "made"
     shutil.copytree(imported_, work / "HiveTest.fontra")
     changes = bracket_made_in_hive(page, work / "HiveTest.fontra")
@@ -155,7 +157,7 @@ def test_a_bracket_made_in_hive_goes_the_whole_way(tmp_path, page):
         package = checkout(store, madeSha, tmp_path / "out1")
     finally:
         store.close()
-    out = in_thread(built, package, tmp_path / "work1", "glyphs")
+    out = built(package, tmp_path / "work1", "glyphs")
     A = next(g for g in glyphsdiff.load(out)["glyphs"] if g["glyphname"] == "A")
     bracketLayers = [L for L in A["layers"] if "axisRules" in (L.get("attr") or {})]
     assert [L["name"] for L in bracketLayers] == ["[500]", "[500]"]
@@ -172,9 +174,10 @@ def test_a_bracket_made_in_hive_goes_the_whole_way(tmp_path, page):
     keep(production, "HiveTest-bracket-A-production.glyphs")
     convert = tmp_path / "convert"
     convert.mkdir()
-    font = importer.convertToFontra(production, "HiveTest.glyphs", convert)
-    done = manager.importIntoNewBranch(
-        manager.rootPath / "Mutator.git", None, "main", "production", font, filename="HiveTest.glyphs"
+    font = in_thread(importer.convertToFontra, production, "HiveTest.glyphs", convert)
+    done = in_thread(
+        manager.importIntoNewBranch,
+        manager.rootPath / "Mutator.git", None, "main", "production", font, filename="HiveTest.glyphs",
     )
     assert done["branch"]["name"] == "production"
 
@@ -225,7 +228,7 @@ def test_a_bracket_made_in_hive_goes_the_whole_way(tmp_path, page):
     from fontTools.ttLib import TTFont
 
     for fmt in ("ttf", "woff2"):
-        binary = in_thread(built, package, tmp_path / f"work-{fmt}", fmt)
+        binary = built(package, tmp_path / f"work-{fmt}", fmt)
         keep(binary, f"HiveTest-bracket-A.{fmt}")
         font = TTFont(binary)
         assert NAME in font.getGlyphOrder(), fmt

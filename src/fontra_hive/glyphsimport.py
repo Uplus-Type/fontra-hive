@@ -127,6 +127,8 @@ METRICS_KEY_NAMES = {
 }
 # Glyphs 2: a bracket layer says its rule in its name ("Bold [600]", "]600]").
 BRACKET_LAYER_RE = re.compile(r".*(?P<first_bracket>[\[\]])\s*(?P<value>\d+)\s*\].*")
+# Glyphs 2: a brace layer says its place in its name ("{600, 0}").
+BRACE_LAYER_RE = re.compile(r"\{([^{}]*)\}")
 
 
 @dataclass
@@ -144,6 +146,8 @@ class ImportReport:
     # Glyphs whose bracket layers (some of them) stayed in the glyph: the
     # replacement glyph's name too long for a file.
     keptInParent: list[str] = field(default_factory=list)
+    # Brace layers whose place fontra-glyphs had lost ("glyph/layer").
+    braces: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -155,6 +159,7 @@ class ImportReport:
             "statuses": self.statuses,
             "metricsKeys": self.metricsKeys,
             "keptInParent": self.keptInParent,
+            "braces": self.braces,
             "settings": self.settings,
             "problems": self.problems,
         }
@@ -340,12 +345,40 @@ def _open_glyphs(source: pathlib.Path):
     return cls.fromPath(source)
 
 
+def axis_order(glyphs) -> list[str]:
+    """The names of the font's axes in the file's order. fontra-glyphs keeps
+    ``axisNames`` as a set (no order); its ``axes`` list is in the file's
+    order, the order of a bracket layer's ``axisRules`` and of a brace
+    layer's ``coordinates``."""
+    names = [a.name for a in getattr(glyphs, "axes", None) or [] if a.name in glyphs.axisNames]
+    return names + sorted(n for n in glyphs.axisNames if n not in names)
+
+
+def brace_location(rawLayer: dict, version: int, axisNames: list) -> dict | None:
+    """The place of a brace layer of the file, ``{axis: value}`` in design
+    coordinates (``attr.coordinates`` in Glyphs 3, ``{600, 0}`` in a layer's
+    name in Glyphs 2), or None for another layer."""
+    if version == 3:
+        values = (rawLayer.get("attr") or {}).get("coordinates")
+    else:
+        name = str(rawLayer.get("name", ""))
+        match = BRACE_LAYER_RE.search(name) if ".background" not in name else None
+        values = match.group(1).split(",") if match else None
+    if not isinstance(values, list) or not values:
+        return None
+    numbers = [number(v) for v in values]
+    if any(not isinstance(v, (int, float)) for v in numbers):
+        return None
+    return dict(zip(axisNames, numbers))
+
+
 def _axes(glyphs) -> list:
     """``[(name, minimum, maximum)]``: the font's axes in design coordinates,
-    from its masters (what glyphsLib's designspace has)."""
+    from its masters (what glyphsLib's designspace has), in the file's order
+    (:func:`axis_order`)."""
     axes = []
     locations = list(glyphs.locationByMasterID.values())
-    for name in glyphs.axisNames:
+    for name in axis_order(glyphs):
         values = [loc[name] for loc in locations if name in loc]
         if values:
             axes.append((name, min(values), max(values)))
@@ -417,6 +450,7 @@ async def apply(
         glyphMap = await font.getGlyphMap()
         customData = dict(await font.getCustomData())
         axes = _axes(glyphs)
+        axisOrder = axis_order(glyphs)
         masterIds = list(glyphs.locationByMasterID)
 
         # The colors the font uses: the twelve by index first, then the
@@ -501,7 +535,22 @@ async def apply(
                 data = source_data(glyphSource, rawLayer)
                 if data != glyphSource.customData:
                     changed = True
-                sources.append(replace(glyphSource, customData=data))
+                glyphSource = replace(glyphSource, customData=data)
+                # A brace layer: its place as the file says it. fontra-glyphs
+                # (fixSmartComponentSourceLocationsFromGlyphs) drops the place
+                # of a glyph's only brace layer in a font of two axes or more
+                # (each of its values used by that source alone), which then
+                # sits at the default.
+                place = (
+                    brace_location(rawLayer, version, axisOrder)
+                    if rawLayer is not None and not glyph.axes
+                    else None
+                )
+                if place and (glyphSource.location != place or glyphSource.locationBase is not None):
+                    glyphSource = replace(glyphSource, location=place, locationBase=None)
+                    report.braces.append(f"{name}/{glyphSource.layerName}")
+                    changed = True
+                sources.append(glyphSource)
             layers = dict(glyph.layers)
 
             # Bracket layers: a replacement glyph per range.
