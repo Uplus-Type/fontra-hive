@@ -1027,6 +1027,15 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
             }
         )
     brackets = []
+    # The Glyphs layer ids taken (audit G3-2): the parent's layers, and the
+    # bracket layers the import named. A layer id a source of a bracket made
+    # in Hive keeps is written only when it is none of these, nor one given
+    # already: else it would land on that layer (a master's) and replace it.
+    usedIds = {gi.layer_id(n, L) for n, L in glyph.layers.items()}
+    for _, replacement in replacements:
+        for entry in (replacement.customData.get(gi.BRACKET) or {}).get("layers") or []:
+            if isinstance(entry, dict):
+                usedIds.add(entry.get("layerId") or entry.get("layerName"))
     for replacementName, replacement in replacements:
         info = replacement.customData.get(gi.BRACKET) or {}
         implicit = set(info.get("implicit") or [])
@@ -1071,7 +1080,30 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
                 # The id fontra-glyphs gives the layer: the one it keeps
                 # (a bracket made in Hive has one), else its own.
                 kept = (replacement.layers[source.layerName].customData or {}).get(gi.GLYPHS_LAYER_ID)
-                layerId = kept if isinstance(kept, str) and kept else _new_layer_id(glyph.name, parentLayerName)
+                if isinstance(kept, str) and kept and kept not in usedIds:
+                    layerId = kept
+                else:
+                    layerId = _new_layer_id(glyph.name, parentLayerName)
+                    if isinstance(kept, str) and kept:
+                        problems.append(
+                            f"{replacementName}: the layer id {kept} its source keeps is taken by "
+                            f"another layer of {glyph.name}: a new one is written"
+                        )
+                    if layerId in usedIds:
+                        problems.append(f"{replacementName}: two bracket layers {name}: one left out")
+                        continue
+                    # fontra-glyphs reads the id from the layer: the new one.
+                    layer = replacement.layers[source.layerName]
+                    replacement = replace(
+                        replacement,
+                        layers={
+                            **replacement.layers,
+                            source.layerName: replace(
+                                layer, customData={**(layer.customData or {}), gi.GLYPHS_LAYER_ID: layerId}
+                            ),
+                        },
+                    )
+                usedIds.add(layerId)
                 new = True
             layers[parentLayerName] = replacement.layers[source.layerName]
             background = replacement.layers.get(source.layerName + "^background")

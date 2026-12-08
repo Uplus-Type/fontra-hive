@@ -82,3 +82,41 @@ def test_g3_1_with_its_rule_it_is_a_bracket_layer(tmp_path):
     report = export_to(package, out)
     assert [L["attr"]["axisRules"] for L in bracket_layers(raw_glyph(out, "A"))] == [[{"min": 500}]] * 2
     assert not [p for p in report.problems if name in p], report.problems
+
+
+# --- G3-2 ------------------------------------------------------------------------------
+
+M1, M2 = "8E2B1C40-0D5A-4C7E-9F10-1A2B3C4D5E01", "8E2B1C40-0D5A-4C7E-9F10-1A2B3C4D5E02"
+
+
+def ids_to(*ids):
+    """An edit of the bracket glyph: its layers keep these Glyphs layer ids."""
+
+    def edit(glyph):
+        for source, layerId in zip(glyph["sources"], ids):
+            glyph["layers"][source["layerName"]]["customData"][bs.GLYPHS_LAYER_ID] = layerId
+
+    return edit
+
+
+def test_g3_2_a_layer_id_of_a_master_never_replaces_the_master(tmp_path):
+    package = imported(tmp_path / "p")
+    name = write_bracket(package, "A", {"Weight": (500, 900)}, edit=ids_to(M1, M2))
+    out = tmp_path / "out.glyphs"
+    report = export_to(package, out)
+    A = raw_glyph(out, "A")
+    ids = [L["layerId"] for L in A["layers"]]
+    assert len(ids) == len(set(ids)), ids
+    masters = [L for L in A["layers"] if L["layerId"] in (M1, M2)]
+    assert len(masters) == 2 and all("axisRules" not in (L.get("attr") or {}) for L in masters)
+    assert len(bracket_layers(A)) == 2
+    assert len([p for p in report.problems if name in p and "layer id" in p]) == 2, report.problems
+
+
+def test_g3_2_two_sources_with_one_id_are_two_layers(tmp_path):
+    package = imported(tmp_path / "p")
+    write_bracket(package, "A", {"Weight": (500, 900)}, edit=ids_to("SAME-ID", "SAME-ID"))
+    out = tmp_path / "out.glyphs"
+    export_to(package, out)
+    layers = bracket_layers(raw_glyph(out, "A"))
+    assert len(layers) == 2 and len({L["layerId"] for L in layers}) == 2
