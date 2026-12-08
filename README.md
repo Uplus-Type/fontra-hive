@@ -426,15 +426,19 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   width, width has the last word; half values round up; "out of sync" is a gap
   above 0.5. A cycle (X → Y → X) is refused and named; a glyph the font does
   not have is named; so are a number a key says or gives beyond 1,000,000
-  units (`MAX_UNITS`), a drawing beyond 10⁹ units, and a chain of more than
-  100 glyphs following one another (`MAX_CHAIN`). Whatever else stops the
+  units (`MAX_UNITS`), a drawing beyond 10⁹ units, a chain of more than
+  100 glyphs following one another (`MAX_CHAIN`), and a key longer than 256
+  characters, spaces included (`MAX_KEY_CHARACTERS`). The sentences quote a
+  key, and the glyph it names, on 40 characters at most. Whatever else stops the
   calculation of one glyph is said for that glyph: the others are calculated. The panel's *Update metrics* does the selected glyph or the
   glyphs of the text (one undo each, as one edit); *the whole font…* shows how
   many glyphs do not follow their keys, then the server does them in one commit
   in your name (`Update metrics: N glyphs`, `Hive-Glyphs:` up to 200 names),
   which Font history can restore. `GET /api/hive/projects/{name}/metrics
   ?branch=&glyphs=` (read; `glyphs` a JSON list of at most 300 names) says
-  what does not follow; `POST …/metrics/update?branch=` (edit; not on a
+  what does not follow (each key cut at 40 characters; at most 4 MB,
+  `MAX_ANSWER_BYTES`: the glyphs beyond are counted, not listed; written in
+  the history's thread, the event loop only sends it); `POST …/metrics/update?branch=` (edit; not on a
   branch that follows a remote) writes it. Both look at the font as committed:
   edits not yet saved are not seen, and asking commits nothing (the panel
   asks 600 ms after each pause; `glyphs-file` neither); *Update metrics* of

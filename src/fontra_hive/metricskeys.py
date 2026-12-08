@@ -52,6 +52,7 @@ Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -79,19 +80,38 @@ MAX_MEASURED = 1e9
 # beyond, refused and named, never followed to the end of the stack.
 MAX_CHAIN = 100
 CHAIN_TOO_LONG = "Chain too long"
-# How much of a key the sentences quote.
+# How much of a key, or of the glyph it names, the answer and the sentences
+# quote (audit G2-R2: never the whole text, once per source and per side).
 QUOTED_CHARACTERS = 40
+# The longest key Hive applies (Jérémie, 8 Dec 2026): beyond, it is refused
+# and quoted, like any key Hive does not understand (audit G2-R2).
+MAX_KEY_CHARACTERS = 256
+# How much of another sentence one sentence carries ("X cannot be
+# calculated (…)"): a chain of glyphs that cannot be calculated never nests
+# its sentences without end.
+MAX_INNER_SENTENCE = 200
+# The most one answer of GET …/metrics weighs, in bytes of JSON, whatever
+# the number of sources and the names in the font (audit G2-R2): the glyphs
+# beyond are counted, not listed. Shared between the lists of the answer.
+MAX_ANSWER_BYTES = 4_000_000
 
 
 class KeyNotUnderstood(ValueError):
     pass
 
 
+def _cut(text: str, characters: int = QUOTED_CHARACTERS) -> str:
+    """``text`` cut at ``characters`` (an ellipsis says it was): how the
+    answer gives a key."""
+    if len(text) > characters:
+        text = text[: characters - 1] + "…"
+    return text
+
+
 def _quoted(text: str) -> str:
-    """A key as the sentences quote it: at most :data:`QUOTED_CHARACTERS`."""
-    if len(text) > QUOTED_CHARACTERS:
-        text = text[: QUOTED_CHARACTERS - 1] + "…"
-    return repr(text)
+    """A key, or the glyph it names, as the sentences quote it: at most
+    :data:`QUOTED_CHARACTERS`."""
+    return repr(_cut(text))
 
 
 def _in_range(text: str, value: float) -> float:
@@ -143,17 +163,29 @@ class Key:
 
 def parse_key(text: Any) -> Key:
     """The key of ``text``; :class:`KeyNotUnderstood` for what Glyphs'
-    syntax, as far as Hive knows it, does not say."""
+    syntax, as far as Hive knows it, does not say, and for a key longer
+    than :data:`MAX_KEY_CHARACTERS` (spaces included: ``=H`` followed by
+    spaces is no shorter for the answer that quotes it). Whatever the key,
+    the sentence quotes it on :data:`QUOTED_CHARACTERS` at most."""
+    key = _parse_key(text)
+    if len(text) > MAX_KEY_CHARACTERS:
+        raise KeyNotUnderstood(
+            f"{_quoted(text)} is too long: a key has at most {MAX_KEY_CHARACTERS} characters"
+        )
+    return key
+
+
+def _parse_key(text: Any) -> Key:
     if not isinstance(text, str):
         raise KeyNotUnderstood("A key is a text")
     raw = text.strip()
     if not raw.startswith("="):
-        raise KeyNotUnderstood(f"{text!r} does not start with =")
+        raise KeyNotUnderstood(f"{_quoted(text)} does not start with =")
     local = raw.startswith("==")
     body = raw[2:] if local else raw[1:]
     body = body.strip()
     if not body:
-        raise KeyNotUnderstood(f"{text!r} names nothing")
+        raise KeyNotUnderstood(f"{_quoted(text)} names nothing")
     if _NUMBER.match(body):
         return Key(raw, local, "number", number=_in_range(raw, float(body)))
     kind = "glyph"
@@ -162,10 +194,10 @@ def parse_key(text: Any) -> Key:
         body = body[1:].strip()
     match = _REFERENCE.match(body)
     if not match:
-        raise KeyNotUnderstood(f"{text!r} is not a form Hive knows")
+        raise KeyNotUnderstood(f"{_quoted(text)} is not a form Hive knows")
     name, op, operand = match["name"], match["op"], match["operand"]
     if name[0].isdigit():  # a glyph's name never starts with a digit: "=40+10" is no key
-        raise KeyNotUnderstood(f"{text!r} is not a form Hive knows")
+        raise KeyNotUnderstood(f"{_quoted(text)} is not a form Hive knows")
     if op == "/" and operand is not None and float(operand) == 0:
         raise KeyNotUnderstood(f"{_quoted(text)} divides by zero")
     whole = body if _WHOLE.match(body) else None
@@ -408,23 +440,23 @@ class Calculator:
         key = parse_key(text)
         if key.local and not fromSource:
             raise KeyNotUnderstood(
-                f"{text} is the key of one layer: it belongs on a source, not on the glyph"
+                f"{_quoted(text)} is the key of one layer: it belongs on a source, not on the glyph"
             )
         if side != "width" and measured.empty:
             raise KeyNotUnderstood(f"{name} has no outline: only its width can follow a key")
         if key.kind == "number":
             return round_half_up(key.number)
         if key.kind == "opposite" and side == "width":
-            raise KeyNotUnderstood(f"{text}: a width has no opposite side")
+            raise KeyNotUnderstood(f"{_quoted(text)}: a width has no opposite side")
         known = self._known()
         reference = key.references(known)
         if reference == name:
-            raise KeyNotUnderstood(f"Cycle: {name} → {name}")
+            raise KeyNotUnderstood(f"Cycle: {_quoted(name)} → {_quoted(name)}")
         if reference in stack or any(reference == s for s in stack):
             path = list(stack[stack.index(reference) :]) + [name, reference]
-            raise KeyNotUnderstood("Cycle: " + " → ".join(path))
+            raise KeyNotUnderstood("Cycle: " + " → ".join(_quoted(n) for n in path))
         if not self.provider.known(reference):
-            raise KeyNotUnderstood(f"{reference} is not in the font")
+            raise KeyNotUnderstood(f"{_quoted(reference)} is not in the font")
         if len(stack) + 1 >= MAX_CHAIN:
             # Followed by a stack of calls: bounded, never to its end.
             raise KeyNotUnderstood(
@@ -433,16 +465,18 @@ class Calculator:
             )
         other = await self.settle(reference, location, stack + (name,))
         if other.missing:
-            raise KeyNotUnderstood(f"{reference} is not in the font")
+            raise KeyNotUnderstood(f"{_quoted(reference)} is not in the font")
         if other.failed:
             first = next((s.problem for s in other.sides.values() if s.problem), "")
             if first.startswith(("Cycle", CHAIN_TOO_LONG)):
                 raise KeyNotUnderstood(first)
-            raise KeyNotUnderstood(f"{reference} cannot be calculated ({first})")
+            raise KeyNotUnderstood(
+                f"{_quoted(reference)} cannot be calculated ({_cut(first, MAX_INNER_SENTENCE)})"
+            )
         takes = side if key.kind == "glyph" else {"left": "right", "right": "left"}[side]
         value = other.after.side(takes)
         if value is None:
-            raise KeyNotUnderstood(f"{reference} has no outline: it has no side bearing")
+            raise KeyNotUnderstood(f"{_quoted(reference)} has no outline: it has no side bearing")
         op, operand = key.operation(known)
         return round_half_up(_in_range(text, _operate(value, op, operand)))
 
@@ -480,7 +514,7 @@ class LayerChange:
             "dx": _num(self.dx),
             "xAdvance": _num(self.xAdvance),
             "sides": {
-                side: {"key": s.key, "now": _num(s.now), "target": _num(s.target)}
+                side: {"key": _cut(s.key), "now": _num(s.now), "target": _num(s.target)}
                 for side, s in self.sides.items()
                 if not s.inSync
             },
@@ -498,19 +532,49 @@ class Report:
     def glyphs(self) -> list[str]:
         return list(self.changes)
 
-    def as_json(self, limit: int = MAX_LISTED) -> dict:
+    def as_json(self, limit: int = MAX_LISTED, budget: int = MAX_ANSWER_BYTES) -> dict:
+        """The answer: at most ``limit`` entries of each list, and at most
+        ``budget`` bytes of JSON in all (5/8 for the glyphs out of sync,
+        2/8 for the problems, 1/8 for the notes). A glyph is listed with
+        all its layers or not at all; what is not listed is counted."""
         names = self.glyphs
-        return {
-            "checked": self.checked,
-            "outOfSync": [
+        outOfSync = _within(
+            (
                 {"glyph": name, "layers": [c.as_json() for c in self.changes[name]]}
                 for name in names[:limit]
-            ],
+            ),
+            budget * 5 // 8,
+        )
+        problems = _within((_shown(p) for p in self.problems[:limit]), budget * 2 // 8)
+        notes = _within((dict(n) for n in self.notes[:limit]), budget // 8)
+        return {
+            "checked": self.checked,
+            "outOfSync": outOfSync,
             "outOfSyncCount": len(names),
-            "problems": self.problems[:limit],
+            "problems": problems,
             "problemsCount": len(self.problems),
-            "notes": self.notes[:limit],
+            "notes": notes,
         }
+
+
+def _within(entries, budget: int) -> list:
+    """The first ``entries`` whose JSON fits in ``budget`` bytes together;
+    the first that does not fit ends the list."""
+    listed = []
+    for entry in entries:
+        size = len(json.dumps(entry)) + 2
+        if size > budget:
+            break
+        budget -= size
+        listed.append(entry)
+    return listed
+
+
+def _shown(problem: dict) -> dict:
+    """A problem as the answer gives it: its key cut (the sentence quotes
+    it already)."""
+    key = problem.get("key")
+    return {**problem, "key": _cut(key) if isinstance(key, str) else key}
 
 
 def _num(value):

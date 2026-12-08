@@ -3641,7 +3641,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
 
         Computed in the history's executor (HistoryWork: its limit per
         person, 429 beyond; identical requests shared; METRICS_SECONDS),
-        never in the pool of push, pull, import and Try (audit G2-3)."""
+        never in the pool of push, pull, import and Try (audit G2-3). The
+        answer is written there too, as bytes, and weighs at most
+        :data:`metricskeys.MAX_ANSWER_BYTES`: the event loop only sends it
+        (audit G2-R2)."""
         from . import metricskeys
 
         name = request.match_info["name"]
@@ -3669,18 +3672,19 @@ class DevHiveProjectManager(CommentRoutesMixin):
         if head is None:
             raise web.HTTPNotFound(text=f"No branch {branch!r}.")
         try:
-            report = await self.historyWork.run(
+            body = await self.historyWork.run(
                 _person(access),
-                ("metrics", str(repoPath), head, None if asked is None else tuple(asked)),
-                _metricsReport,
+                ("metrics", str(repoPath), branch, head, None if asked is None else tuple(asked)),
+                _metricsAnswer,
                 repoPath,
+                branch,
                 head,
                 asked,
                 timeout=METRICS_SECONDS,
             )
         except TooLong:
             raise web.HTTPServiceUnavailable(text=METRICS_TOO_LONG)
-        return web.json_response({"branch": branch, "head": head, **report.as_json()})
+        return web.Response(body=body, content_type="application/json")
 
     async def metricsUpdateHandler(self, request: web.Request) -> web.Response:
         """*Update metrics* for the whole font (``?branch=``): every glyph
@@ -4063,10 +4067,11 @@ def _combinationsRefusal(repoPath, head: str) -> str | None:
     return export.combinations_refusal(_fontDataAt(repoPath, head))
 
 
-def _metricsReport(repoPath, head: str, asked: list[str] | None):
+def _metricsAnswer(repoPath, branch: str, head: str, asked: list[str] | None) -> bytes:
     """The body of :meth:`DevHiveProjectManager.metricsHandler`, run in a
     thread (the history's executor): the report of ``asked`` (None: every
-    glyph that has a key) at ``head``."""
+    glyph that has a key) at ``head``, as the JSON the route sends (bounded:
+    :data:`metricskeys.MAX_ANSWER_BYTES`; audit G2-R2)."""
     from . import metricskeys
 
     store = GitRepoStore.open(repoPath)
@@ -4074,7 +4079,7 @@ def _metricsReport(repoPath, head: str, asked: list[str] | None):
         report, _ = metricskeys.compute(store, head, asked)
     finally:
         store.close()
-    return report
+    return json.dumps({"branch": branch, "head": head, **report.as_json()}).encode("utf-8")
 
 
 def _metricsChanges(repoPath, head: str):
