@@ -1396,6 +1396,15 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       );
     } else if (this.preview.loading) {
       nodes.push(el("div", { class: "note" }, ["Looking at the keys of the whole font…"]));
+    } else if (this.preview.result !== undefined) {
+      // What the update of the whole font did: kept with a Close until the
+      // designer closes it or changes glyph (the selection resets it).
+      nodes.push(
+        el("div", { class: "note metrics-note metrics-result" }, [this.preview.result]),
+        el("div", { class: "row" }, [
+          el("button", { class: "font-result-close", onclick: () => this.cancelPreview() }, ["Close"]),
+        ])
+      );
     } else {
       const answer = this.preview.answer;
       const count = answer.outOfSyncCount || 0;
@@ -1544,13 +1553,16 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       const response = await fetch(this.apiURL("metrics/update"), { method: "POST" });
       if (!response.ok) throw new Error((await response.text()) || response.statusText);
       const answer = await response.json();
-      this.metricsNote = answer.changed
-        ? `${answer.result} It is the last line of Font history, where Restore brings it back.`
-        : answer.result;
+      this.metricsNote = "";
+      this.preview = {
+        result: answer.changed
+          ? `${answer.result} It is the last line of Font history, where Restore brings it back.`
+          : answer.result,
+      };
     } catch (error) {
       this.showProblem(`Not changed: ${error.message || error}`);
+      this.preview = null;
     }
-    this.preview = null;
     this.scheduleMetrics();
     this.scheduleRender();
   }
