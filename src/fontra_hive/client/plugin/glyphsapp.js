@@ -772,6 +772,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.metricsPending = Promise.resolve();
     this.metricsResolve = null;
     this.metricsNote = ""; // what the last Update metrics did
+    this.fontResult = ""; // what the whole-font preview or update said: a line, no button
     this.preview = null; // the whole-font preview: {loading} | {answer}
 
     const shadow = this.attachShadow({ mode: "open" });
@@ -792,6 +793,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     settings?.addKeyListener(["selectedGlyphName"], () => {
       this.preview = null;
       this.metricsNote = "";
+      this.fontResult = "";
       this.scheduleRender();
       this.scheduleMetrics();
     });
@@ -1391,6 +1393,9 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   fontMetricsBlock(refusal) {
     const nodes = [];
     if (!this.preview) {
+      // What the whole font just said stays as an information line, with
+      // the button shown again under it; the next glyph or selection clears it.
+      if (this.fontResult) nodes.push(el("div", { class: "note metrics-note font-result" }, [this.fontResult]));
       nodes.push(
         el("div", { class: "row" }, [
           el("button", { class: "font-preview", disabled: !!refusal, onclick: () => this.previewFont() }, ["Update metrics: the whole font…"]),
@@ -1398,15 +1403,6 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       );
     } else if (this.preview.loading) {
       nodes.push(el("div", { class: "note" }, ["Looking at the keys of the whole font…"]));
-    } else if (this.preview.result !== undefined) {
-      // What the update of the whole font did: kept with a Close until the
-      // designer closes it or changes glyph (the selection resets it).
-      nodes.push(
-        el("div", { class: "note metrics-note metrics-result" }, [this.preview.result]),
-        el("div", { class: "row" }, [
-          el("button", { class: "font-result-close", onclick: () => this.cancelPreview() }, ["Close"]),
-        ])
-      );
     } else {
       const answer = this.preview.answer;
       const count = answer.outOfSyncCount || 0;
@@ -1432,7 +1428,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
                 [`Update ${count} glyph${count === 1 ? "" : "s"} as a batch`]
               )
             : null,
-          el("button", { class: "font-cancel", onclick: () => this.cancelPreview() }, [count ? "Cancel" : "Close"]),
+          el("button", { class: "font-cancel", onclick: () => this.cancelPreview() }, ["Cancel"]),
         ])
       );
     }
@@ -1532,10 +1528,20 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   async previewFont() {
     this.showProblem("");
     this.metricsNote = "";
+    this.fontResult = "";
     this.preview = { loading: true };
     this.scheduleRender();
     try {
-      this.preview = { answer: await this.fetchMetrics(null) };
+      const answer = await this.fetchMetrics(null);
+      if (answer.outOfSyncCount) {
+        this.preview = { answer };
+      } else {
+        // Nothing to update: say so as a line, no button to close.
+        this.preview = null;
+        this.fontResult = answer.problemsCount
+          ? `${previewSentence(answer)} ${answer.problemsCount} key${answer.problemsCount === 1 ? "" : "s"} Hive cannot apply stay as they are.`
+          : previewSentence(answer);
+      }
     } catch (error) {
       this.preview = null;
       this.showProblem(`Not looked at: ${error.message || error}`);
@@ -1556,15 +1562,13 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       if (!response.ok) throw new Error((await response.text()) || response.statusText);
       const answer = await response.json();
       this.metricsNote = "";
-      this.preview = {
-        result: answer.changed
-          ? `${answer.result} It is the last line of Font history, where Restore brings it back.`
-          : answer.result,
-      };
+      this.fontResult = answer.changed
+        ? `${answer.result} It is the last line of Font history, where Restore brings it back.`
+        : answer.result;
     } catch (error) {
       this.showProblem(`Not changed: ${error.message || error}`);
-      this.preview = null;
     }
+    this.preview = null;
     this.scheduleMetrics();
     this.scheduleRender();
   }
