@@ -3821,7 +3821,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 if head is None:
                     raise web.HTTPNotFound(text=f"No branch {branch!r}.")
                 try:
-                    changes, report = await self.historyWork.run(
+                    changes, report, reads = await self.historyWork.run(
                         _person(access),
                         ("metrics-update", str(repoPath), head),
                         _metricsChanges,
@@ -3852,10 +3852,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
                         message=message,
                         author=_author(access, self.author),
                         expectedHead=head,
-                        # What went first and wrote none of its glyphs: on
-                        # top of it as computed (the final verification's
-                        # note).
+                        # What went first and wrote none of its glyphs, nor
+                        # any it read: on top of it as computed (the final
+                        # verification's note, audit G2-V1).
                         unlessTouched=True,
+                        reads=reads,
                     )
                     break
                 except RefMovedError:
@@ -3886,6 +3887,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         author: Signature,
         expectedHead: str,
         unlessTouched: bool = False,
+        reads: frozenset[str] = frozenset(),
     ) -> str:
         """The commit of *Update metrics*, *Restore* or *Restore font*,
         against ``expectedHead`` (the head the changes were computed on;
@@ -3899,7 +3901,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
         whose waiting edits go first (audit G2-F3); a backend closed
         meanwhile refuses (:class:`RefMovedError`: compute again).
         ``unlessTouched`` (*Update metrics*): a branch that moved without
-        touching any file of ``changes`` takes them on its new head, not
+        touching any file of ``changes``, nor any of ``reads`` (what they
+        were computed from, audit G2-V1), takes them on its new head, not
         computed again."""
         backend = self._openBackend(repoPath, branch)
         if backend is not None:
@@ -3909,6 +3912,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 author=author,
                 expected_head=expectedHead,
                 unless_touched=unlessTouched,
+                reads=reads,
             )
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -3921,6 +3925,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             author,
             expectedHead,
             unlessTouched,
+            reads,
         )
 
     async def glyphOutlineHandler(self, request: web.Request) -> web.Response:
@@ -4237,12 +4242,14 @@ def _metricsAnswer(repoPath, branch: str, head: str, asked: list[str] | None) ->
 
 
 def _commitInAThread(
-    repoPath, branch, changes, message, author, expectedHead, unlessTouched=False
+    repoPath, branch, changes, message, author, expectedHead, unlessTouched=False,
+    reads=frozenset(),
 ) -> str:
     """A gesture's commit when no font is open on the branch: in a commit
     thread, with a repository object of its own (dulwich's are not shared
     between threads). ``unlessTouched``: on a head that moved without
-    touching ``changes``, committed there (:func:`backend_git.untouched`)."""
+    touching ``changes`` nor ``reads`` (what they were computed from, audit
+    G2-V1), committed there (:func:`backend_git.untouched`)."""
     store = GitRepoStore.open(repoPath)
     try:
         expected = expectedHead
@@ -4252,7 +4259,9 @@ def _commitInAThread(
                     changes, branch=branch, message=message, author=author, expected_head=expected
                 )
             except RefMovedError as error:
-                if not (unlessTouched and untouched(store, expected, error.actual, changes)):
+                if not (
+                    unlessTouched and untouched(store, expected, error.actual, changes, reads)
+                ):
                     raise
                 expected = error.actual
         raise RefMovedError(branch, expected, store.head(branch))
@@ -4318,14 +4327,16 @@ def _commitMergeInAThread(
 
 
 def _metricsChanges(repoPath, head: str):
-    """What *Update metrics* writes at ``head``, ``(changes, report)``; run
+    """What *Update metrics* writes at ``head``, ``(changes, report,
+    reads)``, ``reads`` the files it was computed from (audit G2-V1); run
     in a thread (the history's executor)."""
     from . import metricskeys
 
     store = GitRepoStore.open(repoPath)
     try:
         report, provider = metricskeys.compute(store, head)
-        return metricskeys.glyph_changes(provider, report), report
+        changes = metricskeys.glyph_changes(provider, report)
+        return changes, report, provider.read_paths(report)
     finally:
         store.close()
 

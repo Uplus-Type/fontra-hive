@@ -269,6 +269,7 @@ class GitFontraBackend(FontraBackend):
         merge_parents: tuple[str, ...] | list[str] = (),
         advance_to: str | None = None,
         unless_touched: bool = False,
+        reads: frozenset[str] | set[str] = frozenset(),
     ) -> str:
         """Commit the ``changes`` of a gesture of the server (*Update
         metrics*, *Restore*, *Restore font*, a merge into this branch, a
@@ -294,6 +295,10 @@ class GitFontraBackend(FontraBackend):
         branch without touching any file of ``changes``, they are committed
         on the new head rather than computed again (*Update metrics*: the
         files it writes are whole glyphs nobody changed meanwhile).
+        ``reads``: the files the changes were computed from (*Update
+        metrics*: the glyphs the keys follow, ``font-data.json``); one of
+        them changed meanwhile is as one of ``changes``: compute again
+        (audit G2-V1).
 
         A backend that is closing or closed (its font closed meanwhile)
         refuses: :class:`BackendClosedError`, a :class:`RefMovedError`, and
@@ -321,6 +326,7 @@ class GitFontraBackend(FontraBackend):
             merge_parents=tuple(merge_parents),
             advance_to=advance_to,
             unless_touched=unless_touched,
+            reads=reads,
         )
         self._start_job(outside=outside)
         job = self._job
@@ -368,7 +374,7 @@ class GitFontraBackend(FontraBackend):
         if outside.expected is not None and actual != outside.expected:
             if not (
                 outside.unless_touched
-                and untouched(store, outside.expected, actual, outside.changes)
+                and untouched(store, outside.expected, actual, outside.changes, outside.reads)
             ):
                 outside.moved = actual  # what waited, or someone else: compute again
                 return
@@ -401,7 +407,7 @@ class GitFontraBackend(FontraBackend):
                 except RefMovedError as e:
                     if outside.expected is not None and not (
                         outside.unless_touched
-                        and untouched(store, actual, e.actual, outside.changes)
+                        and untouched(store, actual, e.actual, outside.changes, outside.reads)
                     ):
                         outside.moved = e.actual
                         return
@@ -914,7 +920,7 @@ class _Outside:
 
     def __init__(
         self, changes, message, author, expected, *, merge_parents=(), advance_to=None,
-        unless_touched=False,
+        unless_touched=False, reads=frozenset(),
     ):
         self.changes: dict[str, bytes | None] = changes
         self.message: str = message
@@ -923,6 +929,7 @@ class _Outside:
         self.merge_parents: tuple[str, ...] = tuple(merge_parents)
         self.advance_to: str | None = advance_to
         self.unless_touched: bool = unless_touched
+        self.reads = reads  # a set of paths, maybe with ``alike`` (untouched)
         self.head: str | None = None
         self.moved: str | None = None
         self.error: Exception | None = None
@@ -966,15 +973,37 @@ def _components_at(
 
 
 def untouched(
-    store: GitRepoStore, before: str | None, after: str | None, changes
+    store: GitRepoStore, before: str | None, after: str | None, changes, reads=()
 ) -> bool:
     """Whether the branch went from ``before`` to ``after`` without changing
-    any path of ``changes`` (a gesture committed on the new head as it is).
-    False when either is missing, or ``after`` does not descend from
-    ``before``."""
+    any path of ``changes``, nor any path of ``reads`` (the files the
+    changes were computed from: audit G2-V1; ``reads.alike(path, before,
+    after)``, when it has it, says a change that left what was read as it
+    was): a gesture committed on the new head as it is. False when either is missing, or ``after`` does not
+    descend from ``before``."""
     if before is None or after is None or not store.is_ancestor(before, after):
         return False
-    return not any(change.path in changes for change in store.diff(before, after))
+    alike = getattr(reads, "alike", None)
+    for change in store.diff(before, after):
+        if change.path in changes:
+            return False
+        if change.path in reads:
+            # What was read of it may be as it was (``reads.alike``: the
+            # custom data of a reference, for *Update metrics*).
+            if alike is None or not alike(
+                change.path,
+                _file_at(store, before, change.path),
+                _file_at(store, after, change.path),
+            ):
+                return False
+    return True
+
+
+def _file_at(store: GitRepoStore, sha: str, path: str) -> bytes | None:
+    try:
+        return store.read_file(sha, path)
+    except KeyError:
+        return None
 
 
 def _settle(future: asyncio.Future | None) -> None:

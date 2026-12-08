@@ -86,6 +86,11 @@ QUOTED_CHARACTERS = 40
 # The longest key Hive applies (Jérémie, 8 Dec 2026): beyond, it is refused
 # and quoted, like any key Hive does not understand (audit G2-R2).
 MAX_KEY_CHARACTERS = 256
+# The most glyphs one glyph is drawn from (itself and its components, at any
+# depth) that *Update metrics* notes as read (audit G2-V1).
+MAX_DRAWN_FROM = 10_000
+# The file of the axes and the sources (fontra_hive.versionglyph.FONT_DATA).
+FONT_DATA = "font-data.json"
 # How much of another sentence one sentence carries ("X cannot be
 # calculated (…)"): a chain of glyphs that cannot be calculated never nests
 # its sentences without end.
@@ -289,6 +294,9 @@ class Settled:
     after: Measured | None = None
     sides: dict[str, Side] = field(default_factory=dict)
     note: str | None = None  # why nothing was calculated (an italic source…)
+    # The glyphs whose files this result was calculated from: the glyph, its
+    # components, and what its keys follow, at any depth (audit G2-V1).
+    reads: set[str] = field(default_factory=set)
 
     @property
     def problems(self) -> list[tuple[str, Side]]:
@@ -348,6 +356,12 @@ class Provider:
     async def measure(self, name: str, location: tuple) -> Measured | None:  # pragma: no cover
         raise NotImplementedError
 
+    async def drawn_from(self, name: str) -> set[str]:
+        """The glyphs whose files the measure of ``name`` reads: itself and
+        its components, at any depth (audit G2-V1). A table answers
+        ``{name}``."""
+        return {name}
+
 
 def _location_key(location: dict | tuple) -> tuple:
     return tuple(sorted(dict(location).items())) if not isinstance(location, tuple) else location
@@ -406,6 +420,7 @@ class Calculator:
         else:
             keys = await self.keys_at(name, location)
         result = Settled(name, measured=measured)
+        result.reads |= await self.provider.drawn_from(name)
         self._settled[cacheKey] = result  # a cycle meets this one, not a loop
         if not _measurable(measured):
             # A drawing or a width beyond any font (or not a number): not
@@ -426,7 +441,9 @@ class Calculator:
             entry = Side(text, now)
             result.sides[side] = entry
             try:
-                entry.target = await self._target(name, side, text, fromSource, location, stack, measured)
+                entry.target = await self._target(
+                    name, side, text, fromSource, location, stack, measured, result.reads
+                )
             except KeyNotUnderstood as error:
                 entry.problem = str(error)
             except (ArithmeticError, ValueError):
@@ -436,7 +453,9 @@ class Calculator:
         result.after = apply_targets(measured, targets)
         return result
 
-    async def _target(self, name, side, text, fromSource, location, stack, measured) -> float:
+    async def _target(
+        self, name, side, text, fromSource, location, stack, measured, reads=None
+    ) -> float:
         key = parse_key(text)
         if key.local and not fromSource:
             raise KeyNotUnderstood(
@@ -473,6 +492,10 @@ class Calculator:
             raise KeyNotUnderstood(
                 f"{_quoted(reference)} cannot be calculated ({_cut(first, MAX_INNER_SENTENCE)})"
             )
+        if reads is not None:
+            # What this side was calculated from (audit G2-V1).
+            reads.add(reference)
+            reads |= other.reads
         takes = side if key.kind == "glyph" else {"left": "right", "right": "left"}[side]
         value = other.after.side(takes)
         if value is None:
@@ -534,6 +557,11 @@ class Report:
     changes: dict[str, list[LayerChange]] = field(default_factory=dict)
     problems: list[dict] = field(default_factory=list)
     notes: list[dict] = field(default_factory=list)
+    # The glyphs whose files the calculated sources were calculated from
+    # (those written, those that follow their keys already): what *Update
+    # metrics* read. A glyph whose keys cannot be applied is not in it (it
+    # is left as it is, and said): audit G2-V1.
+    reads: set[str] = field(default_factory=set)
 
     @property
     def glyphs(self) -> list[str]:
@@ -644,6 +672,9 @@ async def build_report(provider: Provider, names, calculator: Calculator | None 
                 continue
             if settled.missing:
                 continue
+            if any(entry.target is not None for entry in settled.sides.values()):
+                # A side calculated: what it was calculated from was read.
+                report.reads |= settled.reads
             for side, entry in settled.sides.items():
                 if entry.problem:
                     report.problems.append(
@@ -687,6 +718,7 @@ class StoreProvider(Provider):
         self.fontInstancer.glyphError = lambda message: None
         self.paths = {glyph_name(p): p for p in store.list_tree(sha) if is_glyph_path(p)}
         self._measured: dict[tuple, Measured | None] = {}
+        self._drawnFrom: dict[str, set[str]] = {}
 
     def known(self, name: str) -> bool:
         return name in self.paths
@@ -757,6 +789,38 @@ class StoreProvider(Provider):
         self._measured[key] = measured
         return measured
 
+    async def drawn_from(self, name: str) -> set[str]:
+        """``name`` and its components at any depth, as the files of the
+        commit say (a component the commit does not have is named too: a
+        glyph added under that name changes the drawing)."""
+        found = self._drawnFrom.get(name)
+        if found is not None:
+            return found
+        found, todo = set(), [name]
+        while todo and len(found) < MAX_DRAWN_FROM:
+            current = todo.pop()
+            if current in found:
+                continue
+            found.add(current)
+            glyphInstancer = await self._instancer(current)
+            if glyphInstancer is None:
+                continue
+            for layer in glyphInstancer.glyph.layers.values():
+                for component in layer.glyph.components:
+                    if component.name not in found:
+                        todo.append(component.name)
+        self._drawnFrom[name] = found
+        return found
+
+    def read_paths(self, report: "Report") -> "ReadFiles":
+        """The files *Update metrics* read to write ``report``: the glyphs
+        of :attr:`Report.reads`, and ``font-data.json`` (the sources, their
+        places): audit G2-V1."""
+        paths = {FONT_DATA}
+        for name in report.reads:
+            paths.add(self.paths.get(name) or self.versionglyph.glyph_path(name))
+        return ReadFiles(paths)
+
     def _master_instance(self, glyphInstancer, location: dict):
         """The drawing of the layer of a source that sits exactly at
         ``location``, as it is: a master is read, not interpolated (so a
@@ -806,6 +870,58 @@ class StoreProvider(Provider):
             return Measured(None, None, width)
         xMin, _, xMax, _ = pen.bounds
         return Measured(xMin, width - xMax, width)
+
+
+class ReadFiles(frozenset):
+    """The paths of the files *Update metrics* read (audit G2-V1), and
+    :meth:`alike`: whether a change of one of them leaves what was read from
+    it as it was (:func:`fontra_hive.backend_git.untouched` asks)."""
+
+    @staticmethod
+    def alike(path: str, before: bytes | None, after: bytes | None) -> bool:
+        return for_metrics(path, before) == for_metrics(path, after)
+
+
+def for_metrics(path: str, data: bytes | None):
+    """What *Update metrics* reads of a file: of ``font-data.json``, the
+    axes and the sources; of a glyph, everything but its custom data, the
+    custom data of its layers, and that of its sources (their metrics keys
+    kept). Someone who changes another key of a reference's custom data (a
+    status, a comment) changes nothing *Update metrics* read. None: absent,
+    or not JSON (then compared as it is)."""
+    if data is None:
+        return None
+    try:
+        value = json.loads(data)
+    except ValueError:
+        return data
+    if not isinstance(value, dict):
+        return value
+    if path == FONT_DATA:
+        return {"axes": value.get("axes"), "sources": value.get("sources")}
+    value = dict(value)
+    value["customData"] = _keys_only(value.get("customData"))
+    sources = value.get("sources")
+    if isinstance(sources, list):
+        value["sources"] = [
+            {**source, "customData": _keys_only(source.get("customData"))}
+            if isinstance(source, dict)
+            else source
+            for source in sources
+        ]
+    layers = value.get("layers")
+    if isinstance(layers, dict):
+        value["layers"] = {
+            name: (layer.get("glyph") if isinstance(layer, dict) else layer)
+            for name, layer in layers.items()
+        }
+    return value
+
+
+def _keys_only(customData):
+    if not isinstance(customData, dict):
+        return None
+    return customData.get(METRICS_KEYS)
 
 
 # --- what is said of it -----------------------------------------------------------------
