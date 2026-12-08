@@ -268,6 +268,7 @@ class GitFontraBackend(FontraBackend):
         expected_head: str | None,
         merge_parents: tuple[str, ...] | list[str] = (),
         advance_to: str | None = None,
+        unless_touched: bool = False,
     ) -> str:
         """Commit the ``changes`` of a gesture of the server (*Update
         metrics*, *Restore*, *Restore font*, a merge into this branch, a
@@ -289,6 +290,10 @@ class GitFontraBackend(FontraBackend):
         commit, the branch moves to this commit, made on ``expected_head``
         by someone else (a fast-forward of a merge, a recipe's commit):
         :class:`ValueError` when it does not descend from it.
+        ``unless_touched``: when what went first (or someone else) moved the
+        branch without touching any file of ``changes``, they are committed
+        on the new head rather than computed again (*Update metrics*: the
+        files it writes are whole glyphs nobody changed meanwhile).
 
         A backend that is closing or closed (its font closed meanwhile)
         refuses: :class:`BackendClosedError`, a :class:`RefMovedError`, and
@@ -315,6 +320,7 @@ class GitFontraBackend(FontraBackend):
             expected_head,
             merge_parents=tuple(merge_parents),
             advance_to=advance_to,
+            unless_touched=unless_touched,
         )
         self._start_job(outside=outside)
         job = self._job
@@ -360,8 +366,13 @@ class GitFontraBackend(FontraBackend):
         ours = job.head if job.done else job.base
         actual = store.head(self.branch)
         if outside.expected is not None and actual != outside.expected:
-            outside.moved = actual  # what waited, or someone else: compute again
-            return
+            if not (
+                outside.unless_touched
+                and untouched(store, outside.expected, actual, outside.changes)
+            ):
+                outside.moved = actual  # what waited, or someone else: compute again
+                return
+            # Nothing it writes moved: on the new head as it is.
         if outside.advance_to is not None:
             # A commit made by someone else on the expected head (a
             # fast-forward, a recipe): the branch moves to it.
@@ -388,7 +399,10 @@ class GitFontraBackend(FontraBackend):
                     )
                     break
                 except RefMovedError as e:
-                    if outside.expected is not None:
+                    if outside.expected is not None and not (
+                        outside.unless_touched
+                        and untouched(store, actual, e.actual, outside.changes)
+                    ):
                         outside.moved = e.actual
                         return
                     actual = e.actual
@@ -892,19 +906,23 @@ class _CommitJob:
 
 class _Outside:
     """The commit of a gesture of the server (*Update metrics*, *Restore*,
-    *Restore font*, a merge, a recipe's ``hive-write``) made by the backend (:meth:`GitFontraBackend.
-    commit_on_top`), and what came of it: ``head`` (committed), or ``moved``
+    *Restore font*, a merge, a recipe's ``hive-write``) made by the backend
+    (:meth:`GitFontraBackend.commit_on_top`), and what came of it: ``head`` (committed), or ``moved``
     (the head found instead of ``expected``: nothing committed), or
     ``error``; ``entries`` (the new head's listing), ``external`` (what is
     reloaded, ``{path: kind}``) and ``components``, read in the thread."""
 
-    def __init__(self, changes, message, author, expected, *, merge_parents=(), advance_to=None):
+    def __init__(
+        self, changes, message, author, expected, *, merge_parents=(), advance_to=None,
+        unless_touched=False,
+    ):
         self.changes: dict[str, bytes | None] = changes
         self.message: str = message
         self.author: Signature = author
         self.expected: str | None = expected
         self.merge_parents: tuple[str, ...] = tuple(merge_parents)
         self.advance_to: str | None = advance_to
+        self.unless_touched: bool = unless_touched
         self.head: str | None = None
         self.moved: str | None = None
         self.error: Exception | None = None
@@ -945,6 +963,18 @@ def _components_at(
         except (ValueError, TypeError, AttributeError):
             continue
     return found
+
+
+def untouched(
+    store: GitRepoStore, before: str | None, after: str | None, changes
+) -> bool:
+    """Whether the branch went from ``before`` to ``after`` without changing
+    any path of ``changes`` (a gesture committed on the new head as it is).
+    False when either is missing, or ``after`` does not descend from
+    ``before``."""
+    if before is None or after is None or not store.is_ancestor(before, after):
+        return False
+    return not any(change.path in changes for change in store.diff(before, after))
 
 
 def _settle(future: asyncio.Future | None) -> None:

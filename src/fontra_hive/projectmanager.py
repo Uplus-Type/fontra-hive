@@ -63,7 +63,7 @@ from .access import (
     token_for,
     username_from_token,
 )
-from .backend_git import GitFontraBackend
+from .backend_git import GitFontraBackend, untouched
 from .backend_git import _COMMIT_THREADS as COMMIT_THREADS
 from .branchaccess import (
     UIDS,
@@ -3791,7 +3791,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
         by the open font's backend after what waits, in its commit thread
         (:meth:`_commitGesture`, audit G2-R1, G2-R3): an edit made during
         the computation is committed first, and the gesture computed again
-        on top of it."""
+        on top of it when that edit wrote one of the glyphs it writes;
+        otherwise it is committed on top as computed (someone drawing
+        another glyph meanwhile does not make it fail)."""
         from . import metricskeys
 
         name = request.match_info["name"]
@@ -3850,6 +3852,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
                         message=message,
                         author=_author(access, self.author),
                         expectedHead=head,
+                        # What went first and wrote none of its glyphs: on
+                        # top of it as computed (the final verification's
+                        # note).
+                        unlessTouched=True,
                     )
                     break
                 except RefMovedError:
@@ -3879,6 +3885,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         message: str,
         author: Signature,
         expectedHead: str,
+        unlessTouched: bool = False,
     ) -> str:
         """The commit of *Update metrics*, *Restore* or *Restore font*,
         against ``expectedHead`` (the head the changes were computed on;
@@ -3890,11 +3897,18 @@ class DevHiveProjectManager(CommentRoutesMixin):
         the one open **now**, not when the route began: one closed and
         opened again, or opened, while the gesture was computed is the one
         whose waiting edits go first (audit G2-F3); a backend closed
-        meanwhile refuses (:class:`RefMovedError`: compute again)."""
+        meanwhile refuses (:class:`RefMovedError`: compute again).
+        ``unlessTouched`` (*Update metrics*): a branch that moved without
+        touching any file of ``changes`` takes them on its new head, not
+        computed again."""
         backend = self._openBackend(repoPath, branch)
         if backend is not None:
             return await backend.commit_on_top(
-                changes, message=message, author=author, expected_head=expectedHead
+                changes,
+                message=message,
+                author=author,
+                expected_head=expectedHead,
+                unless_touched=unlessTouched,
             )
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -3906,6 +3920,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             message,
             author,
             expectedHead,
+            unlessTouched,
         )
 
     async def glyphOutlineHandler(self, request: web.Request) -> web.Response:
@@ -4221,15 +4236,26 @@ def _metricsAnswer(repoPath, branch: str, head: str, asked: list[str] | None) ->
     return json.dumps({"branch": branch, "head": head, **report.as_json()}).encode("utf-8")
 
 
-def _commitInAThread(repoPath, branch, changes, message, author, expectedHead) -> str:
+def _commitInAThread(
+    repoPath, branch, changes, message, author, expectedHead, unlessTouched=False
+) -> str:
     """A gesture's commit when no font is open on the branch: in a commit
     thread, with a repository object of its own (dulwich's are not shared
-    between threads)."""
+    between threads). ``unlessTouched``: on a head that moved without
+    touching ``changes``, committed there (:func:`backend_git.untouched`)."""
     store = GitRepoStore.open(repoPath)
     try:
-        return store.commit(
-            changes, branch=branch, message=message, author=author, expected_head=expectedHead
-        )
+        expected = expectedHead
+        for attempt in range(3):
+            try:
+                return store.commit(
+                    changes, branch=branch, message=message, author=author, expected_head=expected
+                )
+            except RefMovedError as error:
+                if not (unlessTouched and untouched(store, expected, error.actual, changes)):
+                    raise
+                expected = error.actual
+        raise RefMovedError(branch, expected, store.head(branch))
     finally:
         store.close()
 

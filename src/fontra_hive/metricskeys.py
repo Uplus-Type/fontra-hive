@@ -558,13 +558,16 @@ class Report:
 
 
 def _within(entries, budget: int) -> list:
-    """The first ``entries`` whose JSON fits in ``budget`` bytes together;
-    the first that does not fit ends the list."""
+    """The ``entries`` whose JSON fits in ``budget`` bytes together, in
+    their order: one that does not fit is left out (counted, not listed),
+    and the next ones are still listed while they fit (a first glyph
+    heavier than the budget no longer hides the others: the final
+    verification's note)."""
     listed = []
     for entry in entries:
         size = len(json.dumps(entry)) + 2
         if size > budget:
-            break
+            continue
         budget -= size
         listed.append(entry)
     return listed

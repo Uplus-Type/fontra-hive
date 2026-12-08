@@ -438,7 +438,8 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   which Font history can restore. `GET /api/hive/projects/{name}/metrics
   ?branch=&glyphs=` (read; `glyphs` a JSON list of at most 300 names) says
   what does not follow (each key cut at 40 characters; at most 4 MB,
-  `MAX_ANSWER_BYTES`: the glyphs beyond are counted, not listed; written in
+  `MAX_ANSWER_BYTES`: the glyphs beyond are counted, not listed, an entry
+  too heavy for what is left is skipped and the next ones listed; written in
   the history's thread, the event loop only sends it); `POST …/metrics/update?branch=` (edit; not on a
   branch that follows a remote) writes it. Both look at the font as committed:
   edits not yet saved are not seen, and asking commits nothing (the panel
@@ -446,9 +447,10 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   the whole font commits the edits in waiting first, in the commit thread,
   then its own commit, through the backend of the font open when it
   commits (one closed or opened meanwhile included; a closed backend commits
-  nothing): in its commit thread, after what waits, computed again if the branch moved meanwhile, so
+  nothing): in its commit thread, after what waits, computed again if what
+  went first wrote one of its glyphs (else committed on top as computed), so
   that nothing in waiting goes back on top of it (*Restore* and *Restore
-  font* commit the same way). Export is not touched: keys travel as
+  font* commit the same way, computed again whenever the branch moved). Export is not touched: keys travel as
   they are, and the widths and bearings are those Update wrote in the layers.
 - Signing in: `/` is the sign-in page (username or email, password);
   `/invitation#<token>` accepts an invitation and creates the account (the
