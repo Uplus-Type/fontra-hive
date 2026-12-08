@@ -3608,7 +3608,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
 
         Computed in the history's executor (HistoryWork: its limit per
         person, identical requests shared, a time limit), never on the
-        event loop (audit G2-1, G2-3)."""
+        event loop (audit G2-1, G2-3). The answer is written there too, as
+        bytes, and weighs at most :data:`GLYPHS_FILE_ANSWER_BYTES`: the names
+        of the discrete axes in the files' names are cut
+        (:func:`fontra_hive.export.axis_in_file`), those of the masters too
+        (audit G2-F1); the event loop only sends it."""
         from . import export
 
         name = request.match_info["name"]
@@ -3638,7 +3642,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             )
         except TooLong:
             raise web.HTTPServiceUnavailable(text="Reading this font's Glyphs files takes too long.")
-        return web.json_response(body)
+        return web.Response(body=body, content_type="application/json")
 
     async def metricsHandler(self, request: web.Request) -> web.Response:
         """Which glyphs of a branch do not follow their metrics keys, and what
@@ -3933,6 +3937,11 @@ GLYPH_OUTLINE_SECONDS = 20
 # (route glyphs-file, audit G2-1): the files are bounded by
 # export.MAX_COMBINATIONS, this is the safety net.
 GLYPHS_FILE_SECONDS = 20
+# The most the glyphs-file route answers, in bytes of JSON (audit G2-F1). The
+# names of the files are bounded (export.axis_in_file), and so are those of
+# the masters (_nameInAnswer); beyond this, each file gives its first master
+# only (what the panel says) and how many it has.
+GLYPHS_FILE_ANSWER_BYTES = 64_000
 # How long computing the metrics keys of a branch may take (routes metrics
 # and metrics/update, audit G2-3), in the history's places: the preview of
 # Update metrics for a whole font reads every glyph that has a key.
@@ -4156,9 +4165,20 @@ def _metricsChanges(repoPath, head: str):
         store.close()
 
 
-def _glyphsFile(repoPath, head: str, stem: str) -> dict:
+def _nameInAnswer(name):
+    """A master's name as the glyphs-file route gives it: whole up to 40
+    characters, else cut as an axis' name is (audit G2-F1)."""
+    from . import export
+
+    if name is None:
+        return None
+    return export.axis_in_file(name if isinstance(name, str) else json.dumps(name))
+
+
+def _glyphsFile(repoPath, head: str, stem: str) -> bytes:
     """The body of :meth:`DevHiveProjectManager.glyphsFileHandler`, run in a
-    thread (the history's executor)."""
+    thread (the history's executor), as the JSON the route sends: at most
+    :data:`GLYPHS_FILE_ANSWER_BYTES` (audit G2-F1)."""
     from . import export, glyphssettings as gs
 
     store = GitRepoStore.open(repoPath)
@@ -4181,10 +4201,27 @@ def _glyphsFile(repoPath, head: str, stem: str) -> dict:
     }
     if not template:
         try:
-            body["files"] = gs.exported_files(fontData, stem)
+            files = gs.exported_files(fontData, stem)
         except export.TooManyCombinations as error:
             body["refused"] = str(error)
-    return body
+        else:
+            body["files"] = [
+                {
+                    "file": f["file"],
+                    "masters": [_nameInAnswer(m) for m in f["masters"]],
+                    "default": _nameInAnswer(f["default"]),
+                }
+                for f in files
+            ]
+    answer = json.dumps(body).encode("utf-8")
+    if len(answer) > GLYPHS_FILE_ANSWER_BYTES:
+        # Too many masters: each file gives its first (the panel compares it
+        # with the default) and how many it has.
+        for f in body["files"]:
+            f["mastersCount"] = len(f["masters"])
+            f["masters"] = f["masters"][:1]
+        answer = json.dumps(body).encode("utf-8")
+    return answer
 
 
 def brought_back(domain: str, source: str, target: str) -> str:

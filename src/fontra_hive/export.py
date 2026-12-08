@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import importlib.util
 import logging
 import os
@@ -89,6 +90,11 @@ TOO_MANY_COMBINATIONS = (
     f"The discrete axes of this font make more than {MAX_COMBINATIONS} combinations "
     f"of values: Hive writes at most {MAX_COMBINATIONS} Glyphs files, one per combination."
 )
+# How much of a discrete axis' name enters the name of a file (the Glyphs
+# files of the Download, what the glyphs-file route and the GlyphsApp panel
+# say): its first characters, then a short hash of the whole name when it is
+# longer (audit G2-F1: a name of millions of characters, once per file).
+AXIS_NAME_IN_FILE = 40
 
 _INCLUDE = r"include(?:\s|#[^\r\n]*)*\(([^)]*)"
 _ANY_INCLUDE = re.compile(_INCLUDE, re.IGNORECASE)
@@ -709,10 +715,27 @@ def _value_name(value) -> str:
     return str(int(value)) if value.is_integer() else str(value)
 
 
+def axis_in_file(name) -> str:
+    """A discrete axis' name as it enters a file name or a sentence: whole
+    up to :data:`AXIS_NAME_IN_FILE` characters; beyond, its first
+    :data:`AXIS_NAME_IN_FILE` characters and 8 hexadecimal digits of the
+    whole name's hash, so that two long names that start alike stay apart
+    (audit G2-F1)."""
+    name = str(name)
+    if len(name) <= AXIS_NAME_IN_FILE:
+        return name
+    digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+    return f"{name[:AXIS_NAME_IN_FILE]}-{digest}"
+
+
 def combination_stem(stem: str, combination: dict) -> str:
-    """``<stem>-<axis>-<value>…``, one pair per discrete axis."""
+    """``<stem>-<axis>-<value>…``, one pair per discrete axis, each name cut
+    (:func:`axis_in_file`)."""
     return safe_stem(
-        stem + "".join(f"-{name}-{_value_name(v)}" for name, v in combination.items())
+        stem
+        + "".join(
+            f"-{axis_in_file(name)}-{_value_name(v)}" for name, v in combination.items()
+        )
     )
 
 
@@ -892,7 +915,7 @@ async def _build_glyphs(
             seconds += report.seconds
         result = work / download_name(stem, "glyphs", several=True)
         _zip(files[0], result, *files[1:])
-        names = ", ".join(sorted({n for c in combinations for n in c}))
+        names = ", ".join(sorted({axis_in_file(n) for c in combinations for n in c}))
         summary = (
             f"Glyphs: {len(files)} files, one per value of {names}; "
             + reports[0].summary()[len("Glyphs: ") :]
