@@ -215,6 +215,9 @@ def change_in_hive(package: pathlib.Path) -> None:
     that of H; o's Bold source another status; I's left key changed; the
     bracket rule from 700."""
     from fontra.backends import getFileSystemBackend
+    from fontra.core.classes import unstructure
+
+    from fontra_hive import bracketsync
 
     async def go():
         backend = getFileSystemBackend(package)
@@ -234,8 +237,12 @@ def change_in_hive(package: pathlib.Path) -> None:
             I.customData[gi.METRICS_KEYS] = {"left": "=H+10", "right": "=H"}
             await backend.putGlyph("I", I, glyphMap["I"])
             substitutions = await backend.getConditionalSubstitutions()
+            before = unstructure(substitutions)["rules"]
             substitutions.rules[0].conditionSets[0].conditions[0].minValue = 700
             await backend.putConditionalSubstitutions(substitutions)
+            # What the server writes after a change of the rules in Font info
+            # (audit G3-1): the bracket's info follows its rule.
+            await bracketsync.sync_backend(backend, set(), before, unstructure(substitutions)["rules"])
         finally:
             await backend.aclose()
 

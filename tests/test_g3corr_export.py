@@ -310,3 +310,115 @@ def test_g3_5_a_range_on_no_axis_of_the_font_is_written_as_a_glyph(tmp_path):
     assert bracket_layers(raw_glyph(out, "A")) == []
     assert raw_glyph(out, name)
     assert [p for p in report.problems if name in p and "no axis" in p], report.problems
+
+
+# --- G3-6 ------------------------------------------------------------------------------
+
+
+def hiveborn():
+    import importlib.util
+
+    data = pathlib.Path(__file__).parent / "data"
+    spec = importlib.util.spec_from_file_location("make_hiveborn", data / "make_hiveborn.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def set_rules(package, rules):
+    from fontra.backends import getFileSystemBackend
+    from fontra.core.classes import ConditionalSubstitutions, structure, unstructure
+
+    async def go():
+        backend = getFileSystemBackend(package)
+        try:
+            subs = unstructure(await backend.getConditionalSubstitutions())
+            subs["rules"] = rules
+            await backend.putConditionalSubstitutions(structure(subs, ConditionalSubstitutions))
+        finally:
+            await backend.aclose()
+
+    run(go())
+
+
+def two_axes_project(tmp_path):
+    """HiveBorn (Weight, Width) with a bracket of A (Weight ≥ 600, Width ≤
+    50), exported, imported back: a project with a template; then its rule
+    as the import before 44081ae made it, the axes in another order."""
+    from fontra_hive import glyphsexport
+
+    born = hiveborn().write(tmp_path / "born")
+    write_bracket(born, "A", {"Weight": (600, 850), "Width": (0, 50)})
+    skeleton = tmp_path / "HiveBorn.glyphs"
+    run(glyphsexport.export(born, None, skeleton))
+    package = imported(tmp_path / "p", source=skeleton, name="HiveBorn.glyphs")
+    rules = rules_of(package)
+    name = next(n for r in rules for p, n in r["substitutions"].items() if p == "A")
+    wrong = copy.deepcopy(rules)
+    for rule in wrong:
+        if rule["substitutions"].get("A") == name:
+            # Weight 600– and Width –50 read with Width first: Width 600–100, Weight 150–50.
+            rule["conditionSets"] = [{"conditions": [
+                {"name": "Width", "minValue": 600, "maxValue": 100},
+                {"name": "Weight", "minValue": 150, "maxValue": 50},
+            ]}]
+    set_rules(package, wrong)
+    return package, skeleton, name
+
+
+def test_g3_6_a_rule_made_with_the_axes_in_another_order_keeps_the_layers(tmp_path):
+    package, skeleton, name = two_axes_project(tmp_path)
+    out = tmp_path / "again.glyphs"
+    report = export_to(package, out)
+    before = [L["attr"]["axisRules"] for L in bracket_layers(raw_glyph(skeleton, "A"))]
+    after = [L["attr"]["axisRules"] for L in bracket_layers(raw_glyph(out, "A"))]
+    assert after == before == [[{"min": 600}, {"max": 50}]] * len(before)
+    assert [p for p in report.problems if name in p and "another order" in p], report.problems
+
+
+def test_g3_6_a_range_changed_in_hive_is_written(tmp_path):
+    """Refutation: a rule changed in Hive (no reading of the axes in another
+    order) is written, as before."""
+    package, skeleton, name = two_axes_project(tmp_path)
+    rules = rules_of(package)
+    for rule in rules:
+        if rule["substitutions"].get("A") == name:
+            rule["conditionSets"] = [{"conditions": [{"name": "Weight", "minValue": 700, "maxValue": 850}]}]
+    set_rules(package, rules)
+    out = tmp_path / "changed.glyphs"
+    export_to(package, out)
+    assert [L["attr"]["axisRules"] for L in bracket_layers(raw_glyph(out, "A"))][0] == [{"min": 700}]
+
+
+def list_script():
+    import importlib.util
+
+    path = pathlib.Path(__file__).parent.parent / "scripts" / "list-g3-projects.py"
+    spec = importlib.util.spec_from_file_location("list_g3_projects", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def into_repository(package, root, name):
+    from fontra_hive.gitstore import GitRepoStore, Signature
+
+    root.mkdir(parents=True, exist_ok=True)
+    store = GitRepoStore.create(root / f"{name}.git")
+    try:
+        store.import_directory(package, message="Import", author=Signature("T", "t@example.com"))
+    finally:
+        store.close()
+
+
+def test_g3_6_the_projects_concerned_are_listed(tmp_path, capsys):
+    package, _, name = two_axes_project(tmp_path)
+    into_repository(package, tmp_path / "repos", "Misread")
+    into_repository(imported(tmp_path / "plain"), tmp_path / "repos", "OneAxis")
+    script = list_script()
+    assert script.main([str(tmp_path / "repos"), "--json", str(tmp_path / "found.json")]) == 0
+    import json
+
+    found = json.loads((tmp_path / "found.json").read_text("utf-8"))["findings"]
+    assert [(f["project"], f["finding"], f["glyph"], f["kind"]) for f in found] == [("Misread", "G3-6", name, "misread")]
+    assert "2 repositories read, 1 findings in 1 projects" in capsys.readouterr().out

@@ -1314,18 +1314,51 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
             box = originalBox  # no rule (a glyph not exported): as imported
         if box is None:
             continue
+        said = False
         for layerId, new in bracket["ids"]:
             rawLayer = rawLayers.get(layerId)
             if rawLayer is None:
                 continue
-            written = version != 3 or isinstance((rawLayer.get("attr") or {}).get("axisRules"), list)
-            # Unchanged and still in the file: as it is. A layer fontra-glyphs
-            # wrote new (a skeleton) has no rule yet.
-            if not new and written and originalBox is not None and _same_box(box, originalBox):
+            # The range the file's layer has: as it is when the rule says the
+            # same. A layer fontra-glyphs wrote new (a skeleton) has none yet.
+            layerBox = _layer_box(rawLayer, version, model.axes)
+            if not new and layerBox is not None and _same_box(box, layerBox):
+                continue
+            # A project imported before 8 December 2026 (audit G3-6): its rule
+            # may have been made with the axes in another order. The layer
+            # still has its info's range (nothing changed in the file), and
+            # the rule is that range read with the axes in another order:
+            # the layer is kept, and the export says it.
+            if (
+                not new
+                and layerBox is not None
+                and originalBox is not None
+                and _same_box(layerBox, originalBox)
+                and _misread(rawLayer, version, model.axes, box)
+            ):
+                if not said:
+                    problems.append(
+                        f"{replacementName}: its rule reads the axes of its bracket layers in another "
+                        "order (a project imported before 8 December 2026): its layers are kept as "
+                        "the file has them; import the .glyphs again into a branch to make the rule right"
+                    )
+                    said = True
                 continue
             if version != 3:
                 problems.append(f"{name}: a bracket rule is not written into a Glyphs 2 file")
                 continue
+            if (
+                not said
+                and isinstance(info, dict)
+                and "axes" in info
+                and originalBox is not None
+                and not _same_box(box, originalBox)
+            ):
+                problems.append(
+                    f"{replacementName}: its range in the GlyphsApp panel is not its rule's: "
+                    "the rule's is written"
+                )
+                said = True
             attr = dict(rawLayer.get("attr") or {})
             attr["axisRules"] = _axis_rules(box, model.axes)
             _put(rawLayer, "attr", attr)
@@ -1336,6 +1369,38 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
 def _name_rank(name: str):
     match = REPLACEMENT_NAME.fullmatch(name)
     return (int(match["number"]) if match and match.groupdict().get("number") else 0, name)
+
+
+def _layer_box(rawLayer: dict, version: int, axes) -> dict | None:
+    """The range a bracket layer of the file has (None: none written yet)."""
+    from . import glyphsimport as gi
+
+    if version == 3 and not isinstance((rawLayer.get("attr") or {}).get("axisRules"), list):
+        return None
+    if version != 3 and not gi.is_bracket_layer(rawLayer, version):
+        return None
+    return {n: (lo, hi) for n, lo, hi in gi.box_of(gi.axis_rules(rawLayer, version), axes)}
+
+
+def _misread(rawLayer: dict, version: int, axes, box: dict) -> bool:
+    """Whether ``box`` is the range of the layer read with the font's axes
+    (those with a range, as the import before 44081ae had them, a set) in
+    another order than the file's."""
+    import itertools
+
+    from . import glyphsimport as gi
+
+    ranged = [a for a in axes if abs(a[2] - a[1]) > EPSILON]
+    if not 1 < len(ranged) <= 6:
+        return False
+    rules = gi.axis_rules(rawLayer, version)
+    for order in itertools.permutations(ranged):
+        if list(order) == ranged:
+            continue
+        read = {n: (lo, hi) for n, lo, hi in gi.box_of(rules, list(order))}
+        if _same_box(read, box):
+            return True
+    return False
 
 
 def _brackets_in_name_order(raw: dict, brackets: list) -> None:
