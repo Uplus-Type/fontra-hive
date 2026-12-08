@@ -86,9 +86,60 @@ def g3_6(store, head, data, axes) -> list[dict]:
     return found
 
 
+def _template(store, head):
+    """The .glyphs kept at the import (raw data: font, glyphs), or None."""
+    import openstep_plist
+
+    from fontra_hive.glyphsexport import TEMPLATE_FOLDER
+
+    path = store.glyphs_template(head)
+    if path is None:
+        return None
+    if path.lower().endswith(".glyphs"):
+        raw = openstep_plist.loads(store.read_file(head, path).decode("utf-8"), use_numbers=True)
+        return raw, raw.get("glyphs") or []
+    files = store.folder_files(head, path)
+    raw = openstep_plist.loads(store.read_file(head, f"{path}/fontinfo.plist").decode("utf-8"), use_numbers=True)
+    glyphs = [
+        openstep_plist.loads(store.read_blob(sha).decode("utf-8"), use_numbers=True)
+        for name, sha in sorted(files.items())
+        if name.startswith(f"{path}/glyphs/") and name.endswith(".glyph")
+    ]
+    return raw, glyphs
+
+
 def g3_11(store, head, data, axes) -> list[dict]:
-    """Filled in by the correction of G3-11."""
-    return []
+    from fontra.backends.filenames import stringToFileName
+
+    from fontra_hive import glyphsimport as gi
+
+    template = _template(store, head)
+    if template is None:
+        return []
+    rawFont, rawGlyphs = template
+    version = gi.format_version(rawFont)
+    found = []
+    for raw in rawGlyphs:
+        name = raw.get("glyphname")
+        braceIds = {
+            L.get("layerId")
+            for L in raw.get("layers") or []
+            if isinstance(L, dict) and gi.brace_location(L, version, [n for n, _, _ in axes] + ["_"] * 8)
+        }
+        if not name or not braceIds:
+            continue
+        try:
+            glyph = json.loads(store.read_file(head, f"glyphs/{stringToFileName(name)}.json"))
+        except (KeyError, ValueError):
+            continue
+        layers = glyph.get("layers") or {}
+        for source in glyph.get("sources") or []:
+            if source.get("locationBase") is None and not source.get("location"):
+                layer = layers.get(source.get("layerName")) or {}
+                layerId = (layer.get("customData") or {}).get(gi.GLYPHS_LAYER_ID) or source.get("layerName")
+                if layerId in braceIds:
+                    found.append({"finding": "G3-11", "glyph": name, "layer": layerId})
+    return found
 
 
 def project_findings(path: pathlib.Path, allBranches: bool) -> list[dict]:

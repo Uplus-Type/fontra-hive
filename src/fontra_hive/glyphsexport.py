@@ -1218,6 +1218,34 @@ def _axis_rules(box: dict, axes) -> list:
     return rules
 
 
+def braces_back(glyph, original: dict, model: GlyphsModel, problems: list):
+    """A brace layer of a project imported before 44081ae (audit G3-11):
+    fontra-glyphs had dropped its place (a glyph's only brace layer, in a
+    font of two axes or more), its source sits at no place at all. The
+    template still has the layer, its id and its coordinates: the source
+    takes the place of the file back, and the export says it."""
+    from . import glyphsimport as gi
+
+    rawLayers = {L.get("layerId"): L for L in original.get("layers") or [] if isinstance(L, dict)}
+    names = [n for n, _, _ in model.axes]
+    ranged = {n for n, lo, hi in model.axes if abs(hi - lo) > EPSILON}
+    sources, changed = [], False
+    for source in glyph.sources:
+        if source.locationBase is None and not source.location:
+            rawLayer = rawLayers.get(gi.layer_id(source.layerName, glyph.layers.get(source.layerName)))
+            place = gi.brace_location(rawLayer, model.version, names) if rawLayer is not None else None
+            place = {k: v for k, v in (place or {}).items() if k in ranged}
+            if place:
+                source = replace(source, location=place)
+                changed = True
+                problems.append(
+                    f"{glyph.name}: its brace layer {rawLayer.get('name') or source.layerName} had lost "
+                    "its place at an import before 8 December 2026: written at its place in the .glyphs"
+                )
+        sources.append(source)
+    return replace(glyph, sources=sources) if changed else glyph
+
+
 FEATURE_FOR_VARIATIONS = "Feature for Feature Variations"
 
 
@@ -1844,6 +1872,8 @@ async def export(
             if name in model.replacementNames:
                 continue  # written as bracket layers of its parent
             fontraGlyph = remap(await source.getGlyph(name))
+            if name in originalGlyphs and not fontraGlyph.axes:
+                fontraGlyph = braces_back(fontraGlyph, originalGlyphs[name], model, problems)
             glyph, model.glyphs[name] = to_glyphs_glyph(
                 fontraGlyph, model.replacements.get(name, []), model, problems
             )

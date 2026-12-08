@@ -536,3 +536,66 @@ def test_g3_10_write_feature_tags():
     assert raw["customParameters"] == [{"name": "Feature for Feature Variations", "value": "rclt"}]
     said = write_feature_tags({}, subs(["calt", "rclt"]))
     assert said and "calt is written" in said[0]
+
+
+# --- G3-11 -----------------------------------------------------------------------------
+
+
+def brace_project(tmp_path):
+    """HiveBorn (Weight, Width), whose H has a brace layer at {500, 0},
+    exported, imported back (a project with a template), then the brace's
+    place dropped as the import before 44081ae dropped it (fontra-glyphs:
+    the only brace layer of a glyph in a font of two axes)."""
+    from fontra.backends import getFileSystemBackend
+
+    from fontra_hive import glyphsexport
+
+    born = hiveborn().write(tmp_path / "born")
+    skeleton = tmp_path / "HiveBorn.glyphs"
+    run(glyphsexport.export(born, None, skeleton))
+    package = imported(tmp_path / "p", source=skeleton, name="HiveBorn.glyphs")
+
+    async def lose_place():
+        backend = getFileSystemBackend(package)
+        try:
+            glyph = await backend.getGlyph("H")
+            lost = [s for s in glyph.sources if s.location and s.locationBase is None]
+            assert len(lost) == 1, glyph.sources
+            lost[0].location = {}
+            # H drawn since (so the export writes it, not the template's H).
+            master = next(s for s in glyph.sources if s.locationBase is not None)
+            glyph.layers[master.layerName].glyph.xAdvance += 10
+            await backend.putGlyph("H", glyph, (await backend.getGlyphMap())["H"])
+        finally:
+            await backend.aclose()
+
+    run(lose_place())
+    return package, skeleton
+
+
+def braces(path, name):
+    return [L["attr"]["coordinates"] for L in raw_glyph(path, name)["layers"] if "coordinates" in (L.get("attr") or {})]
+
+
+def test_g3_11_a_brace_layer_that_lost_its_place_gets_it_back(tmp_path):
+    package, skeleton = brace_project(tmp_path)
+    assert braces(skeleton, "H") == [[500, 0]]
+    out = tmp_path / "out.glyphs"
+    report = export_to(package, out)
+    assert braces(out, "H") == [[500, 0]]
+    # A brace layer still, by its name too (without the correction: written
+    # as a layer of the master Light, named "Light").
+    names = [L.get("name") for L in raw_glyph(out, "H")["layers"] if "coordinates" in (L.get("attr") or {})]
+    assert names == ["{500,0}"], names
+    assert [p for p in report.problems if p.startswith("H:") and "lost its place" in p], report.problems
+
+
+def test_g3_11_the_projects_concerned_are_listed(tmp_path):
+    package, _ = brace_project(tmp_path)
+    into_repository(package, tmp_path / "repos", "Brace")
+    script = list_script()
+    script.main([str(tmp_path / "repos"), "--json", str(tmp_path / "found.json")])
+    import json
+
+    found = json.loads((tmp_path / "found.json").read_text("utf-8"))["findings"]
+    assert [(f["project"], f["finding"], f["glyph"]) for f in found] == [("Brace", "G3-11", "H")]
