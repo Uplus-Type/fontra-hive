@@ -375,6 +375,15 @@ class HiveProjectManager(DevHiveProjectManager):
         except web.HTTPException:
             return None
 
+    async def _mayOpen(self, request: web.Request, name: str) -> bool:
+        """Whether the requester may read a project, for its pages; the
+        accounts service down is said as such (503), not as a refusal."""
+        try:
+            await self._projectAccess(request, name)
+        except web.HTTPNotFound:
+            return False
+        return True
+
     async def _projectAccess(self, request: web.Request, name: str) -> ProjectAccess:
         token = await self.authorize(request)
         try:

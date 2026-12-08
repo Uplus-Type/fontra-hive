@@ -281,6 +281,14 @@ class DevHiveProjectManager(CommentRoutesMixin):
             return None
         return self.accessFor(await self.authorize(request), name)
 
+    async def _mayOpen(self, request: web.Request, name: str) -> bool:
+        """Whether the requester may read a project, for its pages (always,
+        without a directory)."""
+        if self.directory is None:
+            return True
+        access = self.accessFor(await self.authorize(request), name)
+        return access is not None and access.can("read")
+
     def accessFor(self, token: str | None, projectName: str) -> Access | None:
         """What the holder of ``token`` may do on a project (None: nothing).
         Without a directory everyone is an anonymous admin."""
@@ -378,6 +386,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
         if self.directory is not None and await self.authorize(request) is None:
             ref = quote(str(getattr(request, "path_qs", f"/{view}.html")), safe="")
             raise web.HTTPFound(f"/?ref={ref}")
+        name, _ = splitProjectIdentifier(request.query.get("project", ""))
+        if name and not await self._mayOpen(request, name):
+            # Said here, before Fontra's page opens a connection the server
+            # would close without a word ("The connection to the server
+            # closed unexpectedly"). The same page for a project that does
+            # not exist: it says nothing of which ones do.
+            return _noAccessResponse()
         if view == "fontinfo" and request.query.get("read-only", "").lower() != "true":
             # Its panels are all font settings: opened read-only (Fontra's
             # own read-only mode) for a designer to whom the project keeps
@@ -4920,6 +4935,44 @@ def _revalidatedResponse(request, data: bytes, contentType: str) -> web.Response
     if request.headers.get("If-None-Match") == etag:
         raise web.HTTPNotModified(headers=headers)
     return web.Response(body=data, content_type=contentType, headers=headers)
+
+
+NO_ACCESS = "You don't have access to this project"
+NO_ACCESS_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fontra Hive</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; display: grid;
+         place-items: center; min-height: 100vh; color: #222; background: #f6f6f4; }
+  main { max-width: 32em; padding: 2em; text-align: center; }
+  h1 { font-size: 1.3em; font-weight: 600; }
+  p { color: #555; line-height: 1.5; }
+  a { color: inherit; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #eee; background: #1d1d1b; } p { color: #bbb; }
+  }
+</style>
+</head>
+<body>
+<main>
+<h1>""" + NO_ACCESS + """</h1>
+<p>Ask an admin of the project to add you, or check the link.</p>
+<p><a href="/">Your projects</a></p>
+</main>
+</body>
+</html>
+"""
+
+
+def _noAccessResponse() -> web.Response:
+    """The page of a project the person may not read (or that does not
+    exist): 403, the same words whatever the reason."""
+    response = _htmlResponse(NO_ACCESS_PAGE)
+    response.set_status(403)
+    return response
 
 
 def _htmlResponse(text: str) -> web.Response:
