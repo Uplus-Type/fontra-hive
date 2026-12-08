@@ -442,7 +442,11 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   branch that follows a remote) writes it. Both look at the font as committed:
   edits not yet saved are not seen, and asking commits nothing (the panel
   asks 600 ms after each pause; `glyphs-file` neither); *Update metrics* of
-  the whole font commits the edits in waiting first, in the commit thread. Export is not touched: keys travel as
+  the whole font commits the edits in waiting first, in the commit thread,
+  then its own commit, through the open font's backend: in its commit
+  thread, after what waits, computed again if the branch moved meanwhile, so
+  that nothing in waiting goes back on top of it (*Restore* and *Restore
+  font* commit the same way). Export is not touched: keys travel as
   they are, and the widths and bearings are those Update wrote in the layers.
 - Signing in: `/` is the sign-in page (username or email, password);
   `/invitation#<token>` accepts an invitation and creates the account (the
@@ -582,8 +586,10 @@ and is served by the Fontra server itself under `/hive/plugin/`.
   Black, which this version doesn't have. Restore the whole font
   instead."); a sparse source is fine. As for a glyph, a restoration is a
   new commit (`Hive-Restore: <sha>`, `Hive-Font`, `Hive-Glyphs` up to 200
-  glyphs), pending edits are committed first, and every open editor
-  reloads. Route: `POST
+  glyphs), pending edits are committed first (a glyph drawn in the last
+  seconds too: the whole font then goes back without it, and it stays in
+  the history), the restoration is committed by the open font's backend
+  after them, and every open editor reloads. Route: `POST
   /api/hive/projects/<name>/restore-font?ref=&parts=&branch=`
   (`fontrestore.py`).
 - **An edit the server refuses** (a domain the project keeps to some

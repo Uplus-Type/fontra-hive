@@ -9,7 +9,12 @@ round.
 Now, when the backend's commit had to be made again on another head, what
 the others committed meanwhile is reloaded and every open editor is told,
 as ``check_external_changes`` does (``_CommitJob.external``): for *Update
-metrics*, for *Restore font*, for any commit from elsewhere."""
+metrics*, for *Restore font*, for any commit from elsewhere.
+
+Since G2-R1 (re-verification, 8 Dec 2026), *Update metrics* and *Restore
+font* commit through the backend, after the commit in flight: the route
+waits for it, and computes again on top of it. The benches release the
+backend's commit while the route waits."""
 
 import asyncio
 import copy
@@ -106,9 +111,9 @@ def with_advance(data: bytes, value) -> bytes:
 
 
 def gate_backend_commits(monkeypatch):
-    """The backend's commits (in their threads) wait for ``gate``;
-    ``inThread`` says one has begun. Commits on the event loop's thread
-    (Update metrics, Restore) go through."""
+    """The commits made in a thread (the backend's, and since G2-R1 those
+    of Update metrics and Restore font) wait for ``gate``; ``inThread``
+    says one has begun."""
     gate, inThread = threading.Event(), threading.Event()
     original = GitRepoStore.commit
 
@@ -186,8 +191,12 @@ def test_update_metrics_during_a_commit_is_reloaded(tmp_path, monkeypatch):
         while not inThread.is_set():
             await asyncio.sleep(0.005)
         release.set()
-        response = await task
+        # The route waits for the commit in flight (G2-R1): it goes first,
+        # and Update metrics is computed again on top of it.
+        await asyncio.sleep(0.2)
+        assert not task.done()
         gate.set()
+        response = await task
         await job
         data = json.loads(response.body)
         store = GitRepoStore.open(hive.root / "Metrics.git")
@@ -249,10 +258,18 @@ def test_restore_font_during_a_commit_is_reloaded(tmp_path, monkeypatch):
 
         await backend.watchExternalChanges(callback)
         assert (await fontHandler.getGlyph("I", connection=mei)).layers[LIGHT].glyph.xAdvance == 300
-        response = await manager.restoreFontHandler(request("mei", method="POST", ref=hive.extra))
-        data = json.loads(response.body)
-        assert holder.get("started") and backend._job is not None  # the commit is in flight
+        task = asyncio.ensure_future(
+            manager.restoreFontHandler(request("mei", method="POST", ref=hive.extra))
+        )
+        while not inThread.is_set():
+            await asyncio.sleep(0.005)
+        # The restoration waits for the commit in flight (G2-R1): it goes
+        # first, and the restoration is computed again on top of it.
+        await asyncio.sleep(0.2)
+        assert holder.get("started") and not task.done()
         gate.set()
+        response = await task
+        data = json.loads(response.body)
         store = GitRepoStore.open(hive.root / "Metrics.git")
         try:
             inGit = advance(store, store.head("main"))

@@ -18,13 +18,18 @@ What this class adds:
   reloaded and the FontHandler is notified exactly as the file-system backend
   notifies it for external file changes; when it moved under a commit of
   ours (made again on the new head), what the others committed is reloaded
-  the same way once ours is done (audit G2-2).
+  the same way once ours is done (audit G2-2);
+* the commits of the server's own gestures on an open font (*Update
+  metrics*, *Restore*, *Restore font*): :meth:`GitFontraBackend.
+  commit_on_top` makes them as it makes its own, in its commit thread,
+  after what waits (audit G2-R1, G2-R3).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 import threading
 import time
@@ -215,10 +220,13 @@ class GitFontraBackend(FontraBackend):
                 wait = left if wait is None else min(wait, left)
         return due, wait
 
-    def _start_job(self, paths: list[str] | None = None) -> asyncio.Future:
+    def _start_job(
+        self, paths: list[str] | None = None, outside: "_Outside | None" = None
+    ) -> asyncio.Future:
         changes = self.tree.take_pending(paths)
         authors = {path: self._pending_authors.pop(path, None) for path in changes}
         job = _CommitJob(changes, authors, self.tree.commit_sha)
+        job.outside = outside
         self._job = job
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(_COMMIT_THREADS, self._run_job, job)
@@ -245,17 +253,116 @@ class GitFontraBackend(FontraBackend):
             raise job.error
         return job.head
 
+    async def commit_on_top(
+        self,
+        changes: dict[str, bytes | None],
+        *,
+        message: str,
+        author: Signature,
+        expected_head: str | None,
+    ) -> str:
+        """Commit the ``changes`` of a gesture of the server (*Update
+        metrics*, *Restore*, *Restore font*) as the backend commits its own
+        (audit G2-R1, G2-R3): in its commit thread, under its commit lock,
+        after the commit in flight and after what is pending, which goes
+        first, in its authors' names. The branch never moves under a commit
+        of the backend, so nothing pending can go back on top of the
+        gesture with its whole files, and the event loop never makes the
+        commit. ``expected_head``: the head the changes were computed on
+        (None: whatever the head is, for a change that does not depend on
+        it). Once what waited is committed, a branch that is no longer
+        there raises :class:`RefMovedError` and nothing is committed:
+        compute again. What the commit changed (and what others committed
+        under it) is reloaded before this returns, the components of its
+        glyphs read in the thread. Returns the new head."""
+        while True:
+            super().flush()  # Fontra's own scheduler: glyph info, font data…
+            if self._commit_handle is not None:
+                self._commit_handle.cancel()
+                self._commit_handle = None
+            if self._job is None:
+                break
+            await self._job.finished
+        # No await since the loop above saw no job: nothing can start one
+        # in between, and what is pending now goes in this job, first.
+        outside = _Outside(changes, message, author, expected_head)
+        self._start_job(outside=outside)
+        job = self._job
+        await job.finished
+        if job.error is not None:
+            raise job.error
+        if outside.error is not None:
+            raise outside.error
+        if outside.moved is not None:
+            raise RefMovedError(self.branch, expected_head, outside.moved)
+        if outside.head is None:  # pragma: no cover - a forced flush raced it out
+            raise RuntimeError(f"could not commit to {self.branch!r}")
+        return outside.head
+
     def _run_job(self, job: "_CommitJob") -> None:
         """In a thread: commit the job's changes, unless a forced flush took
-        them over first."""
+        them over first; then the gesture's (``job.outside``), if any, even
+        when they were taken over."""
         with self._commit_lock:
-            if job.taken_over:
+            outside = job.outside
+            if job.taken_over and outside is None:
                 return
-            try:
-                self._commit_changes(job, self._thread_store())
-            except Exception as error:
-                job.error = error
+            store = self._thread_store()
+            if not job.taken_over:
+                try:
+                    self._commit_changes(job, store)
+                except Exception as error:
+                    job.error = error
+            if outside is not None and job.error is None:
+                try:
+                    self._commit_outside(job, outside, store)
+                except Exception as error:
+                    outside.error = error
             job.ran = True
+
+    def _commit_outside(
+        self, job: "_CommitJob", outside: "_Outside", store: GitRepoStore
+    ) -> None:
+        """In the commit thread, under the lock, after the job's own
+        commits: the gesture's commit, on the head it was computed on.
+        Fills ``outside.head``, ``entries``, ``external`` and ``components``,
+        or ``moved``."""
+        ours = job.head if job.done else job.base
+        actual = store.head(self.branch)
+        if outside.expected is not None and actual != outside.expected:
+            outside.moved = actual  # what waited, or someone else: compute again
+            return
+        for attempt in range(3):
+            try:
+                head = store.commit(
+                    outside.changes,
+                    branch=self.branch,
+                    message=outside.message,
+                    author=outside.author,
+                    expected_head=actual,
+                )
+                break
+            except RefMovedError as e:
+                if outside.expected is not None:
+                    outside.moved = e.actual
+                    return
+                actual = e.actual
+        else:
+            raise RuntimeError(f"could not commit to {self.branch!r} after 3 attempts")
+        outside.head = head
+        outside.entries = store.list_tree(head)
+        # What is reloaded: the gesture's files, what others committed
+        # under it (another server, a route without the backend), and what
+        # moved under the job's own commits (audit G2-2), at once.
+        reload = dict(job.external)
+        job.external = {}
+        if ours is not None and actual != ours:
+            for change in store.diff(ours, actual):
+                reload[change.path] = change.kind
+        for path, data in outside.changes.items():
+            reload[path] = "delete" if data is None else "modify"
+        outside.external = reload
+        outside.components = _components_at(store, head, reload, outside.changes)
 
     def _finish_job(self, job: "_CommitJob") -> None:
         """Back on the event loop. ``job.finished`` is done once what others
@@ -270,13 +377,20 @@ class GitFontraBackend(FontraBackend):
                 job.finished.set_result(None)
         if self.tree.has_pending() and self._commit_handle is None:
             self._schedule_commit()
-        self._check_compaction(len(job.done))
+        self._check_compaction(len(job.done) + (1 if job.outside and job.outside.head else 0))
 
     def _apply_job(self, job: "_CommitJob") -> None:
         """What the job committed goes into the tree's listing (once); what
-        it could not commit is pending again."""
-        if job.applied or not job.ran:
+        it could not commit is pending again. Then the gesture's commit, if
+        any (:meth:`_apply_outside`)."""
+        if not job.ran:
             return
+        if not job.applied:
+            self._apply_own(job)
+        if job.outside is not None:
+            self._apply_outside(job)
+
+    def _apply_own(self, job: "_CommitJob") -> None:
         job.applied = True
         now = time.monotonic()
         if job.done:
@@ -290,7 +404,7 @@ class GitFontraBackend(FontraBackend):
                 # The branch had moved under this commit: the head is ours
                 # now, so the poll would never see what moved it (audit G2-2).
                 external, job.external = job.external, {}
-                job.reload = self._reload_soon(external)
+                job.reload = self._reload_soon(external, job.components)
         if job.error is not None:
             failed = self.tree.inflight
             self.tree.restore_inflight()
@@ -301,6 +415,21 @@ class GitFontraBackend(FontraBackend):
                 "could not commit to %s: %r", self.branch, job.error,
                 exc_info=job.error,
             )
+
+    def _apply_outside(self, job: "_CommitJob") -> None:
+        """The gesture's commit goes into the tree (its listing, read in the
+        thread), and what it changed is reloaded (once). What was written
+        since stays pending on top."""
+        outside = job.outside
+        if outside.applied:
+            return
+        outside.applied = True
+        if outside.head is None:
+            return  # nothing committed: moved, or an error the caller raises
+        self.tree.apply_committed(outside.head, outside.changes, entries=outside.entries)
+        self._last_commit_by_us = outside.head
+        if outside.external:
+            job.reload = self._reload_soon(outside.external, outside.components)
 
     def commit_pending(self) -> str | None:
         """Commit pending changes now, on the event loop (after the commit
@@ -318,9 +447,13 @@ class GitFontraBackend(FontraBackend):
                     for path, author in job.authors.items():
                         if author is not None:
                             self._pending_authors.setdefault(path, author)
-                    if job.finished is not None and not job.finished.done():
-                        job.finished.set_result(None)
-                    self._job = None
+                    if job.outside is None:
+                        if job.finished is not None and not job.finished.done():
+                            job.finished.set_result(None)
+                        self._job = None
+                    # else: the thread still makes the gesture's commit, after
+                    # this one (so the head it expects has moved: computed
+                    # again); its callback settles the job.
             if not self.tree.has_pending():
                 return None
             changes = self.tree.take_pending()
@@ -404,6 +537,9 @@ class GitFontraBackend(FontraBackend):
                     if change.path not in ours:
                         external[change.path] = change.kind
             job.external = external
+            # Their glyphs' components, read here rather than on the event
+            # loop (audit G2-R3).
+            job.components = _components_at(store, head, external)
 
     def _check_compaction(self, commits: int) -> None:
         """Every COMPACTION_CHECK commits, see whether the repository needs
@@ -419,6 +555,10 @@ class GitFontraBackend(FontraBackend):
         await compaction.wait(self.store.path)
 
     async def aclose(self) -> None:
+        if self._job is not None and self._job.outside is not None:
+            # A gesture's commit is in its thread: it ends before the
+            # thread's repository object is closed.
+            await asyncio.shield(self._job.finished)
         if self._dependencies_task is not None and not self._dependencies_task.done():
             self._dependencies_task.cancel()
         if self._poll_task is not None:
@@ -501,12 +641,15 @@ class GitFontraBackend(FontraBackend):
         ):
             self._dependencyEdits.add(path.relative)
 
-    def _updateGlyphDependencies(self, changes) -> None:
+    def _updateGlyphDependencies(self, changes, components=None) -> None:
         """Keep "glyphs using this glyph" true after a change made elsewhere
         (a Restore, an import, another server): FontraBackend only updates it
         for edits made through putGlyph()/deleteGlyph(). Only the glyph files
         that changed are read again; not built yet = nothing to do (being
-        built: read again when it is)."""
+        built: read again when it is). ``components``: what the commit
+        thread read already (``{relative path: names}``): the event loop
+        reads only the glyphs it does not have, or written since (audit
+        G2-R3)."""
         import json
 
         from fontra.backends.filenames import fileNameToString
@@ -522,8 +665,17 @@ class GitFontraBackend(FontraBackend):
         for _, path in changes:
             if not (path.startswith(glyphsDir + "/") and path.endswith(".json")):
                 continue
-            glyphPath = GitPath(self.tree, path[len(prefix) :])
+            relative = path[len(prefix) :]
+            glyphPath = GitPath(self.tree, relative)
             glyphName = fileNameToString(glyphPath.stem)
+            if (
+                components is not None
+                and relative in components
+                and relative not in self.tree.pending
+                and relative not in self.tree.inflight
+            ):
+                self._glyphDependencies.update(glyphName, components[relative])
+                continue
             try:
                 glyphData = json.loads(glyphPath.read_text())
             except FileNotFoundError:
@@ -589,10 +741,12 @@ class GitFontraBackend(FontraBackend):
         self.tree.pending = pending
         return await self._reload(changes)
 
-    async def _reload(self, changes) -> dict[str, Any] | None:
+    async def _reload(self, changes, components=None) -> dict[str, Any] | None:
         """What changed (``{(Change, path)}``, the tree already holding it)
-        read again, and the FontHandler notified: the reload pattern."""
-        self._updateGlyphDependencies(changes)
+        read again, and the FontHandler notified: the reload pattern.
+        ``components``: the components of the glyph files, read in the
+        commit thread (``{relative path: names}``)."""
+        self._updateGlyphDependencies(changes, components)
         # FontraBackend reads kerning.csv and features.txt again only when
         # they exist: one deleted (a restoration to a version without
         # kerning, without features) would stay in memory.
@@ -606,7 +760,9 @@ class GitFontraBackend(FontraBackend):
             await self.fileWatcherNotifyCallbacks(reloadPattern)
         return reloadPattern
 
-    def _reload_soon(self, external: dict[str, str]) -> asyncio.Task | None:
+    def _reload_soon(
+        self, external: dict[str, str], components: dict[str, set] | None = None
+    ) -> asyncio.Task | None:
         """Reload, on the event loop, the files others committed while a
         commit of ours was in flight (``{path: kind}``, :class:`_CommitJob`
         ``external``). None without a running loop (nobody to tell)."""
@@ -621,14 +777,14 @@ class GitFontraBackend(FontraBackend):
             )
             for path, kind in external.items()
         }
-        task = loop.create_task(self._reload_external(changes))
+        task = loop.create_task(self._reload_external(changes, components))
         self._reloads.add(task)
         task.add_done_callback(self._reloads.discard)
         return task
 
-    async def _reload_external(self, changes) -> None:
+    async def _reload_external(self, changes, components=None) -> None:
         try:
-            await self._reload(changes)
+            await self._reload(changes, components)
         except Exception:  # pragma: no cover - the poll goes on whatever happens
             logger.exception("error while reloading what moved %s", self.branch)
 
@@ -661,7 +817,12 @@ class _CommitJob:
         # ({path: "add" | "modify" | "delete"}, our own files left out), and
         # the reload of it (GitFontraBackend._reload_soon).
         self.external: dict[str, str] = {}
+        # The components of its glyph files, read in the thread (audit G2-R3).
+        self.components: dict[str, set] = {}
         self.reload: asyncio.Task | None = None
+        # A gesture of the server committed after the job's own changes
+        # (GitFontraBackend.commit_on_top).
+        self.outside: _Outside | None = None
         self.error: Exception | None = None
         self.ran = False  # the thread (or the forced flush) went through it
         self.applied = False  # its result is in the tree
@@ -669,6 +830,61 @@ class _CommitJob:
         self.finished: asyncio.Future | None = (
             asyncio.get_running_loop().create_future() if loop else None
         )
+
+
+class _Outside:
+    """The commit of a gesture of the server (*Update metrics*, *Restore*,
+    *Restore font*) made by the backend (:meth:`GitFontraBackend.
+    commit_on_top`), and what came of it: ``head`` (committed), or ``moved``
+    (the head found instead of ``expected``: nothing committed), or
+    ``error``; ``entries`` (the new head's listing), ``external`` (what is
+    reloaded, ``{path: kind}``) and ``components``, read in the thread."""
+
+    def __init__(self, changes, message, author, expected):
+        self.changes: dict[str, bytes | None] = changes
+        self.message: str = message
+        self.author: Signature = author
+        self.expected: str | None = expected
+        self.head: str | None = None
+        self.moved: str | None = None
+        self.error: Exception | None = None
+        self.entries: dict[str, str] | None = None
+        self.external: dict[str, str] = {}
+        self.components: dict[str, set] = {}
+        self.applied = False
+
+
+_UNREAD = object()
+
+
+def _components_at(
+    store: GitRepoStore,
+    head: str,
+    paths,
+    given: dict[str, bytes | None] | None = None,
+) -> dict[str, set]:
+    """In the commit thread: the names of the components of the glyph files
+    among ``paths`` at ``head`` (a deleted glyph: none); ``given``: their
+    bytes, when the caller has them. A file that cannot be read is left
+    out: the event loop reads it, and says why."""
+    found: dict[str, set] = {}
+    for path in paths:
+        if not _isGlyphFile(path):
+            continue
+        data = given.get(path, _UNREAD) if given is not None else _UNREAD
+        if data is _UNREAD:
+            try:
+                data = store.read_file(head, path)
+            except KeyError:
+                data = None
+        if data is None:
+            found[path] = set()
+            continue
+        try:
+            found[path] = set(componentNamesFromGlyphData(json.loads(data)))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return found
 
 
 def _settle(future: asyncio.Future | None) -> None:

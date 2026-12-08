@@ -64,6 +64,7 @@ from .access import (
     username_from_token,
 )
 from .backend_git import GitFontraBackend
+from .backend_git import _COMMIT_THREADS as COMMIT_THREADS
 from .branchaccess import (
     UIDS,
     WRITERS,
@@ -1239,9 +1240,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
         """Bring one glyph back to the state it had at ``ref``, as a new commit.
 
         History is never rewritten: the old glyph file is committed again on
-        top of the branch. If the project is open in the editor, the running
-        backend picks the commit up as an external change and every connected
-        client reloads the glyph.
+        top of the branch. If the project is open in the editor, the commit
+        is made by its backend, after the edits in waiting, in its commit
+        thread, and every connected client reloads the glyph
+        (:meth:`_commitGesture`, audit G2-R1).
         """
         name = request.match_info["name"]
         glyphName = request.query.get("glyph")
@@ -1269,17 +1271,6 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 data = store.read_file(sha, path)
             except (KeyError, ValueError):
                 raise web.HTTPNotFound(text=f"{glyphName} does not exist at {ref}")
-            if backend is not None:
-                backend.flush()  # commit pending edits first, so nothing is lost
-                head = store.head(branch)
-            try:
-                current = store.read_file(head, path)
-            except KeyError:
-                current = None
-            if current == data:
-                return web.json_response(
-                    {"branch": branch, "head": head, "restored": sha, "changed": False}
-                )
             message = (
                 f"Restore {one_line(glyphName)} to {sha[:10]}\n\n"
                 + "".join(
@@ -1287,17 +1278,35 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 )
                 + f"Hive-Restore: {sha}\n"
             )
-            newHead = store.commit(
-                {path: data},
-                branch=branch,
-                message=message,
-                author=_author(access, self.author),
-                expected_head=head,
-            )
-            if backend is not None:
-                # Same code path as a commit made by someone else: the glyph is
-                # reloaded from git and every connected editor is notified.
-                await backend.check_external_changes()
+            for attempt in range(3):
+                if backend is not None:
+                    # Pending edits first, so nothing is lost: in the
+                    # backend's commit thread (audit G2-4).
+                    await backend.commit_in_background()
+                head = store.head(branch)
+                try:
+                    current = store.read_file(head, path)
+                except KeyError:
+                    current = None
+                if current == data:
+                    return web.json_response(
+                        {"branch": branch, "head": head, "restored": sha, "changed": False}
+                    )
+                try:
+                    newHead = await self._commitGesture(
+                        repoPath,
+                        branch,
+                        backend,
+                        {path: data},
+                        message=message,
+                        author=_author(access, self.author),
+                        expectedHead=head,
+                    )
+                    break
+                except RefMovedError:
+                    continue  # someone committed meanwhile: look again
+            else:
+                raise web.HTTPConflict(text="The branch kept moving. Try again.")
         finally:
             if backend is None:
                 store.close()
@@ -1317,7 +1326,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
         whole font, is refused when the glyphs would no longer match the
         font's sources and axes (409, ``{"message", "wholeFont"}``). As for a
         glyph: pending edits are committed first, the commit is made against
-        the head it was computed on, and every open editor reloads.
+        the head it was computed on (by the open font's backend, after what
+        waits, in its commit thread: :meth:`_commitGesture`), and every open
+        editor reloads. A glyph added in the last seconds is committed
+        first, then the whole font goes back to the version, without it.
         """
         name = request.match_info["name"]
         ref = request.query.get("ref")
@@ -1360,7 +1372,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
             )
             for attempt in range(3):
                 if backend is not None:
-                    backend.flush()  # commit pending edits first, so nothing is lost
+                    # Pending edits first, so nothing is lost: in the
+                    # backend's commit thread (audit G2-4).
+                    await backend.commit_in_background()
                 head = store.head(branch)
                 changes, headTree, oldTree = fontrestore.restore_changes(
                     store, head, sha, parts
@@ -1400,22 +1414,20 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     store, headTree, oldTree, parts, changes
                 )
                 try:
-                    newHead = store.commit(
+                    newHead = await self._commitGesture(
+                        repoPath,
+                        branch,
+                        backend,
                         changes,
-                        branch=branch,
                         message=message,
                         author=_author(access, self.author),
-                        expected_head=head,
+                        expectedHead=head,
                     )
                     break
                 except RefMovedError:
                     continue  # someone committed meanwhile: compute it again
             else:
                 raise web.HTTPConflict(text="The branch kept moving. Try again.")
-            if backend is not None:
-                # Same code path as a commit made by someone else: what changed
-                # is reloaded from git and every connected editor is notified.
-                await backend.check_external_changes()
         finally:
             if backend is None:
                 store.close()
@@ -3695,7 +3707,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
         back (⌘Z does not). For whoever may edit the glyphs of the branch.
         The commit is made against the head it was computed on; if someone
         committed meanwhile, it is computed again. The computation runs in
-        the history's executor, as the preview's (audit G2-3)."""
+        the history's executor, as the preview's (audit G2-3); the commit,
+        by the open font's backend after what waits, in its commit thread
+        (:meth:`_commitGesture`, audit G2-R1, G2-R3): an edit made during
+        the computation is committed first, and the gesture computed again
+        on top of it."""
         from . import metricskeys
 
         name = request.match_info["name"]
@@ -3746,22 +3762,20 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 names = sorted(report.glyphs)
                 message = metricskeys.commit_message(names, report)
                 try:
-                    newHead = store.commit(
+                    newHead = await self._commitGesture(
+                        repoPath,
+                        branch,
+                        backend,
                         changes,
-                        branch=branch,
                         message=message,
                         author=_author(access, self.author),
-                        expected_head=head,
+                        expectedHead=head,
                     )
                     break
                 except RefMovedError:
                     continue  # someone committed meanwhile: compute it again
             else:
                 raise web.HTTPConflict(text="The branch kept moving. Try again.")
-            if backend is not None:
-                # Same code path as a commit made by someone else: what changed
-                # is reloaded from git and every connected editor is notified.
-                await backend.check_external_changes()
         finally:
             if backend is None:
                 store.close()
@@ -3775,6 +3789,40 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 "problems": len(report.problems),
                 "result": metricskeys.result_sentence(len(names), report),
             }
+        )
+
+    async def _commitGesture(
+        self,
+        repoPath,
+        branch: str,
+        backend,
+        changes: dict[str, bytes | None],
+        *,
+        message: str,
+        author: Signature,
+        expectedHead: str,
+    ) -> str:
+        """The commit of *Update metrics*, *Restore* or *Restore font*,
+        against ``expectedHead`` (the head the changes were computed on;
+        :class:`RefMovedError`: compute again). Never on the event loop
+        (audit G2-R1, G2-R3): by the open font's backend
+        (:meth:`GitFontraBackend.commit_on_top`: after what waits, in its
+        commit thread, the editors reloaded before it returns), else in a
+        commit thread with a repository object of its own."""
+        if backend is not None:
+            return await backend.commit_on_top(
+                changes, message=message, author=author, expected_head=expectedHead
+            )
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            COMMIT_THREADS,
+            _commitInAThread,
+            repoPath,
+            branch,
+            changes,
+            message,
+            author,
+            expectedHead,
         )
 
     async def glyphOutlineHandler(self, request: web.Request) -> web.Response:
@@ -4080,6 +4128,19 @@ def _metricsAnswer(repoPath, branch: str, head: str, asked: list[str] | None) ->
     finally:
         store.close()
     return json.dumps({"branch": branch, "head": head, **report.as_json()}).encode("utf-8")
+
+
+def _commitInAThread(repoPath, branch, changes, message, author, expectedHead) -> str:
+    """A gesture's commit when no font is open on the branch: in a commit
+    thread, with a repository object of its own (dulwich's are not shared
+    between threads)."""
+    store = GitRepoStore.open(repoPath)
+    try:
+        return store.commit(
+            changes, branch=branch, message=message, author=author, expected_head=expectedHead
+        )
+    finally:
+        store.close()
 
 
 def _metricsChanges(repoPath, head: str):
