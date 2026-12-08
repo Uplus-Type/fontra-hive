@@ -278,3 +278,35 @@ def test_g3_4_the_names_stay_after_a_delete_and_a_round_trip(tmp_path):
     out3 = tmp_path / "out3.glyphs"
     export_to(three, out3)
     assert out3.read_bytes() == out2.read_bytes()
+
+
+# --- G3-5 ------------------------------------------------------------------------------
+
+
+def test_g3_5_a_range_on_no_axis_of_the_font_is_written_as_a_glyph(tmp_path):
+    """The rule of a bracket on an axis the font does not have (deleted
+    since, or written so by someone with Font settings): no bracket layer
+    without range; the replacement is written as a glyph, and said."""
+    from fontra.backends import getFileSystemBackend
+    from fontra.core.classes import ConditionalSubstitutions, structure, unstructure
+
+    package = imported(tmp_path / "p")
+    name = write_bracket(package, "A", {"Weight": (500, 900)})
+
+    async def elsewhere():
+        backend = getFileSystemBackend(package)
+        try:
+            subs = unstructure(await backend.getConditionalSubstitutions())
+            for rule in subs["rules"]:
+                if rule["substitutions"].get("A") == name:
+                    rule["conditionSets"] = [{"conditions": [{"name": "Width", "minValue": 0, "maxValue": 50}]}]
+            await backend.putConditionalSubstitutions(structure(subs, ConditionalSubstitutions))
+        finally:
+            await backend.aclose()
+
+    run(elsewhere())
+    out = tmp_path / "out.glyphs"
+    report = export_to(package, out)
+    assert bracket_layers(raw_glyph(out, "A")) == []
+    assert raw_glyph(out, name)
+    assert [p for p in report.problems if name in p and "no axis" in p], report.problems

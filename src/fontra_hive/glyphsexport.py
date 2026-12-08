@@ -1703,6 +1703,15 @@ async def export(
                     f"{name}: no rule uses it (it replaces nothing in Hive): written as a glyph"
                 )
                 continue
+            # A range on no axis of the font (an axis deleted since, a rule
+            # written so): a bracket layer without range, which GlyphsApp and
+            # the import cannot place (audit G3-5).
+            box = bracket_box(parent, name, info, model)
+            if box is not None and not box:
+                problems.append(
+                    f"{name}: its range is on no axis of the font: written as a glyph"
+                )
+                continue
             candidates.setdefault(parent, []).append((name, remap(replacement)))
         masterIds = set(target.locationByMasterID)
         gone = (
