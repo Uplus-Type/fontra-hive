@@ -1431,7 +1431,12 @@ install chromium`) and is skipped otherwise.
   the folders a commit touches are written again (`GitRepoStore.build_tree`,
   byte for byte the tree the whole listing gives), the one of `glyphs/`
   by changing the ids of its entries in place. Edits made meanwhile wait for
-  the next commit; a forced flush waits for the one in flight.
+  the next commit. What a route commits first (a snapshot, a glyph's
+  snapshot, the Download of an open branch, a merge, a new branch, an
+  import) goes the same way, after the commit in flight
+  (`commit_in_background`): the event loop never waits for a commit, a
+  gesture's included (audit G2-F4); only closing the font and a push commit
+  on it.
 
 ## How this is built
 

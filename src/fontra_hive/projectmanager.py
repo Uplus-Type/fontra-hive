@@ -1003,9 +1003,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
             stem = export.safe_stem(f"{name.split('/')[-1]}-{snapshot}")
         else:
             branch = request.query.get("branch", DEFAULT_BRANCH)
-            fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-            if fontHandler is not None:
-                fontHandler.backend.flush()
+            backend = self._openBackend(repoPath, branch)
+            if backend is not None:
+                # What waits, committed in the backend's commit thread, after
+                # the commit in flight: never on the event loop (audit G2-F4).
+                await backend.commit_in_background()
             store = GitRepoStore.open(repoPath)
             try:
                 head = store.head(branch)
@@ -1789,17 +1791,18 @@ class DevHiveProjectManager(CommentRoutesMixin):
         default = await self._defaultBranch(request, name)
         fromRef = (request.query.get("from") or "").strip() or default
 
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, fromRef))
-        backend = fontHandler.backend if fontHandler is not None else None
-        store = backend.store if backend is not None else GitRepoStore.open(repoPath)
+        store = GitRepoStore.open(repoPath)
         try:
             if branch in store.branches():
                 raise web.HTTPConflict(text=f"There is already a branch {branch!r}.")
             error = store.branch_name_error(branch)
             if error:
                 raise web.HTTPBadRequest(text=error)
+            backend = self._openBackend(repoPath, fromRef)
             if backend is not None:
-                backend.flush()
+                # From what people see: committed in the backend's commit
+                # thread, never on the event loop (audit G2-F4).
+                await backend.commit_in_background()
             try:
                 sha = store.resolve_commit(fromRef)
             except (KeyError, ValueError):
@@ -1824,8 +1827,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             store.set_branch_info(branch, info, author=_author(access, self.author))
             data = self._branchJSON(store, branch, default, store.branch_info())
         finally:
-            if backend is None:
-                store.close()
+            store.close()
         return web.json_response({"branch": data})
 
     async def _mayImport(self, request: web.Request, access: Access | None) -> bool:
@@ -1856,7 +1858,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         Blocking, with a repository object of its own: run in a thread (the
         commit of a large font, its Glyphs source up to 200 MB, reads and
         compresses every file). The pending edits of the default branch are
-        committed first, on the event loop, by the caller
+        committed first, in the backend's commit thread, by the caller
         (:meth:`flushBranch`)."""
         branch = (branch or "").strip()
         _refuseFollowsRemote(branch)
@@ -1899,13 +1901,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
             store.close()
         return {"head": head, "created": False, "branch": data}
 
-    def flushBranch(self, repoPath: pathlib.Path, branch: str):
+    async def flushBranch(self, repoPath: pathlib.Path, branch: str):
         """The backend of ``branch`` if it is open in an editor, its pending
-        edits committed now (on the event loop); None when it is not open."""
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-        backend = fontHandler.backend if fontHandler is not None else None
+        edits committed now, in its commit thread (never on the event loop:
+        audit G2-F4); None when it is not open."""
+        backend = self._openBackend(repoPath, branch)
         if backend is not None:
-            backend.flush()
+            await backend.commit_in_background()
         return backend
 
     async def deleteBranchHandler(self, request: web.Request) -> web.Response:
@@ -2801,7 +2803,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 for branch in (source, target):
                     backend = self._openBackend(repoPath, branch)
                     if backend is not None:
-                        backend.flush()  # what people see is what gets merged
+                        # What people see is what gets merged: committed in
+                        # the backend's commit thread (audit G2-F4).
+                        await backend.commit_in_background()
             # Off the event loop, in the history's executor: the domains
             # first (three files: a refusal costs little), then the merge;
             # and its commit, after the checks, by the open target's backend
@@ -3542,14 +3546,16 @@ class DevHiveProjectManager(CommentRoutesMixin):
         # It adds a commit to the branch: who may write it.
         await self._refuseBranchWrite(request, name, repoPath, branch, access)
 
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-        backend = fontHandler.backend if fontHandler is not None else None
-        store = backend.store if backend is not None else GitRepoStore.open(repoPath)
+        store = GitRepoStore.open(repoPath)
         try:
             if store.head(branch) is None:
                 raise web.HTTPNotFound(text=f"no branch {branch}")
+            backend = self._openBackend(repoPath, branch)
             if backend is not None:
-                backend.flush()  # the snapshot includes edits not yet committed
+                # The snapshot includes edits not yet committed: committed in
+                # the backend's commit thread, after the commit in flight (a
+                # gesture's), never on the event loop (audit G2-F4).
+                await backend.commit_in_background()
             try:
                 snapshot = store.create_snapshot(
                     title,
@@ -3559,12 +3565,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 )
             except (ValueError, RefMovedError) as error:
                 raise web.HTTPConflict(text=str(error))
+            backend = self._openBackend(repoPath, branch)
             if backend is not None:
                 # The tree did not change: this only moves the backend's head.
                 await backend.check_external_changes()
         finally:
-            if backend is None:
-                store.close()
+            store.close()
         return web.json_response(
             {
                 "branch": branch,
@@ -3590,14 +3596,16 @@ class DevHiveProjectManager(CommentRoutesMixin):
         # A tag only, but named on this branch: who may write it.
         await self._refuseBranchWrite(request, name, repoPath, branch, access)
 
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-        backend = fontHandler.backend if fontHandler is not None else None
-        store = backend.store if backend is not None else GitRepoStore.open(repoPath)
+        store = GitRepoStore.open(repoPath)
         try:
             if store.head(branch) is None:
                 raise web.HTTPNotFound(text=f"no branch {branch}")
+            backend = self._openBackend(repoPath, branch)
             if backend is not None:
-                backend.flush()  # the snapshot names the glyph as it is now
+                # The snapshot names the glyph as it is now: committed in the
+                # backend's commit thread, never on the event loop (audit
+                # G2-F4).
+                await backend.commit_in_background()
             head = store.head(branch)
             # Something to name: its newest version is not in a glyph snapshot yet.
             newest = store.log(
@@ -3620,8 +3628,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             except ValueError as error:
                 raise web.HTTPConflict(text=str(error))
         finally:
-            if backend is None:
-                store.close()
+            store.close()
         return web.json_response(
             {"branch": branch, "head": head, "glyphSnapshot": _snapshotJSON(snapshot)}
         )

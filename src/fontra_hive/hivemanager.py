@@ -777,7 +777,7 @@ class HiveProjectManager(DevHiveProjectManager):
             extra = {}
             path = self._repoPathFor(projectAccess)
             if path.is_dir():
-                self.flushBranch(path, projectAccess.defaultBranch)
+                await self.flushBranch(path, projectAccess.defaultBranch)
                 definitions = await asyncio.to_thread(
                     _statusDefinitionsOf, path, projectAccess.defaultBranch
                 )
@@ -803,7 +803,7 @@ class HiveProjectManager(DevHiveProjectManager):
                 # The commit off the event loop (audit G1-6): a large font
                 # and its Glyphs source take seconds to read, hash and
                 # compress, and every editor of the server would wait.
-                self.flushBranch(path, projectAccess.defaultBranch)
+                await self.flushBranch(path, projectAccess.defaultBranch)
                 done = await asyncio.to_thread(
                     self.importIntoNewBranch,
                     path,
@@ -823,9 +823,9 @@ class HiveProjectManager(DevHiveProjectManager):
                     store.close()
                 return web.json_response({"head": head, "created": True, **told})
             branch = projectAccess.defaultBranch
-            # Pending edits first, on the event loop: they stay in the
-            # history. Then the commit, in a thread (audit G1-6).
-            backend = self.flushBranch(path, branch)
+            # Pending edits first, in the backend's commit thread: they stay
+            # in the history. Then the commit, in a thread (audit G1-6).
+            backend = await self.flushBranch(path, branch)
             head = await asyncio.to_thread(
                 _importCommit, path, font, branch, message, author
             )
