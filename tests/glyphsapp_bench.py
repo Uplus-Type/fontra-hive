@@ -92,7 +92,8 @@ async ({ font: given, capabilities, file, selected, metrics, update, layer, line
   window.G = module;
   document.querySelectorAll("hive-glyphsapp-panel").forEach((p) => p.remove());
   const font = JSON.parse(JSON.stringify(given));
-  const state = { edits: [], glyphEdits: [], opened: [], listeners: [], keyListeners: [], location: {}, font, fetches: [] };
+  const state = { edits: [], glyphEdits: [], opened: [], listeners: [], keyListeners: [], location: {}, font, fetches: [],
+                  finals: [], undo: [] };
   window.state = state;
   const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
   window.fetch = async (url, init) => {
@@ -113,6 +114,35 @@ async ({ font: given, capabilities, file, selected, metrics, update, layer, line
     return new Response("", { status: 404 });
   };
   const notify = () => state.listeners.forEach((f) => f());
+  // Fontra's change functions "=" and "d" on the font's data (the glyph map
+  // follows the glyphs).
+  const applyTo = (change) => {
+    const path = change.p || [];
+    if (change.f) {
+      const subs = { featureTags: font.featureTags || ["rvrn"], rules: font.rules };
+      const roots = { glyphs: font.glyphs, customData: font.customData, conditionalSubstitutions: subs, glyphMap: {} };
+      let subject = roots[path[0]];
+      for (const key of path.slice(1)) subject = subject[key];
+      const [key, value] = change.a;
+      if (change.f === "=") subject[key] = JSON.parse(JSON.stringify(value));
+      else if (change.f === "d") delete subject[key];
+      if (path[0] === "conditionalSubstitutions") {
+        font.rules = subs.rules;
+        font.featureTags = subs.featureTags;
+      }
+    }
+    for (const child of change.c || []) applyTo({ ...child, p: [...path, ...(child.p || [])] });
+  };
+  // Fontra's undo of a glyph: the last record of its stack, taken back.
+  window.undo = async (glyphName) => {
+    const index = state.undo.map((r) => r.glyphName).lastIndexOf(glyphName);
+    if (index < 0) return null;
+    const [record] = state.undo.splice(index, 1);
+    applyTo(record.rollback);
+    notify();
+    await window.settle();
+    return record.label;
+  };
   const sceneSettings = { selectedGlyphName: selected ?? null, editLayerName: layer ?? null, positionedLines: lines ?? [] };
   const fontController = {
     get customData() { return font.customData; },
@@ -120,7 +150,7 @@ async ({ font: given, capabilities, file, selected, metrics, update, layer, line
     get sources() { return font.sources; },
     get glyphMap() { return Object.fromEntries(Object.keys(font.glyphs).map((n) => [n, []])); },
     unitsPerEm: 1000,
-    getConditionalSubstitutions: async () => ({ featureTags: ["rvrn"], rules: font.rules }),
+    getConditionalSubstitutions: async () => ({ featureTags: font.featureTags || ["rvrn"], rules: font.rules }),
     getGlyph: async (n) => (font.glyphs[n] ? { glyph: font.glyphs[n] } : null),
     // Fontra's StaticGlyphController of a layer, as the panel measures it:
     // here the bounds of the points of its path alone (the boxes of the
@@ -135,6 +165,26 @@ async ({ font: given, capabilities, file, selected, metrics, update, layer, line
       };
     },
     addChangeListener: (pattern, f) => state.listeners.push(f),
+    // What the panel uses to make and delete a bracket glyph (G3), as
+    // Fontra's FontController has them: the edits of state.font, the
+    // changes sent (state.finals) and the undo records (state.undo).
+    makeVariableGlyphController: (g) => {
+      state.made = g;
+      return { glyph: g };
+    },
+    _glyphsPromiseCache: { put: (n) => { font.glyphs[n] = state.made; } },
+    _glyphsPromiseCacheChanged: { model: { counter: 0 } },
+    glyphChanged: async () => {},
+    applyChange: async (change) => {
+      applyTo(change);
+      notify();
+    },
+    editFinal: async (change, rollback, label) => {
+      if (state.refuse) throw new Error(state.refuse);
+      state.finals.push({ change: JSON.parse(JSON.stringify(change)), rollback: JSON.parse(JSON.stringify(rollback)), label });
+    },
+    notifyEditListeners: () => {},
+    pushUndoRecordForGlyph: (glyphName, change, rollback, info) => state.undo.push({ glyphName, change, rollback, label: info.label }),
     performEdit: async (label, rootKey, func) => {
       const root = rootKey === "customData"
         ? { customData: font.customData }

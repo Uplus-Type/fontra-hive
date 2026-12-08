@@ -814,6 +814,7 @@ class GlyphsModel:
     skipped: set = field(default_factory=set)  # public.skipExportGlyphs
     rules: list = field(default_factory=list)  # conditionalSubstitutions
     axes: list = field(default_factory=list)  # [(name, min, max)], design
+    tags: dict = field(default_factory=dict)  # axis name -> tag (a bracket layer's name)
     version: int = 3  # of the template
     defaultMaster: str | None = None
     # parent -> [(replacement name, replacement glyph)]
@@ -934,6 +935,69 @@ def _without(data: dict, *keys) -> dict:
     return {k: v for k, v in data.items() if k not in keys}
 
 
+def _format(value) -> str:
+    from . import glyphsimport as gi
+
+    return str(gi.number(value))
+
+
+def bracket_label(box: dict, axes, tags=None) -> str:
+    """The name of a bracket layer, as the GlyphsApp panel labels it
+    (``bracketLabel`` of ``client/plugin/glyphsapp.js``): ``[600]`` in a font
+    of one axis with a lower bound only (HiveTest's); else Glyphs 3's
+    ``[600‹wg]``, ``[wg‹300]``, ``[400‹wg‹600]``, axes in the font's order,
+    separated by ``, `` (``wg`` for wght, ``wd`` for wdth, the tag else).
+    ``box``: ``{axis: (min, max)}`` (:func:`_box`); ``axes``: ``[(name,
+    min, max)]``."""
+    tags = tags or {}
+    names = [name for name, _, _ in axes if name in box]
+    if not names:
+        return "[]"
+    if len(axes) == 1 and len(names) == 1:
+        name, _, hi = axes[0]
+        lo, top = box[name]
+        if abs(top - hi) <= EPSILON:
+            return f"[{_format(lo)}]"
+    parts = []
+    for name, axisLo, axisHi in axes:
+        if name not in box:
+            continue
+        lo, hi = box[name]
+        tag = tags.get(name)
+        short = {"wght": "wg", "wdth": "wd"}.get(tag, tag or name)
+        part = (f"{_format(lo)}‹" if abs(lo - axisLo) > EPSILON else "") + short
+        part += f"‹{_format(hi)}" if abs(hi - axisHi) > EPSILON else ""
+        parts.append(part)
+    return "[" + ", ".join(parts) + "]"
+
+
+def bracket_box(parentName: str, replacementName: str, info: dict, model) -> dict | None:
+    """The range of a bracket: its rule's (the first condition set), else
+    the one its info keeps (a parent not exported has no rule)."""
+    from . import glyphsimport as gi
+
+    rule = next(
+        (r for r in model.rules if (r.substitutions or {}).get(parentName) == replacementName),
+        None,
+    )
+    if rule is not None and rule.conditionSets:
+        return _box(
+            [(c.name, c.minValue, c.maxValue) for c in rule.conditionSets[0].conditions],
+            model.axes,
+        )
+    original = info.get("axisRules")
+    if isinstance(original, list):
+        return _box(
+            [
+                (axis, gi.number(r.get("min")), gi.number(r.get("max")))
+                for (axis, _, _), r in zip(model.axes, original)
+                if isinstance(r, dict)
+            ],
+            model.axes,
+        )
+    return None
+
+
 def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
     """``(glyph as fontra-glyphs reads it from the template, properties)``.
 
@@ -968,6 +1032,10 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
         implicit = set(info.get("implicit") or [])
         known = {e.get("layerName"): e for e in info.get("layers") or []}
         layerName = next((e.get("name") for e in known.values() if e.get("name")), None)
+        if layerName is None:
+            # No layer of a .glyphs (a bracket made in Hive): named by its range.
+            box = bracket_box(glyph.name, replacementName, info, model)
+            layerName = bracket_label(box, model.axes, model.tags) if box else None
         ids = []
         for source in replacement.sources:
             if source.layerName in implicit or source.layerName not in replacement.layers:
@@ -1000,7 +1068,10 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
                 if parentLayerName in layers:
                     problems.append(f"{replacementName}: two bracket layers {name}: one left out")
                     continue
-                layerId = _new_layer_id(glyph.name, parentLayerName)
+                # The id fontra-glyphs gives the layer: the one it keeps
+                # (a bracket made in Hive has one), else its own.
+                kept = (replacement.layers[source.layerName].customData or {}).get(gi.GLYPHS_LAYER_ID)
+                layerId = kept if isinstance(kept, str) and kept else _new_layer_id(glyph.name, parentLayerName)
                 new = True
             layers[parentLayerName] = replacement.layers[source.layerName]
             background = replacement.layers.get(source.layerName + "^background")
@@ -1534,6 +1605,7 @@ async def export(
             skipped=set(fontCustom.get(glyphsimport.SKIP_EXPORT) or []),
             rules=(await source.getConditionalSubstitutions()).rules,
             axes=glyphsimport._axes(target),
+            tags={getattr(a, "name", None): getattr(a, "axisTag", None) for a in getattr(target.gsFont, "axes", None) or []},
             version=glyphsimport.format_version(target.rawFontData),
             defaultMaster=target.masterIDByLocationTuple.get(
                 locationToTuple(target.defaultLocation)

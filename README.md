@@ -404,7 +404,19 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   its sources, *Other Glyphs color…*, its brackets ("dollar [600] · Weight
   600–900"), and in a bracket glyph a banner back to its parent with its
   range, changed on the spot; on the canvas, a notice where a bracket is
-  used. With no glyph: the instances and the custom parameters Fontra has
+  used. **Add bracket layer** makes a bracket in Hive as the import makes
+  one: `<glyph>.BRACKET.varAltNN` (the first number free), a source per
+  master copied from the glyph's own layer there (to draw), its
+  `com.fontrahive.bracket` (no `layers` yet: the export writes its sources
+  as new bracket layers of the parent, with their layer ids, named by
+  their range, `[600]` or `[600‹wg, wd‹50]`), and the parent's pair in the
+  rule of its range (`rvrn` for a font's first rule; for a parent not
+  exported, no rule, and the bracket joins the glyphs not exported). A
+  range that is empty or overlaps another bracket of the glyph is refused.
+  **Delete** (under the parent, or in the bracket's banner) takes the
+  bracket glyph, its sources and its rule away. Each is one change of the
+  font (the server checks the glyph and the rule together: *Font
+  settings*) and one undo, on the parent. With no glyph: the instances and the custom parameters Fontra has
   no field for (values in Glyphs' notation, read before being written), the
   default master when it is not the first of an exported file, and, for a
   font without Glyphs source, that its instances and parameters do not go
