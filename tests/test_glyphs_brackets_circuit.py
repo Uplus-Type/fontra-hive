@@ -96,8 +96,11 @@ def built(package, work, fmt) -> pathlib.Path:
 def glyph_file(store, sha, name):
     from fontra_hive.projectmanager import glyphPath
 
-    data = store.read_file(sha, glyphPath(name))
-    return json.loads(data) if data is not None else None
+    try:
+        data = store.read_file(sha, glyphPath(name))
+    except KeyError:  # not in that commit
+        return None
+    return json.loads(data)
 
 
 def substitutions_of_variations(path) -> dict:
