@@ -44,6 +44,7 @@ from .gitstore import (
     SERVER_SIGNATURE,
     GitRepoStore,
     RefMovedError,
+    directory_files,
     one_line,
 )
 from .hiveapi import (
@@ -178,7 +179,23 @@ def _statusDefinitionsOf(path, branch: str) -> list | None:
     return definitions if isinstance(definitions, list) and definitions else None
 
 
-def _importCommit(path, font, branch: str, message: str, author, attempts: int = 5) -> str:
+# How many times an import into the default branch is laid again on a head
+# that moved under it (an edit of the open font) before it gives up.
+IMPORT_ATTEMPTS = 5
+
+
+def _importChanges(path, branch: str, files: dict[str, bytes]):
+    """``(head, changes)``: what makes the tree of the head of ``branch``
+    the imported ``files``; in a thread."""
+    store = GitRepoStore.open(path)
+    try:
+        head = store.head(branch)
+        return head, store.import_changes(files, head)
+    finally:
+        store.close()
+
+
+def _importCommit(path, font, branch: str, message: str, author, attempts: int = IMPORT_ATTEMPTS) -> str:
     """The commit of an import (the whole package), with a repository
     object of its own: blocking, run in a thread. An editor's commit that
     moves the branch meanwhile makes it start again on the new head (the
@@ -315,6 +332,9 @@ class HiveProjectManager(DevHiveProjectManager):
             allowLocal=remoteAllowLocal,
             beforeWrite=self._flushBranch,
             afterWrite=self._branchChangedOnDisk,
+            # The first pull of a fresh project moves its default branch
+            # through the font open on it (the final reverification's note).
+            advance=self.advanceBranch,
         )
 
     async def aclose(self) -> None:
@@ -819,16 +839,37 @@ class HiveProjectManager(DevHiveProjectManager):
                 finally:
                     store.close()
                 return web.json_response({"head": head, "created": True, **told})
-            branch = projectAccess.defaultBranch
-            # Pending edits first, in the backend's commit thread: they stay
-            # in the history. Then the commit, in a thread (audit G1-6).
-            backend = await self.flushBranch(path, branch)
-            head = await asyncio.to_thread(
-                _importCommit, path, font, branch, message, author
+            head = await self._importIntoTheDefaultBranch(
+                path, projectAccess.defaultBranch, font, message, author
             )
-            if backend is not None:
-                await backend.check_external_changes()
         return web.json_response({"head": head, "created": False, **told})
+
+    async def _importIntoTheDefaultBranch(self, path, branch, font, message, author) -> str:
+        """The commit of an import into the default branch. With the font
+        open on it: by its backend (:meth:`GitFontraBackend.commit_on_top`),
+        after what waits there (pending edits first: they stay in the
+        history), on the head the import was laid on; an edit made during
+        the import is committed first, and the import laid again on top of
+        it, never undone by it (the final reverification's note). Else in a
+        thread (audit G1-6), with a repository object of its own."""
+        files = None
+        for attempt in range(IMPORT_ATTEMPTS):
+            backend = await self._openBackend(path, branch)
+            if backend is None:
+                return await asyncio.to_thread(
+                    _importCommit, path, font, branch, message, author
+                )
+            await backend.commit_in_background()
+            if files is None:
+                files = await asyncio.to_thread(directory_files, font)
+            head, changes = await asyncio.to_thread(_importChanges, path, branch, files)
+            try:
+                return await backend.commit_on_top(
+                    changes, message=message, author=author, expected_head=head
+                )
+            except RefMovedError:
+                continue  # an edit went first: laid again on the new head
+        raise web.HTTPConflict(text="The branch kept moving. Try again.")
 
     # --- Fontra's project manager protocol --------------------------------------
 

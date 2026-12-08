@@ -19,7 +19,7 @@ import pathlib
 from typing import Callable, Protocol
 
 from . import remote as git_remote
-from .gitstore import SERVER_SIGNATURE, GitRepoStore, Signature, _trailer
+from .gitstore import SERVER_SIGNATURE, GitRepoStore, RefMovedError, Signature, _trailer
 
 logger = logging.getLogger(__name__)
 
@@ -68,14 +68,21 @@ class RemoteSync:
         allowLocal: bool = False,
         beforeWrite: Callable[[pathlib.Path, str], None] | None = None,
         afterWrite: Callable[[pathlib.Path, str], object] | None = None,
+        advance: Callable[[pathlib.Path, str, str, str], object] | None = None,
     ):
         """``beforeWrite(repoPath, branch)``: flush pending edits of a branch
         about to be read (push); ``afterWrite(repoPath, branch)``: tell an
-        open branch it changed under it (pull). Both optional."""
+        open branch it changed under it (pull). ``advance(repoPath, branch,
+        base, commit)``: move a branch from ``base`` to ``commit`` through
+        the font open on it (the manager's ``advanceBranch``: None when
+        done, else the head it found), for the first pull of a fresh
+        project (the final reverification's note); without it, in the
+        pull's thread, against the head it saw. All optional."""
         self.api = api
         self.allowLocal = allowLocal
         self.beforeWrite = beforeWrite
         self.afterWrite = afterWrite
+        self.advance = advance
         self._locks: dict[str, asyncio.Lock] = {}
 
     def _lock(self, repoPath: pathlib.Path) -> asyncio.Lock:
@@ -146,16 +153,34 @@ class RemoteSync:
                         allow_local=self.allowLocal,
                     )
                     adopted = False
+                    fresh = None
+                    base = store.head(baseBranch)  # before it is found fresh
                     if adopt and result.commit and is_fresh_project(store, baseBranch):
                         # A project made to hold this repository: nothing
-                        # to review, the repository's font becomes its own.
-                        store.fast_forward(baseBranch, result.branch)
-                        adopted = True
-                    return result, adopted
+                        # to review, the repository's font becomes its own,
+                        # unless someone drew in it meanwhile (the head it
+                        # was fresh at, expected).
+                        fresh = (base, store.head(result.branch))
+                        if self.advance is None:
+                            try:
+                                store.fast_forward(baseBranch, fresh[1], expected_head=base)
+                                adopted = True
+                            except (RefMovedError, ValueError):
+                                pass  # no longer fresh: upstream/…, to merge
+                            fresh = None
+                    return result, adopted, fresh
                 finally:
                     store.close()
 
-            result, adopted = await asyncio.to_thread(work)
+            result, adopted, fresh = await asyncio.to_thread(work)
+            if fresh is not None:
+                # Through the font open on it, after what waits there: an
+                # edit made meanwhile is not undone, and the branch is then
+                # no longer fresh (the pull stays in upstream/…, to merge).
+                try:
+                    adopted = await self.advance(repoPath, baseBranch, *fresh) is None
+                except ValueError:  # drawn meanwhile: not a fast-forward
+                    adopted = False
             if result.commit and self.afterWrite is not None:
                 await _maybe_await(self.afterWrite(repoPath, result.branch))
                 if adopted:

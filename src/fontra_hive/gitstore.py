@@ -998,16 +998,22 @@ class GitRepoStore:
         """Commit every file of a directory (a ``.fontra`` package) as the tree
         of a new commit on ``branch``. Files already in the branch and absent
         from the directory are removed."""
-        source = pathlib.Path(source)
-        changes: dict[str, bytes | None] = {}
         current = self.head(branch)
-        if current:
-            for path in self.list_tree(current):
-                changes[path] = None
-        for file in sorted(source.rglob("*")):
-            if file.is_file() and not _is_ignored(file.relative_to(source)):
-                changes[file.relative_to(source).as_posix()] = file.read_bytes()
+        changes = self.import_changes(directory_files(source), current)
         return self.commit(changes, branch=branch, message=message, author=author)
+
+    def import_changes(
+        self, files: dict[str, bytes], head: str | None
+    ) -> dict[str, bytes | None]:
+        """The changes that make the tree of ``head`` the ``files`` of a
+        directory (:func:`directory_files`): each of them, and every other
+        file of ``head`` removed."""
+        changes: dict[str, bytes | None] = {}
+        if head:
+            for path in self.list_tree(head):
+                changes[path] = None
+        changes.update(files)
+        return changes
 
     def export(self, ref: str, destination: os.PathLike | str) -> None:
         """Write the full tree of ``ref`` to ``destination`` (a ``.fontra`` folder)."""
@@ -1509,6 +1515,17 @@ class GitRepoStore:
         ):
             raise RefMovedError(branch, current, self.head(branch))
         return target
+
+
+def directory_files(source: os.PathLike | str) -> dict[str, bytes]:
+    """Every file of a directory (a ``.fontra`` package), ``{path: bytes}``,
+    what git ignores left out (:meth:`GitRepoStore.import_directory`)."""
+    source = pathlib.Path(source)
+    return {
+        file.relative_to(source).as_posix(): file.read_bytes()
+        for file in sorted(source.rglob("*"))
+        if file.is_file() and not _is_ignored(file.relative_to(source))
+    }
 
 
 HIVE_GLYPHS_TRAILER = b"Hive-Glyphs:"

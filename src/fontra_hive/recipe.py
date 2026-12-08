@@ -87,7 +87,7 @@ from fontra.workflow.actions import (
 
 from . import fontdiff
 from .access import Access
-from .branchaccess import branchRefusal
+from .branchaccess import branchRefusal, isDefaultBranch
 from .backend_git import GitFontraBackend
 from .gitstore import (
     DEFAULT_BRANCH,
@@ -231,7 +231,9 @@ async def _advanceBranch(
         raise ActionError(f"hive-write: no project {ref.project!r}")
     if not project.can("edit"):
         raise ActionError(f"hive-write: {project.role} cannot edit {ref.project!r}")
-    if follows_remote(branch) or branch == project.defaultBranch:
+    # Whatever its case, as the rest of Hive (the final reverification's
+    # note: ``Main`` is the file of ``main`` on a disk that ignores case).
+    if follows_remote(branch) or isDefaultBranch(branch, project.defaultBranch):
         raise ActionError(f"hive-write: never writes to {branch!r}")
     store = GitRepoStore.open(project.repoPath)
     try:
@@ -564,7 +566,7 @@ class HiveWrite:
         branch = self.branchFor(context.recipe)
         if follows_remote(branch):
             raise ActionError(f"hive-write: {FOLLOWS_REMOTE}")
-        if branch == hiveProject.defaultBranch:
+        if isDefaultBranch(branch, hiveProject.defaultBranch):
             raise ActionError(
                 f"hive-write: never writes to the default branch ({branch}); "
                 "write to another branch and merge it from the branches panel"
@@ -953,7 +955,7 @@ async def checkRecipeAccess(config: Mapping, context: HiveRecipeContext) -> list
             write = HiveWrite(**_arguments(step, action))
             hiveProject = await _resolve(context, action, write.project, "edit")
             branch = write.branchFor(context.recipe)
-            if branch == hiveProject.defaultBranch:
+            if isDefaultBranch(branch, hiveProject.defaultBranch):
                 raise ActionError("never writes to the default branch")
             store = GitRepoStore.open(hiveProject.repoPath)
             try:
