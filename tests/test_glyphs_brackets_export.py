@@ -19,12 +19,15 @@ the export to Glyphs, then the import of what it wrote:
   the ``.glyphs``, and the rule the package.
 - The name of a bracket layer as the export writes it is the panel's label.
 
-Skipped without Playwright and Chromium, Fontra and fontra-glyphs."""
+With ``HIVE_KEEP_GLYPHS=<folder>``, the files written are copied there (for
+GlyphsApp). Skipped without Playwright and Chromium, Fontra and fontra-glyphs."""
 
 import asyncio
 import concurrent.futures
 import importlib.util
+import os
 import pathlib
+import shutil
 import sys
 
 import pytest
@@ -43,6 +46,14 @@ LAYER_ID = "com.glyphsapp.layer.layerId"
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def keep(path: pathlib.Path, name: str) -> None:
+    """A copy for GlyphsApp, when asked (HIVE_KEEP_GLYPHS=<folder>)."""
+    folder = os.environ.get("HIVE_KEEP_GLYPHS")
+    if folder:
+        pathlib.Path(folder).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, pathlib.Path(folder) / name)
 
 
 def in_thread(function, *args, **kwargs):
@@ -220,6 +231,7 @@ def test_a_bracket_made_in_hive_goes_to_glyphs_and_comes_back(tmp_path, page):
     assert [L["layerId"] for L in bracketLayers] == ids
     assert [L["associatedMasterId"] for L in bracketLayers] == masters
     assert all(L["name"] == "[500]" and L["attr"] == {"axisRules": [{"min": 500}]} for L in bracketLayers)
+    keep(out, "HiveTest-bracket-A.glyphs")
 
     # Imported again (production coming back): the same bracket.
     again = in_thread(imported, tmp_path / "two", source=out, name="HiveTest.glyphs")
@@ -257,6 +269,7 @@ def test_a_bracket_of_a_font_born_in_hive_on_two_axes(tmp_path, page):
     assert [L["layerId"] for L in bracketLayers] == [s["layerName"] for s in made["sources"]]
     assert {L["name"] for L in bracketLayers} == {"[600‹wg, wd‹50]"}
     assert all(L["attr"]["axisRules"] == [{"min": 600}, {"max": 50}] for L in bracketLayers)
+    keep(out, "HiveBorn-bracket-A.glyphs")
 
     again = in_thread(imported, tmp_path / "two", source=out, name="HiveBorn.glyphs")
     glyphs, substitutions = in_thread(read, again, [name])

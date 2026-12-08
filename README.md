@@ -386,7 +386,12 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   into a skeleton built from its settings (Glyphs 3, `.appVersion` 3532, one
   instance per master unless the instances key says otherwise, *Axis
   Mappings* for every axis when one has a mapping, components frozen with
-  `alignment = -1`); nothing is written into the project. A font with a
+  `alignment = -1`); nothing is written into the project. A source of one
+  glyph where the font has no master (Fontra's *Add source*) is written as
+  a brace layer (`{600}`, `attr.coordinates`), with or without template; a
+  glyph with glyph axes as a smart glyph when each of its sources is at a
+  pole (between the poles, fontra-glyphs refuses the glyph and the report
+  says so: `tests/test_glyphs_brace.py`). A font with a
   discrete axis is downloaded as one `.glyphs` per value (per combination),
   zipped (`<name>-glyphs.zip`, each `<name>-<axis>-<value>.glyphs` with all
   the font has in common; an axis' name longer than 40 characters enters it
