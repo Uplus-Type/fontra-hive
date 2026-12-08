@@ -483,17 +483,14 @@ class HiveProjectManager(DevHiveProjectManager):
     # The remote and its credentials come from hive-api (/api/internal/remote);
     # the git work is fontra_hive.remote's, run by RemoteSync.
 
-    def _openBackend(self, repoPath: pathlib.Path, branch: str):
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-        return fontHandler.backend if fontHandler is not None else None
-
-    def _flushBranch(self, repoPath: pathlib.Path, branch: str) -> None:
-        backend = self._openBackend(repoPath, branch)
+    async def _flushBranch(self, repoPath: pathlib.Path, branch: str) -> None:
+        # A font that is closing has committed what waited first (G2-V2).
+        backend = await self._openBackend(repoPath, branch)
         if backend is not None:
             backend.flush()  # pending edits go out with the push
 
     async def _branchChangedOnDisk(self, repoPath: pathlib.Path, branch: str) -> None:
-        backend = self._openBackend(repoPath, branch)
+        backend = await self._openBackend(repoPath, branch)
         if backend is not None:
             await backend.check_external_changes()
 

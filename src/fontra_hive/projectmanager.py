@@ -230,6 +230,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
         self.directory = directory
         self.fontHandlers: dict[str, FontHandler] = {}
         self._openings: dict[str, asyncio.Future] = {}  # key -> opening in progress
+        # key -> the end of the closing of a font forgotten from fontHandlers
+        # whose aclose has not ended (what waits in it not yet committed):
+        # whoever looks for the font waits for it (audit G2-V2).
+        self._closingFonts: dict[str, asyncio.Future] = {}
         # project name -> client id -> presence entry (see presenceHandler)
         self.presence: dict[str, dict[str, dict]] = {}
         self.runsRoot = runner.runsFolder(rootPath)
@@ -252,6 +256,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
         self.historyWork.shutdown()
         for fontHandler in list(self.fontHandlers.values()):
             await fontHandler.aclose()
+        for closing in list(self._closingFonts.values()):
+            await asyncio.shield(closing)
 
     # --- identity -------------------------------------------------------------
 
@@ -696,6 +702,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
         Who may write the branch (the default one, or one kept to some
         people) is asked at each edit (fontra_hive.branchaccess)."""
         key = self._handlerKey(repoPath, branch)
+        # A font that is closing is opened again once what waited in it is
+        # committed (audit G2-V2): the new one reads it.
+        await self._closingEnded(key)
         fontHandler = self.fontHandlers.get(key)
         if fontHandler is not None:
             return fontHandler
@@ -760,10 +769,20 @@ class DevHiveProjectManager(CommentRoutesMixin):
 
         async def closeFontHandler():
             logger.info("closing FontHandler for %r", identifier)
+            # Found as closing until its aclose has committed what waits in
+            # it: a gesture, a merge or an advance made meanwhile waits for
+            # that, then sees the head that moved (audit G2-V2).
+            closed = asyncio.get_running_loop().create_future()
+            self._closingFonts[key] = closed
             self.fontHandlers.pop(key, None)
             assert fontHandler is not None
-            await fontHandler.aclose()
-            store.close()
+            try:
+                await fontHandler.aclose()
+                store.close()
+            finally:
+                if self._closingFonts.get(key) is closed:
+                    del self._closingFonts[key]
+                closed.set_result(None)
 
         branchInfo = BranchInfoCache()
 
@@ -1003,7 +1022,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             stem = export.safe_stem(f"{name.split('/')[-1]}-{snapshot}")
         else:
             branch = request.query.get("branch", DEFAULT_BRANCH)
-            backend = self._openBackend(repoPath, branch)
+            backend = await self._openBackend(repoPath, branch)
             if backend is not None:
                 # What waits, committed in the backend's commit thread, after
                 # the commit in flight: never on the event loop (audit G2-F4).
@@ -1281,7 +1300,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 + f"Hive-Restore: {sha}\n"
             )
             for attempt in range(3):
-                backend = self._openBackend(repoPath, branch)
+                backend = await self._openBackend(repoPath, branch)
                 if backend is not None:
                     # Pending edits first, so nothing is lost: in the
                     # backend's commit thread (audit G2-4).
@@ -1372,7 +1391,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 store, sha, fontrestore.parse_tz_offset(request.query.get("tzOffset"))
             )
             for attempt in range(3):
-                backend = self._openBackend(repoPath, branch)
+                backend = await self._openBackend(repoPath, branch)
                 if backend is not None:
                     # Pending edits first, so nothing is lost: in the
                     # backend's commit thread (audit G2-4).
@@ -1515,7 +1534,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
             "from": meta.get("from"),
             # Someone has it open in the editor (on this server).
             "open": any(
-                key == self._handlerKey(store.path, branch) for key in self.fontHandlers
+                key == self._handlerKey(store.path, branch)
+                for key in [*self.fontHandlers, *self._closingFonts]
             ),
         }
 
@@ -1798,7 +1818,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             error = store.branch_name_error(branch)
             if error:
                 raise web.HTTPBadRequest(text=error)
-            backend = self._openBackend(repoPath, fromRef)
+            backend = await self._openBackend(repoPath, fromRef)
             if backend is not None:
                 # From what people see: committed in the backend's commit
                 # thread, never on the event loop (audit G2-F4).
@@ -1905,7 +1925,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         """The backend of ``branch`` if it is open in an editor, its pending
         edits committed now, in its commit thread (never on the event loop:
         audit G2-F4); None when it is not open."""
-        backend = self._openBackend(repoPath, branch)
+        backend = await self._openBackend(repoPath, branch)
         if backend is not None:
             await backend.commit_in_background()
         return backend
@@ -1926,6 +1946,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
         default = await self._defaultBranch(request, name)
         if branch == default:
             raise web.HTTPConflict(text="The default branch cannot be deleted.")
+        # One that is closing commits what waits in it first (audit G2-V2).
+        await self._closingEnded(self._handlerKey(repoPath, branch))
         if self._handlerKey(repoPath, branch) in self.fontHandlers:
             raise web.HTTPConflict(
                 text=f"Someone has {branch} open: it can be deleted once it is closed."
@@ -2801,7 +2823,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         for attempt in range(MERGE_ATTEMPTS):
             if not dryRun:
                 for branch in (source, target):
-                    backend = self._openBackend(repoPath, branch)
+                    backend = await self._openBackend(repoPath, branch)
                     if backend is not None:
                         # What people see is what gets merged: committed in
                         # the backend's commit thread (audit G2-F4).
@@ -2946,10 +2968,24 @@ class DevHiveProjectManager(CommentRoutesMixin):
             }
         )
 
-    def _openBackend(self, repoPath: pathlib.Path, branch: str):
-        """The backend of ``branch`` if a font is open on it now, else None."""
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
+    async def _openBackend(self, repoPath: pathlib.Path, branch: str):
+        """The backend of ``branch`` if a font is open on it now, else None.
+        A font that is closing is waited for first (audit G2-V2): its
+        ``aclose`` commits what waits in it, so what follows (a commit in a
+        thread, a gesture computed on the head) comes after it and sees the
+        head it moved, never commits beside it."""
+        key = self._handlerKey(repoPath, branch)
+        await self._closingEnded(key)
+        fontHandler = self.fontHandlers.get(key)
         return fontHandler.backend if fontHandler is not None else None
+
+    async def _closingEnded(self, key: str) -> None:
+        """Once no font of ``key`` is closing (audit G2-V2)."""
+        while True:
+            closing = self._closingFonts.get(key)
+            if closing is None:
+                return
+            await asyncio.shield(closing)
 
     async def _commitMerge(
         self,
@@ -2971,7 +3007,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         the editors reload what the merge brings before this returns; audit
         G2-F2), else in the merges' threads with a repository object of its
         own. ``advanceTo``: a fast-forward to that commit."""
-        backend = self._openBackend(repoPath, target)
+        backend = await self._openBackend(repoPath, target)
         if backend is not None:
             return await backend.commit_on_top(
                 changes,
@@ -3005,7 +3041,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         head the branch has moved to (``""``: it is gone), nothing moved:
         the recipe writes the font again on it. Its checks are the
         resolver's (:func:`fontra_hive.recipe._advanceBranch`)."""
-        backend = self._openBackend(repoPath, branch)
+        backend = await self._openBackend(repoPath, branch)
         try:
             if backend is not None:
                 await backend.commit_on_top(
@@ -3550,7 +3586,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         try:
             if store.head(branch) is None:
                 raise web.HTTPNotFound(text=f"no branch {branch}")
-            backend = self._openBackend(repoPath, branch)
+            backend = await self._openBackend(repoPath, branch)
             if backend is not None:
                 # The snapshot includes edits not yet committed: committed in
                 # the backend's commit thread, after the commit in flight (a
@@ -3565,7 +3601,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 )
             except (ValueError, RefMovedError) as error:
                 raise web.HTTPConflict(text=str(error))
-            backend = self._openBackend(repoPath, branch)
+            backend = await self._openBackend(repoPath, branch)
             if backend is not None:
                 # The tree did not change: this only moves the backend's head.
                 await backend.check_external_changes()
@@ -3600,7 +3636,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         try:
             if store.head(branch) is None:
                 raise web.HTTPNotFound(text=f"no branch {branch}")
-            backend = self._openBackend(repoPath, branch)
+            backend = await self._openBackend(repoPath, branch)
             if backend is not None:
                 # The snapshot names the glyph as it is now: committed in the
                 # backend's commit thread, never on the event loop (audit
@@ -3811,7 +3847,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
 
         try:
             for attempt in range(3):
-                backend = self._openBackend(repoPath, branch)
+                backend = await self._openBackend(repoPath, branch)
                 if backend is not None:
                     # Pending edits first, so nothing is lost: committed in
                     # the backend's commit thread, not on the event loop
@@ -3904,7 +3940,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
         touching any file of ``changes``, nor any of ``reads`` (what they
         were computed from, audit G2-V1), takes them on its new head, not
         computed again."""
-        backend = self._openBackend(repoPath, branch)
+        backend = await self._openBackend(repoPath, branch)
         if backend is not None:
             return await backend.commit_on_top(
                 changes,
