@@ -1220,6 +1220,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
             raise web.HTTPNotFound()
         if len(parts) == 2 and parts[0] == PLUGIN_FOLDER and parts[1].endswith(".js"):
             return _pluginModuleResponse(request, data)
+        if parts[-1].endswith(".js") and parts[0] != PLUGIN_FOLDER:
+            # A page script importing a module of the plug-in asks for it at
+            # the address the plug-in uses: one instance of it in the page.
+            data = versionedPluginImports(data, pluginVersion())
         return _revalidatedResponse(request, data, contentType)
 
     async def registerScriptHandler(self, request: web.Request) -> web.Response:
@@ -4886,6 +4890,23 @@ def versionedImports(data: bytes, version: str) -> bytes:
     text = data.decode("utf-8")
     return _PLUGIN_IMPORT.sub(
         lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}?v={version}{m.group(2)}", text
+    ).encode("utf-8")
+
+
+# A page script (client/views, client/merge, client/account…) naming a
+# module of the plug-in: ``"../plugin/x.js"``, in an import or a new URL().
+_PAGE_PLUGIN_IMPORT = re.compile(r"""(["'])(\.\./plugin/[A-Za-z0-9_.-]+\.js)\1""")
+
+
+def versionedPluginImports(data: bytes, version: str) -> bytes:
+    """A page script whose addresses of the plug-in's modules carry
+    ``?v=<version>``, the address the plug-in's own imports use
+    (:func:`versionedImports`): the editor holds one instance of each module
+    (comments.js, fonthistory.js, versionglyph.js…), not two (note of the
+    audit of G3)."""
+    text = data.decode("utf-8")
+    return _PAGE_PLUGIN_IMPORT.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}?v={version}{m.group(1)}", text
     ).encode("utf-8")
 
 
