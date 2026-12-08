@@ -986,8 +986,31 @@ def master_parameters(
     if uses_location:
         desired.append({"name": "Axis Location", "value": axis_location(location, view["axes"])})
     desired += to_glyphs({k: v for k, v in custom.items() if k in SOURCE_KEYS}, "master")
-    desired += [copy.deepcopy(p) for p in custom.get(CUSTOM_PARAMETERS) or []]
+    # What the export makes (Axis Location) never comes from the kept ones
+    # too (audit G3-7): two would be written. made_by_the_export says it.
+    desired += [
+        copy.deepcopy(p)
+        for p in custom.get(CUSTOM_PARAMETERS) or []
+        if not (isinstance(p, dict) and p.get("name") in MASTER_MADE)
+    ]
     return merge_entries((original or {}).get("customParameters") or [], desired, "name")
+
+
+def made_by_the_export(fontCustomData: dict, sources: dict) -> list[str]:
+    """The kept custom parameters the export writes itself (font:
+    :data:`FONT_MADE`, master: :data:`MASTER_MADE`), left out, in words: the
+    panel refuses them, the server does not (audit G3-7)."""
+    said = []
+    for p in (fontCustomData or {}).get(CUSTOM_PARAMETERS) or []:
+        if isinstance(p, dict) and p.get("name") in FONT_MADE:
+            said.append(f"font: the parameter {p['name']} is made by the export: the one kept is left out")
+    for sourceId, source in (sources or {}).items():
+        custom = (source.get("customData") if isinstance(source, dict) else getattr(source, "customData", None)) or {}
+        name = (source.get("name") if isinstance(source, dict) else getattr(source, "name", "")) or sourceId
+        for p in custom.get(CUSTOM_PARAMETERS) or []:
+            if isinstance(p, dict) and p.get("name") in MASTER_MADE:
+                said.append(f"master {name}: the parameter {p['name']} is made by the export: the one kept is left out")
+    return said
 
 
 def write_masters(rawFont, rawGlyphs, gsFont, view, templateView, *, axes, masters) -> dict:
@@ -1123,7 +1146,11 @@ def write_font_level(rawFont: dict, view: dict, parts) -> None:
         desired = (
             made
             + to_glyphs({k: v for k, v in familyCustom.items() if k in FAMILY_KEYS}, "font")
-            + [copy.deepcopy(p) for p in view.get("customParameters") or []]
+            + [
+                copy.deepcopy(p)
+                for p in view.get("customParameters") or []
+                if not (isinstance(p, dict) and p.get("name") in FONT_MADE)
+            ]
         )
         parameters = merge_entries(current, desired, "name")
         if parameters:

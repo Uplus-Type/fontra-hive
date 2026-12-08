@@ -422,3 +422,44 @@ def test_g3_6_the_projects_concerned_are_listed(tmp_path, capsys):
     found = json.loads((tmp_path / "found.json").read_text("utf-8"))["findings"]
     assert [(f["project"], f["finding"], f["glyph"], f["kind"]) for f in found] == [("Misread", "G3-6", name, "misread")]
     assert "2 repositories read, 1 findings in 1 projects" in capsys.readouterr().out
+
+
+# --- G3-7 ------------------------------------------------------------------------------
+
+
+def test_g3_7_what_the_export_makes_is_never_written_twice(tmp_path):
+    from fontra.backends import getFileSystemBackend
+
+    from fontra_hive import glyphsexport, glyphssettings as gs
+
+    born = hiveborn().write(tmp_path / "born")
+
+    async def force():
+        backend = getFileSystemBackend(born)
+        try:
+            sources = await backend.getSources()
+            light = sources["light"]
+            light.customData = dict(light.customData or {})
+            light.customData[gs.CUSTOM_PARAMETERS] = [
+                {"name": "Axis Location", "value": [{"Axis": "Weight", "Location": 12345}]},
+                {"name": "Link Metrics With Master", "value": "bold"},
+            ]
+            await backend.putSources(sources)
+            custom = dict(await backend.getCustomData())
+            custom[gs.CUSTOM_PARAMETERS] = [{"name": "Variable Font Origin", "value": "bold"}]
+            await backend.putCustomData(custom)
+        finally:
+            await backend.aclose()
+
+    run(force())
+    out = tmp_path / "HiveBorn.glyphs"
+    report = run(glyphsexport.export(born, None, out))
+    raw = glyphsdiff.load(out)
+    light = next(m for m in raw["fontMaster"] if m.get("name") == "Light")
+    locations = [p for p in light.get("customParameters") or [] if p.get("name") == "Axis Location"]
+    assert len(locations) == 1 and "12345" not in str(locations), locations
+    assert [p for p in light["customParameters"] if p.get("name") == "Link Metrics With Master"]  # the others kept
+    origins = [p for p in raw.get("customParameters") or [] if p.get("name") == "Variable Font Origin"]
+    assert len(origins) <= 1 and "bold" not in str(origins), origins
+    said = [p for p in report.problems if "made by the export" in p]
+    assert len(said) == 2, report.problems

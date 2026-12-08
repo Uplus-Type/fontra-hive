@@ -1743,6 +1743,7 @@ async def export(
                 locationToTuple(target.defaultLocation)
             ),
         )
+        problems += glyphssettings.made_by_the_export(fontCustom, sourceSources)
         # A replacement is believed only when it is what the pass made and
         # sends its layers to free places of its parent (accept_replacements):
         # a glyph made or duplicated in Hive never writes over another.
