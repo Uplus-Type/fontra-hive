@@ -463,3 +463,76 @@ def test_g3_7_what_the_export_makes_is_never_written_twice(tmp_path):
     assert len(origins) <= 1 and "bold" not in str(origins), origins
     said = [p for p in report.problems if "made by the export" in p]
     assert len(said) == 2, report.problems
+
+
+# --- G3-10 -----------------------------------------------------------------------------
+
+
+def set_feature_tags(package, tags):
+    from fontra.backends import getFileSystemBackend
+
+    async def go():
+        backend = getFileSystemBackend(package)
+        try:
+            subs = await backend.getConditionalSubstitutions()
+            subs.featureTags = list(tags)
+            await backend.putConditionalSubstitutions(subs)
+        finally:
+            await backend.aclose()
+
+    run(go())
+
+
+def ffv(path):
+    return [p for p in glyphsdiff.load(path).get("customParameters") or [] if p.get("name") == "Feature for Feature Variations"]
+
+
+def feature_tags_of(package):
+    from fontra.backends import getFileSystemBackend
+
+    async def go():
+        backend = getFileSystemBackend(package)
+        try:
+            return list((await backend.getConditionalSubstitutions()).featureTags)
+        finally:
+            await backend.aclose()
+
+    return run(go())
+
+
+def test_g3_10_the_rule_processing_goes_to_the_glyphs_file_and_comes_back(tmp_path):
+    package = imported(tmp_path / "p")
+    assert feature_tags_of(package) == ["rvrn"] and ffv(tmp_path / "p" / "upload") == []
+    set_feature_tags(package, ["rclt"])
+    out = tmp_path / "rclt.glyphs"
+    export_to(package, out)
+    assert ffv(out) == [{"name": "Feature for Feature Variations", "value": "rclt"}]
+    again = imported(tmp_path / "again", source=out, name="HiveTest.glyphs")
+    assert feature_tags_of(again) == ["rclt"]
+    # Back to rvrn: the parameter goes (GlyphsApp's default).
+    set_feature_tags(again, ["rvrn"])
+    out2 = tmp_path / "rvrn.glyphs"
+    export_to(again, out2)
+    assert ffv(out2) == []
+    # Unchanged: the file as it was.
+    out3 = tmp_path / "same.glyphs"
+    export_to(imported(tmp_path / "three", source=out, name="HiveTest.glyphs"), out3)
+    assert out3.read_bytes() == out.read_bytes()
+
+
+def test_g3_10_write_feature_tags():
+    from types import SimpleNamespace
+
+    from fontra_hive.glyphsexport import write_feature_tags
+
+    subs = lambda tags, rules=("r",): SimpleNamespace(featureTags=tags, rules=list(rules))  # noqa: E731
+    raw = {"customParameters": [{"name": "A", "value": 1}, {"name": "Feature for Feature Variations", "value": "rvrn"}]}
+    assert write_feature_tags(raw, subs(["rclt"])) == []
+    assert raw["customParameters"] == [{"name": "A", "value": 1}, {"name": "Feature for Feature Variations", "value": "rclt"}]
+    write_feature_tags(raw, subs(["rvrn"]))
+    assert raw["customParameters"] == [{"name": "A", "value": 1}]
+    raw = {"customParameters": [{"name": "Feature for Feature Variations", "value": "rclt"}]}
+    write_feature_tags(raw, subs(["rvrn"], rules=()))  # no rules: the file's
+    assert raw["customParameters"] == [{"name": "Feature for Feature Variations", "value": "rclt"}]
+    said = write_feature_tags({}, subs(["calt", "rclt"]))
+    assert said and "calt is written" in said[0]

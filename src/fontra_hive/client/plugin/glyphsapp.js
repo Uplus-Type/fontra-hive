@@ -716,6 +716,11 @@ export function parametersWith(parameters, index, entry) {
   const name = String(entry.name || "").trim();
   if (!name) throw new Error("A parameter needs a name");
   if (MADE_BY_THE_EXPORT.includes(name)) throw new Error(`${name} is written by the export itself`);
+  // The rules' feature has one place: Font info ▸ Rules ▸ Rule processing,
+  // which the export writes as this parameter (audit G3-10).
+  if (name === FEATURE_FOR_VARIATIONS) {
+    throw new Error(`${name} is Font info's Rule processing (Rules): the export writes it from there`);
+  }
   if (list.some((p, i) => i !== index && p.name === name)) throw new Error(`There is already a parameter ${name}`);
   const made = { name, value: entry.value };
   if (entry.disabled) made.disabled = 1;

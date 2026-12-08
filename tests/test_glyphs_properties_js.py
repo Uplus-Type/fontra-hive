@@ -226,3 +226,11 @@ def test_a_font_imported_before_the_keys(page):
     note = page.locator(f"{PANEL} .properties .note").inner_text()
     assert note.startswith("As in the Glyphs file this font was imported from.")
     assert page.locator(f"{PANEL} .properties button.add-property").count() == 0
+
+
+def test_feature_for_feature_variations_is_font_infos_rule_processing(page):
+    """Audit G3-10: the rules' feature has one place, Font info's Rule
+    processing, which the export writes as this parameter."""
+    error = js_error(page, "G.parametersWith([], -1, {name: 'Feature for Feature Variations', value: 'rclt'})")
+    assert "Rule processing" in error
+    assert js(page, "G.parametersWith([{name: 'Feature for Feature Variations', value: 'rclt'}], 0, null)") == []

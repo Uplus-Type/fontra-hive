@@ -1218,6 +1218,46 @@ def _axis_rules(box: dict, axes) -> list:
     return rules
 
 
+FEATURE_FOR_VARIATIONS = "Feature for Feature Variations"
+
+
+def write_feature_tags(rawFont: dict, substitutions) -> list[str]:
+    """*Feature for Feature Variations* of the file from the rules'
+    ``featureTags`` (Font info's *Rule processing*): none for rvrn (GlyphsApp's
+    default), else the feature (``rclt``: after the other features). A font
+    without rules keeps what the file has. Returns what is said."""
+    rules = getattr(substitutions, "rules", None)
+    if not rules:
+        return []
+    tags = [t for t in getattr(substitutions, "featureTags", None) or [] if isinstance(t, str) and t]
+    said = []
+    if len(tags) > 1:
+        said.append(
+            f"rules: Glyphs has one feature for its rules: {tags[0]} is written, "
+            f"not {', '.join(tags[1:])}"
+        )
+    want = None if not tags or tags[0] == "rvrn" else tags[0]
+    parameters = [p for p in rawFont.get("customParameters") or []]
+    found = [p for p in parameters if isinstance(p, dict) and p.get("name") == FEATURE_FOR_VARIATIONS]
+    if want is None:
+        if not found:
+            return said
+        parameters = [p for p in parameters if p not in found]
+    elif len(found) == 1 and found[0].get("value") == want and not found[0].get("disabled"):
+        return said
+    elif found:
+        first = parameters.index(found[0])
+        parameters = [p for p in parameters if p not in found]
+        parameters.insert(first, {"name": FEATURE_FOR_VARIATIONS, "value": want})
+    else:
+        parameters.append({"name": FEATURE_FOR_VARIATIONS, "value": want})
+    if parameters:
+        _put(rawFont, "customParameters", parameters)
+    else:
+        rawFont.pop("customParameters", None)
+    return said
+
+
 def _full_coordinates(raw: dict, axes) -> None:
     """A brace layer fontra-glyphs wrote has one coordinate per axis of the
     font, which leaves out the file's axes without range: Glyphs reads one
@@ -1924,6 +1964,10 @@ async def export(
                 p for p in glyphssettings.PARTS if p in report.settingsWritten or p in fontParts
             ]
 
+        # The rule processing (Fontra's featureTags) is the parameter Feature
+        # for Feature Variations of the file (audit G3-10): one source, the
+        # rules' own, whenever the font has rules.
+        problems += write_feature_tags(rawFont, await source.getConditionalSubstitutions())
         # New glyphs in place, and the glyphOrder parameter.
         placed = {}
         if newNames and originalGlyphs:
