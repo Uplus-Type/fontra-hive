@@ -1,3 +1,4 @@
+import pathlib
 import subprocess
 
 import pytest
@@ -49,6 +50,27 @@ def test_commit_diff_log_and_cas(tmp_path, fixture_fontra):
         {"features.txt": None}, message="rm", author=ME, expected_head=sha2
     )
     assert "features.txt" not in store.list_tree(sha3)
+
+
+def test_an_object_another_writer_is_writing_is_a_ref_that_moved(tmp_path, fixture_fontra):
+    """Two gestures that computed the same changes write the same objects at
+    once; dulwich writes each under a lock file. The second one's commit is
+    a RefMovedError (it computes again), not a FileLocked (a 500): hotfix
+    g2-metrics."""
+    from dulwich.objects import Blob
+
+    store, sha1 = make_store(tmp_path, fixture_fontra)
+    data = b'{"name": "being written elsewhere"}\n'
+    path = store.repo.object_store._get_shafile_path(Blob.from_string(data).id)
+    pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
+    lock = pathlib.Path(path + ".lock")
+    lock.write_bytes(b"")  # the other writer, mid-write
+    with pytest.raises(RefMovedError):
+        store.commit({"glyphs/A^1.json": data}, message="Edit A", author=ME, expected_head=sha1)
+    assert store.head() == sha1  # nothing moved
+    lock.unlink()  # the other writer is done: the next try goes through
+    sha2 = store.commit({"glyphs/A^1.json": data}, message="Edit A", author=ME, expected_head=sha1)
+    assert store.read_file(sha2, "glyphs/A^1.json") == data
 
 
 def test_branches_tags_and_fast_forward(tmp_path, fixture_fontra):

@@ -874,22 +874,31 @@ class GitRepoStore:
 
         ``expected_head`` is the parent the caller built its changes against
         (``None`` for a new, empty branch). When given and the branch has moved,
-        nothing is written to the reference and :class:`RefMovedError` is raised.
+        nothing is written to the reference and :class:`RefMovedError` is raised;
+        also when another writer holds the lock of one of its objects.
         """
         ref = _branch_ref(branch)
         current = self.head(branch)
         if expected_head is not ... and expected_head != current:
             raise RefMovedError(branch, expected_head, current)
 
-        sha = self.make_commit(
-            changes,
-            parent=current,
-            message=message,
-            author=author,
-            committer=committer,
-            timestamp=timestamp,
-            merge_parents=merge_parents,
-        )
+        try:
+            sha = self.make_commit(
+                changes,
+                parent=current,
+                message=message,
+                author=author,
+                committer=committer,
+                timestamp=timestamp,
+                merge_parents=merge_parents,
+            )
+        except FileLocked:
+            # Someone writes one of the same objects right now (dulwich
+            # writes a loose object under a lock file): two gestures that
+            # computed the same changes, as two *Update metrics* at once
+            # (hotfix g2-metrics). As a reference that moved: the caller
+            # reads the branch again and computes again, never a 500.
+            raise RefMovedError(branch, current, self.head(branch))
         old = _b(current) if current else None
         if not swap_ref(self.repo.refs, ref, old, _b(sha)):
             raise RefMovedError(branch, current, self.head(branch))
