@@ -103,6 +103,8 @@ async ({ font: given, capabilities, file, selected, metrics, update, layer, line
       const wanted = route === "update" ? update : metrics;
       if (!wanted) return new Response("", { status: 404 });
       if (wanted.status) return new Response(wanted.text || "", { status: wanted.status });
+      // A test may hold the answers of the metrics route (state.hold, a promise).
+      if (route === "metrics" && state.hold) await state.hold;
       const answer = typeof wanted === "function" ? wanted(where.searchParams.get("glyphs")) : wanted;
       return json(answer);
     }
@@ -120,6 +122,18 @@ async ({ font: given, capabilities, file, selected, metrics, update, layer, line
     unitsPerEm: 1000,
     getConditionalSubstitutions: async () => ({ featureTags: ["rvrn"], rules: font.rules }),
     getGlyph: async (n) => (font.glyphs[n] ? { glyph: font.glyphs[n] } : null),
+    // Fontra's StaticGlyphController of a layer, as the panel measures it:
+    // here the bounds of the points of its path alone (the boxes of the
+    // tests), read when asked, so always what the layer has now.
+    getLayerGlyphController: async (n, layerName) => {
+      const layer = font.glyphs[n]?.layers?.[layerName]?.glyph;
+      if (!layer) return null;
+      const xs = (layer.path?.coordinates || []).filter((v, i) => i % 2 === 0);
+      return {
+        xAdvance: layer.xAdvance,
+        bounds: xs.length ? { xMin: Math.min(...xs), xMax: Math.max(...xs) } : undefined,
+      };
+    },
     addChangeListener: (pattern, f) => state.listeners.push(f),
     performEdit: async (label, rootKey, func) => {
       const root = rootKey === "customData"

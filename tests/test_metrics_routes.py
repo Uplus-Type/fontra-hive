@@ -2,6 +2,7 @@
 does not follow its key) and ``POST …/metrics/update`` (*Update metrics* for
 the whole font: one commit, in the name of the person; D14)."""
 
+import asyncio
 import json
 import pathlib
 import sys
@@ -215,6 +216,27 @@ def test_a_second_update_has_nothing_to_do(hive):
     try:
         assert store.head("main") == data["head"]  # no new commit
         assert len(store.commits_between(hive.head, data["head"])) == 1
+    finally:
+        store.close()
+
+
+def test_two_updates_at_once_make_one_commit(hive):
+    """A double click on the batch's confirmation that the panel would let
+    through (hotfix g2-metrics): two requests at once, one commit; the
+    second has nothing left to do."""
+
+    async def both():
+        return await asyncio.gather(
+            hive.manager.metricsUpdateHandler(request("mei")),
+            hive.manager.metricsUpdateHandler(request("mei")),
+        )
+
+    answers = [json.loads(r.body) for r in run(both())]
+    assert sorted(a["changed"] for a in answers) == [False, True]
+    store = store_of(hive)
+    try:
+        head = store.head("main")
+        assert len(store.commits_between(hive.head, head)) == 1
     finally:
         store.close()
 

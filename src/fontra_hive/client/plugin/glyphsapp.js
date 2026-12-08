@@ -583,6 +583,8 @@ export function problemLine(problem) {
 // One side updated alone on one layer, as Glyphs' button does: the left
 // side moves the drawing (and the width with it), the right side changes
 // the width, the width is set. {dx, dAdvance} or {dx: 0, advance}.
+// ``now``: what the layer has when the change is made (measuredOf), never
+// what an answer said: a second click then changes nothing.
 export function sideChange(side, now, target) {
   if (side === "left") return { dx: target - now, dAdvance: target - now };
   if (side === "right") return { dx: 0, dAdvance: target - now };
@@ -607,14 +609,66 @@ export function moveLayer(layer, change) {
   else if (change.dAdvance) layer.xAdvance = (layer.xAdvance || 0) + change.dAdvance;
 }
 
-// Apply what the server says (the layers of one glyph, driftOf) to a glyph.
-// Returns how many layers it changed.
-export function applyDrift(glyph, layers) {
+// What a layer has now, measured as the server measures it
+// (metricskeys.StoreProvider._draw): the true bounds of its outline, its
+// components drawn in, its anchors left out. ``controller``: Fontra's
+// StaticGlyphController of the layer. {left, right, width}; left and right
+// null for a drawing without outline.
+export function measuredOf(controller) {
+  const width = num(controller?.xAdvance) ?? 0;
+  const bounds = controller?.bounds;
+  if (!bounds) return { left: null, right: null, width };
+  return { left: bounds.xMin, right: width - bounds.xMax, width };
+}
+
+// The keys of a layer of the answer, applied to what the layer has now (and
+// not to what the server measured, which may be an edit behind: hotfix
+// g2-metrics): {dx, advance}, in Glyphs' order, as metricskeys.apply_targets.
+// ``targets``: {side: target}.
+export function changeFrom(measured, targets) {
+  const { left, right, width } = measured;
+  if (left === null || left === undefined) {
+    return { dx: 0, advance: targets.width !== undefined ? targets.width : width };
+  }
+  const ink = width - left - right;
+  let newLeft = left;
+  let newWidth = width;
+  if (targets.left !== undefined) {
+    newWidth += targets.left - left;
+    newLeft = targets.left;
+  }
+  if (targets.right !== undefined) newWidth = newLeft + ink + targets.right;
+  if (targets.width !== undefined) newWidth = targets.width;
+  return { dx: newLeft - left, advance: newWidth };
+}
+
+// What every key of a layer of the answer says: ``targets`` (the sides that
+// follow their key too), else the sides it lists.
+export function targetsOf(layer) {
+  if (layer?.targets && typeof layer.targets === "object") return { ...layer.targets };
+  const targets = {};
+  for (const [side, entry] of Object.entries(layer?.sides || {})) {
+    const target = entry?.target === null || entry?.target === undefined ? null : num(entry.target);
+    if (target !== null) targets[side] = target;
+  }
+  return targets;
+}
+
+// Whether a change leaves a layer of that width as it is.
+export function changesNothing(change, width) {
+  const EPSILON = 1e-6;
+  if (Math.abs(change.dx || 0) > EPSILON) return false;
+  if (change.advance !== undefined) return Math.abs(change.advance - width) <= EPSILON;
+  return Math.abs(change.dAdvance || 0) <= EPSILON;
+}
+
+// Apply changes [{layer, change}] to a glyph. Returns how many layers it changed.
+export function applyChanges(glyph, changes) {
   let done = 0;
-  for (const change of layers) {
-    const layer = glyph.layers?.[change.layer]?.glyph;
+  for (const { layer: layerName, change } of changes) {
+    const layer = glyph.layers?.[layerName]?.glyph;
     if (!layer) continue;
-    moveLayer(layer, { dx: change.dx, advance: change.xAdvance });
+    moveLayer(layer, change);
     done++;
   }
   return done;
@@ -772,6 +826,13 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.metricsPending = Promise.resolve();
     this.metricsResolve = null;
     this.metricsNote = ""; // what the last Update metrics did
+    // One Update at a time (hotfix g2-metrics): its buttons are off from the
+    // click until the keys have been looked at again after it.
+    this.gesture = null; // the Update running, a promise
+    this.metricsAsked = 0; // how many times the keys were asked
+    this.metricsShown = 0; // the asking whose answer is shown
+    this.metricsAwaited = 0; // an Update waits for this asking (0: none)
+    this.fontUpdating = false; // the whole font's Update, sent
     this.fontResult = ""; // what the whole-font preview or update said: a line, no button
     this.preview = null; // the whole-font preview: {loading} | {answer}
 
@@ -875,6 +936,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
 
   // For tests and for whoever waits for the panel to show what is now.
   async settled() {
+    while (this.gesture) await this.gesture;
     await this.metricsPending;
     let last;
     do {
@@ -1277,20 +1339,29 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   // (the server reads the font as committed, and commits nothing for it:
   // audit G2-4; an edit shows once the backend has committed it).
   scheduleMetrics() {
-    if (!this.visible || !this.selectedGlyphName) return;
+    if (!this.visible || !this.selectedGlyphName) {
+      this.metricsAwaited = 0; // no glyph, no Update buttons
+      return;
+    }
     clearTimeout(this.metricsTimer);
     if (!this.metricsResolve) this.metricsPending = new Promise((resolve) => (this.metricsResolve = resolve));
     this.metricsTimer = setTimeout(async () => {
       const resolve = this.metricsResolve;
       this.metricsResolve = null;
       const name = this.selectedGlyphName;
+      const asked = ++this.metricsAsked;
       let answer = null;
       try {
         if (name) answer = await this.fetchMetrics([name]);
       } catch (error) {
         answer = null; // the panel shows the keys, not whether they follow
       }
-      this.metricsAnswer = { glyph: name, answer };
+      // An answer asked before the one shown comes too late: not shown.
+      if (asked >= this.metricsShown) {
+        this.metricsShown = asked;
+        this.metricsAnswer = { glyph: name, answer };
+      }
+      if (this.metricsAwaited && asked >= this.metricsAwaited) this.metricsAwaited = 0;
       this.scheduleRender();
       resolve();
     }, this.metricsDelay);
@@ -1352,7 +1423,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
             el("span", {}, [`${layer.source || layer.layer}: ${driftLine(side, entry)}`]),
             el(
               "button",
-              { class: "update-side", disabled: !!refusal, onclick: () => this.updateSide(name, layer.layer, side, entry) },
+              { class: "update-side", disabled: !!refusal || this.metricsWaiting, onclick: () => this.updateSide(name, layer.layer, side, entry) },
               ["Update"]
             ),
           ])
@@ -1371,10 +1442,10 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       el("div", { class: "row" }, [
         el(
           "button",
-          { class: "update-glyph", disabled: !!refusal || !layers.length, onclick: () => this.updateGlyph(name, layers) },
+          { class: "update-glyph", disabled: !!refusal || !layers.length || this.metricsWaiting, onclick: () => this.updateGlyph(name, layers) },
           ["Update metrics: this glyph"]
         ),
-        el("button", { class: "update-text", disabled: !!refusal, onclick: () => this.updateText() }, ["The glyphs of the text"]),
+        el("button", { class: "update-text", disabled: !!refusal || this.metricsWaiting, onclick: () => this.updateText() }, ["The glyphs of the text"]),
       ]),
       ...this.fontMetricsBlock(refusal)
     );
@@ -1424,7 +1495,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
           count
             ? el(
                 "button",
-                { class: "font-update", disabled: !!refusal, onclick: () => this.updateFont() },
+                { class: "font-update", disabled: !!refusal || this.fontUpdating, onclick: () => this.updateFont() },
                 [`Update ${count} glyph${count === 1 ? "" : "s"} as a batch`]
               )
             : null,
@@ -1479,50 +1550,132 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.scheduleRender();
   }
 
-  // One side of one layer, as Glyphs' button next to it does.
-  async updateSide(name, layerName, side, entry) {
-    const change = sideChange(side, entry.now, entry.target);
-    await this.editGlyph(name, (glyph) => {
-      const layer = glyph.layers?.[layerName]?.glyph;
-      if (layer) moveLayer(layer, change);
-      return `update ${side}`;
+  // An Update is running, or waits for the keys to be looked at again.
+  get metricsWaiting() {
+    return !!this.gesture || !!this.metricsAwaited;
+  }
+
+  // One Update at a time: a click while one runs, or before the keys have
+  // been looked at again after it, does nothing. The buttons are turned off
+  // at once, before the panel is drawn anew.
+  runGesture(work) {
+    if (this.metricsWaiting) return this.gesture || Promise.resolve();
+    for (const button of this.body.querySelectorAll("button.update-side, button.update-glyph, button.update-text")) {
+      button.disabled = true;
+    }
+    const running = (async () => {
+      try {
+        await work();
+      } catch (error) {
+        this.showProblem(`Not changed: ${error.message || error}`);
+      } finally {
+        this.gesture = null;
+        this.metricsAwaited = this.metricsAsked + 1;
+        this.scheduleMetrics();
+        this.scheduleRender();
+      }
+    })();
+    this.gesture = running;
+    return running;
+  }
+
+  // What a layer of a glyph has now (measuredOf); null: not measured.
+  async measureLayer(name, layerName) {
+    const glyph = await this.glyph(name);
+    const sourceIndex = (glyph?.sources || []).findIndex((s) => s.layerName === layerName);
+    if (sourceIndex < 0 || !this.fontController.getLayerGlyphController) return null;
+    const controller = await this.fontController.getLayerGlyphController(name, layerName, sourceIndex);
+    return controller ? measuredOf(controller) : null;
+  }
+
+  // The layers of the answer, their keys applied to what they have now:
+  // {changes: [{layer, change}], unmeasured: [layer names]}. A layer that
+  // already follows its keys is not changed.
+  async liveChanges(name, layers) {
+    const changes = [];
+    const unmeasured = [];
+    for (const layer of layers) {
+      const measured = await this.measureLayer(name, layer.layer);
+      if (!measured) {
+        unmeasured.push(layer.source || layer.layer);
+        continue;
+      }
+      const change = changeFrom(measured, targetsOf(layer));
+      if (!changesNothing(change, measured.width)) changes.push({ layer: layer.layer, change });
+    }
+    return { changes, unmeasured };
+  }
+
+  sayUnmeasured(name, unmeasured) {
+    if (unmeasured.length) this.showProblem(`Not changed: ${name} (${unmeasured.join(", ")}) could not be measured.`);
+  }
+
+  // One side of one layer, as Glyphs' button next to it does: from what the
+  // layer has now, so that a second click changes nothing.
+  updateSide(name, layerName, side, entry) {
+    return this.runGesture(async () => {
+      this.showProblem("");
+      this.metricsNote = "";
+      const measured = await this.measureLayer(name, layerName);
+      if (!measured || (side !== "width" && measured.left === null)) {
+        this.sayUnmeasured(name, [layerName]);
+        return;
+      }
+      const change = sideChange(side, measured[side], num(entry.target));
+      if (changesNothing(change, measured.width)) {
+        this.metricsNote = "It already follows its keys: nothing changed.";
+        return;
+      }
+      await this.editGlyph(name, (glyph) => {
+        const layer = glyph.layers?.[layerName]?.glyph;
+        if (layer) moveLayer(layer, change);
+        return `update ${side}`;
+      });
     });
-    this.scheduleMetrics();
   }
 
   // Every layer of the glyph that does not follow: one change, one undo.
-  async updateGlyph(name, layers) {
-    await this.editGlyph(name, (glyph) => {
-      applyDrift(glyph, layers);
-      return "update metrics";
+  updateGlyph(name, layers) {
+    return this.runGesture(async () => {
+      this.showProblem("");
+      this.metricsNote = "";
+      const { changes, unmeasured } = await this.liveChanges(name, layers);
+      this.sayUnmeasured(name, unmeasured);
+      if (!changes.length) {
+        if (!unmeasured.length) this.metricsNote = "It already follows its keys: nothing changed.";
+        return;
+      }
+      await this.editGlyph(name, (glyph) => {
+        applyChanges(glyph, changes);
+        return "update metrics";
+      });
     });
-    this.metricsNote = "";
-    this.scheduleMetrics();
   }
 
   // The glyphs of the text line: one change, one undo, for each.
-  async updateText() {
-    this.showProblem("");
-    this.metricsNote = "";
-    try {
+  updateText() {
+    return this.runGesture(async () => {
+      this.showProblem("");
+      this.metricsNote = "";
       const names = textGlyphNames(this.editor.sceneController?.sceneSettings?.positionedLines);
       if (!names.length) {
         this.metricsNote = "There is no glyph in the text.";
-      } else {
-        const answer = await this.fetchMetrics(names);
-        let done = 0;
-        for (const found of answer.outOfSync || []) {
-          if (await this.editGlyph(found.glyph, (glyph) => (applyDrift(glyph, found.layers), "update metrics"))) done++;
-        }
-        this.metricsNote = done
-          ? `${done} glyph${done === 1 ? "" : "s"} of the text updated. ⌘Z undoes one glyph at a time.`
-          : "Every glyph of the text follows its metrics keys.";
+        return;
       }
-    } catch (error) {
-      this.showProblem(`Not changed: ${error.message || error}`);
-    }
-    this.scheduleMetrics();
-    this.scheduleRender();
+      const answer = await this.fetchMetrics(names);
+      let done = 0;
+      const unmeasured = [];
+      for (const found of answer.outOfSync || []) {
+        const live = await this.liveChanges(found.glyph, found.layers || []);
+        if (live.unmeasured.length) unmeasured.push(found.glyph);
+        if (!live.changes.length) continue;
+        if (await this.editGlyph(found.glyph, (glyph) => (applyChanges(glyph, live.changes), "update metrics"))) done++;
+      }
+      if (unmeasured.length) this.showProblem(`Not changed: ${unmeasured.join(", ")} could not be measured.`);
+      this.metricsNote = done
+        ? `${done} glyph${done === 1 ? "" : "s"} of the text updated. ⌘Z undoes one glyph at a time.`
+        : "Every glyph of the text follows its metrics keys.";
+    });
   }
 
   async previewFont() {
@@ -1556,6 +1709,11 @@ export class HiveGlyphsAppPanel extends HTMLElement {
 
   // The whole font, by the server: one commit, in the name of the person.
   async updateFont() {
+    // One request, however many clicks (hotfix g2-metrics): the button is
+    // off from the first one.
+    if (this.fontUpdating) return;
+    this.fontUpdating = true;
+    for (const button of this.body.querySelectorAll("button.font-update")) button.disabled = true;
     this.showProblem("");
     try {
       const response = await fetch(this.apiURL("metrics/update"), { method: "POST" });
@@ -1568,6 +1726,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     } catch (error) {
       this.showProblem(`Not changed: ${error.message || error}`);
     }
+    this.fontUpdating = false;
     this.preview = null;
     this.scheduleMetrics();
     this.scheduleRender();

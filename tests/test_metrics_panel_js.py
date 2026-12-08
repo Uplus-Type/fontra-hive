@@ -214,6 +214,135 @@ def test_update_metrics_of_the_glyph_is_one_undo(page):
     assert page.evaluate("() => window.state.glyphEdits") == [{"name": "H", "label": "update metrics"}]
 
 
+# --- one Update at a time, from what the layer has now (hotfix g2-metrics) ----------------
+
+UPDATES = ("button.update-side", "button.update-glyph", "button.update-text")
+
+
+def hold_metrics(page):
+    """The next answers of the metrics route wait for release_metrics."""
+    page.evaluate("() => { window.state.hold = new Promise((r) => (window.releaseMetrics = r)); }")
+
+
+def release_metrics(page):
+    page.evaluate("() => { window.releaseMetrics(); window.state.hold = null; }")
+    settle(page)
+
+
+def updates_disabled(page):
+    return [page.locator(f"{PANEL} {selector}").first.is_disabled() for selector in UPDATES]
+
+
+def light_left(page):
+    return font_now(page)["glyphs"]["H"]["layers"]["light"]["glyph"]["path"]["coordinates"][0]
+
+
+def test_two_quick_clicks_on_update_move_the_side_once(page):
+    open_panel(page, font({"left": "=40", "width": "=H"}), selected="H", layer="light", metrics=answer([LIGHT, BOLD]))
+    hold_metrics(page)
+    # Two clicks before anything is drawn again: the second finds the button off.
+    off = page.evaluate(
+        """() => {
+          const button = document.querySelector("hive-glyphsapp-panel").shadowRoot.querySelector(".drift-left button.update-side");
+          button.click();
+          const off = button.disabled;
+          button.click();
+          return off;
+        }"""
+    )
+    assert off is True
+    page.evaluate("() => window.panel.gesture")
+    assert updates_disabled(page) == [True, True, True]  # until the keys are looked at again
+    release_metrics(page)
+    assert light_left(page) == 70
+    assert page.evaluate("() => window.state.glyphEdits") == [{"name": "H", "label": "update left"}]
+    # The answer that comes back is a step behind (the server reads the font as
+    # committed): it still says 50. A third click measures the layer: nothing to do.
+    assert updates_disabled(page) == [False, False, False]
+    page.locator(f"{PANEL} .drift-left button.update-side").click()
+    settle(page)
+    assert light_left(page) == 70
+    assert font_now(page)["glyphs"]["H"]["layers"]["light"]["glyph"]["xAdvance"] == 220
+    assert len(page.evaluate("() => window.state.glyphEdits")) == 1
+    assert "nothing changed" in page.locator(f"{PANEL} .metrics-note").inner_text()
+
+
+def test_update_metrics_of_the_glyph_twice_is_once(page):
+    open_panel(page, font({"left": "=40", "width": "=H"}), selected="H", layer="light", metrics=answer([LIGHT, BOLD]))
+    page.locator(f"{PANEL} button.update-glyph").click()
+    settle(page)
+    page.locator(f"{PANEL} button.update-glyph").click()  # the same answer, a step behind
+    settle(page)
+    layers = font_now(page)["glyphs"]["H"]["layers"]
+    assert layers["light"]["glyph"]["path"]["coordinates"][0] == 70 and layers["light"]["glyph"]["xAdvance"] == 220
+    assert layers["bold"]["glyph"]["path"]["coordinates"][0] == 60 and layers["bold"]["glyph"]["xAdvance"] == 280
+    assert page.evaluate("() => window.state.glyphEdits") == [{"name": "H", "label": "update metrics"}]
+
+
+def test_two_updates_at_once_one_runs(page):
+    """Called twice before the first has finished (and the glyph's Update
+    while the text's one runs): one change."""
+    open_panel(page, font({"left": "=40", "width": "=H"}), selected="H", layer="light", metrics=answer([LIGHT, BOLD]))
+    page.evaluate(
+        """async () => {
+          const p = window.panel;
+          const entry = {key: "=40", now: 50, target: 70};
+          await Promise.all([p.updateSide("H", "light", "left", entry), p.updateSide("H", "light", "left", entry)]);
+        }"""
+    )
+    settle(page)
+    assert light_left(page) == 70
+    assert len(page.evaluate("() => window.state.glyphEdits")) == 1
+    lines = [{"glyphs": [{"glyphName": "H"}]}]
+    open_panel(page, font({"left": "=40", "width": "=H"}), selected="H", layer="light", metrics=answer([LIGHT, BOLD]), lines=lines)
+    hold_metrics(page)
+    page.locator(f"{PANEL} button.update-text").click()  # waits for its answer
+    assert updates_disabled(page) == [True, True, True]
+    # Refused while it runs (not awaited: it would wait for the held answer).
+    page.evaluate("() => { window.panel.updateGlyph('H', [%s]); }" % json.dumps(LIGHT))
+    release_metrics(page)
+    assert page.evaluate("() => window.state.glyphEdits") == [{"name": "H", "label": "update metrics"}]
+    assert light_left(page) == 70
+
+
+def test_the_s_of_production(page):
+    """The S of 8 Dec: left side bearing 350, its left key says 60 (=O, the
+    letter: the left side bearing of the O). Two clicks: 60, not -230. A key
+    =0 gives 0, however many clicks."""
+    for key, target in (("=O", 60), ("=0", 0)):
+        data = font({"left": key})
+        data["glyphs"]["H"]["layers"]["light"] = layer(350, 900)
+        s = {"layer": "light", "source": "Light", "dx": target - 350, "xAdvance": 900 + target - 350,
+             "sides": {"left": {"key": key, "now": 350, "target": target}}, "targets": {"left": target}}
+        open_panel(page, data, selected="H", layer="light", metrics=answer([s]))
+        assert f"Light: Left 350 · {key} gives {target}" in page.locator(f"{PANEL} .drift-left").inner_text()
+        for _ in range(2):
+            page.locator(f"{PANEL} .drift-left button.update-side").click()
+            settle(page)
+        light = font_now(page)["glyphs"]["H"]["layers"]["light"]["glyph"]
+        assert light["path"]["coordinates"][0] == target, key
+        assert light["xAdvance"] == 900 + target - 350, key
+        assert len(page.evaluate("() => window.state.glyphEdits")) == 1, key
+
+
+def test_a_double_click_on_the_batch_sends_one_request(page):
+    update = {"changed": True, "glyphs": 1, "head": "abc", "result": "1 glyph updated."}
+    open_panel(page, font({"left": "=40"}), selected="H", metrics=answer([LIGHT]), update=update)
+    page.locator(f"{PANEL} button.font-preview").click()
+    settle(page)
+    page.evaluate(
+        """() => {
+          const button = document.querySelector("hive-glyphsapp-panel").shadowRoot.querySelector("button.font-update");
+          button.click();
+          button.click();
+          return window.panel.updateFont();
+        }"""
+    )
+    settle(page)
+    posts = page.evaluate("() => window.state.fetches.filter((f) => f.route === 'update')")
+    assert posts == [{"route": "update", "method": "POST", "glyphs": None}]
+
+
 def test_nothing_to_update_when_the_glyph_follows(page):
     open_panel(page, font({"left": "=40"}), selected="H", layer="light", metrics=answer())
     assert page.locator(f"{PANEL} button.update-glyph").is_disabled()

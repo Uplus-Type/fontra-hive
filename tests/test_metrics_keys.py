@@ -240,6 +240,7 @@ def test_the_report_in_json():
         "dx": -30,
         "xAdvance": 240,
         "sides": {"left": {"key": "=H", "now": 100, "target": 70}, "right": {"key": "=H", "now": 100, "target": 70}},
+        "targets": {"left": 70, "right": 70},
     }
     assert {p["glyph"] for p in out["problems"]} == {"X", "Z"}
     json.dumps(out)
@@ -267,6 +268,42 @@ def test_the_key_of_a_source_goes_before_the_key_of_the_glyph():
     light = next(l for g in out["outOfSync"] for l in g["layers"] if l["layer"] == "light/foreground")
     assert light["sides"]["left"] == {"key": "=40", "now": 100, "target": 40}
     assert light["sides"]["right"]["key"] == "=H"  # the glyph's key stays for the other side
+
+
+class TwoGlyphs(mk.Provider):
+    """An S (left side bearing 350) whose left key is ``key``, and an O (left
+    side bearing 60), one source each at one place (hotfix g2-metrics)."""
+
+    DRAWN = {"S": mk.Measured(350.0, 40.0, 900.0), "O": mk.Measured(60.0, 60.0, 700.0)}
+
+    def __init__(self, key):
+        self.key = key
+
+    def known(self, name):
+        return name in self.DRAWN
+
+    async def sources(self, name):
+        if name not in self.DRAWN:
+            return None
+        return [mk.SourceInfo("regular", "Regular", (("wght", 400),), {})]
+
+    async def glyph_keys(self, name):
+        return {"left": self.key} if name == "S" else {}
+
+    async def measure(self, name, location):
+        return self.DRAWN.get(name)
+
+
+def test_a_number_key_gives_that_number_whatever_the_drawing():
+    """``=0`` is a number: it gives 0, whatever the S has, as in Glyphs. The
+    panel's line "=0 gives 60" cannot come from it; ``=O`` (the letter, the
+    left side bearing of O) gives 60. Hotfix g2-metrics."""
+    zero = run(mk.build_report(TwoGlyphs("=0"), ["S"])).as_json()["outOfSync"][0]["layers"][0]
+    assert zero["sides"] == {"left": {"key": "=0", "now": 350, "target": 0}}
+    assert zero["dx"] == -350 and zero["xAdvance"] == 550 and zero["targets"] == {"left": 0}
+    letter = run(mk.build_report(TwoGlyphs("=O"), ["S"])).as_json()["outOfSync"][0]["layers"][0]
+    assert letter["sides"] == {"left": {"key": "=O", "now": 350, "target": 60}}
+    assert letter["dx"] == -290 and letter["xAdvance"] == 610
 
 
 def test_an_italic_source_is_not_calculated_and_says_so():

@@ -518,6 +518,13 @@ class LayerChange:
                 for side, s in self.sides.items()
                 if not s.inSync
             },
+            # What every key of the layer says, the sides that follow
+            # included: the panel applies them to what the layer has when
+            # the button is clicked (hotfix g2-metrics), as dx and xAdvance
+            # apply them to what was measured here.
+            "targets": {
+                side: _num(s.target) for side, s in self.sides.items() if s.target is not None
+            },
         }
 
 
