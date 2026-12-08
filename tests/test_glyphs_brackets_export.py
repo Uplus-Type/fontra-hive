@@ -180,12 +180,15 @@ def same_bracket(made: dict, read_back: dict) -> None:
     layers of the .glyphs now (a bracket made in Hive had none)."""
     made, read_back = normal(made), normal(read_back)
     assert read_back["name"] == made["name"]
-    assert read_back["sources"] == made["sources"], (read_back["sources"], made["sources"])
+    # In the order of the masters of each package (a skeleton's file may
+    # put another master first, and its import follows the file).
+    byName = lambda sources: sorted(sources, key=lambda s: s["layerName"])  # noqa: E731
+    assert byName(read_back["sources"]) == byName(made["sources"]), (read_back["sources"], made["sources"])
     assert read_back["layers"] == made["layers"]
     a, b = made["customData"][BRACKET], read_back["customData"][BRACKET]
     assert (b["parent"], b["axisRules"], b.get("implicit", [])) == (a["parent"], a["axisRules"], a.get("implicit", []))
     assert a.get("layers") in (None, [])
-    assert [e["layerName"] for e in b["layers"]] == [s["layerName"] for s in made["sources"]]
+    assert sorted(e["layerName"] for e in b["layers"]) == sorted(s["layerName"] for s in made["sources"])
     assert all(e["layerId"] == e["layerName"] for e in b["layers"])
 
 

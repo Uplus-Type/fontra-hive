@@ -101,8 +101,9 @@ def glyph_file(store, sha, name):
 
 
 def substitutions_of_variations(path) -> dict:
-    """``{glyph: (replacement, axis, min)}``: what the feature variations of
-    the GSUB table substitute, and from where (normalized)."""
+    """``{glyph: (replacement, [(axis, min)])}``: what the feature variations
+    of the GSUB table substitute, and from where (normalized). A region where
+    two rules overlap has a record of its own: the lowest start is kept."""
     from fontTools.ttLib import TTFont
 
     font = TTFont(path)
@@ -115,7 +116,9 @@ def substitutions_of_variations(path) -> dict:
             for index in substitution.Feature.LookupListIndex:
                 for subtable in gsub.LookupList.Lookup[index].SubTable:
                     for glyph, replacement in getattr(subtable, "mapping", {}).items():
-                        found[glyph] = (replacement, [(axes[c.AxisIndex], round(c.FilterRangeMinValue, 3)) for c in conditions])
+                        where = [(axes[c.AxisIndex], round(c.FilterRangeMinValue, 3)) for c in conditions]
+                        if glyph not in found or where[0][1] < found[glyph][1][0][1]:
+                            found[glyph] = (replacement, where)
     return found
 
 
@@ -236,8 +239,11 @@ def test_a_bracket_made_in_hive_goes_the_whole_way(tmp_path, page):
         found = substitutions_of_variations(binary)
         assert found["A"][0] == NAME, (fmt, found)
         assert found["dollar"][0] == "dollar.BRACKET.varAlt01", (fmt, found)
+        # From 500 in design coordinates: user 366.7 (HiveTest maps user 400
+        # to design 600), 0.167 normalized, 1/3 after avar; dollar from 600: 0.5.
         ((axis, start),) = found["A"][1]
-        assert axis == "wght" and abs(start - 1 / 3) < 0.01, (fmt, found["A"])
+        assert axis == "wght" and abs(start - 1 / 3) < 0.01, (fmt, found)
+        assert found["dollar"][1] == [("wght", 0.5)], (fmt, found)
 
     # 5. Restore, in Font history.
     def restore(ref):
