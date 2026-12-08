@@ -421,8 +421,13 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   **Delete** (under the parent, or in the bracket's banner) takes the
   bracket glyph, its sources and its rule away. Each is one change of the
   font (the server checks the glyph and the rule together: *Font
-  settings*) and one undo, on the parent. With no glyph: the instances and the custom parameters Fontra has
-  no field for (values in Glyphs' notation, read before being written), the
+  settings*) and one undo, on the parent. With no glyph: the instances, the custom parameters Fontra has
+  no field for, of the font or of a master (*Custom parameters* ▸ *Font* or
+  *Master …*: the master's in the custom data of its source; values in
+  Glyphs' notation, read before being written), the properties Fontra has
+  no field for (`com.fontrahive.glyphs.properties`: a value, or a value per
+  language for a localized one; for one Font info has a field for, only
+  its other languages, the main one staying Font info's), the
   default master when it is not the first of an exported file, and, for a
   font without Glyphs source, that its instances and parameters do not go
   into the Download's fonts (`GET /api/hive/projects/{name}/glyphs-file`).

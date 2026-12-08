@@ -14,9 +14,10 @@
 //     the font and one undo (G3);
 //   - on the canvas of a parent, a notice when the position on the axes is
 //     in the range of one of its brackets;
-//   - with no glyph selected, the font: its instances and the custom
-//     parameters Fontra has no field for (the keys com.fontrahive.glyphs.*
-//     of the import, fontra_hive.glyphssettings), the default master when it
+//   - with no glyph selected, the font: its instances, the custom
+//     parameters Fontra has no field for, of the font or of a master (G3),
+//     and the properties Fontra has no field for (G3) (the keys
+//     com.fontrahive.glyphs.* of the import, fontra_hive.glyphssettings), the default master when it
 //     is not the first of an exported file, and (D16) that the fonts of the
 //     Download are built without the instances and parameters of Glyphs
 //     when the version has no Glyphs source.
@@ -728,6 +729,91 @@ export function parametersWith(parameters, index, entry) {
   return list;
 }
 
+// --- properties (G3) ------------------------------------------------------------------
+//
+// The properties of the file Fontra has no field for, kept by the import in
+// PROPERTIES of the font's customData (glyphssettings.read_glyphs): {key,
+// value}, or {key, values: [{language, value}]} for a localized one. A
+// property Font info has a field for is kept there only for its other
+// languages: its main language is Font info's (glyphssettings.write_font_level).
+
+export const PROPERTIES = "com.fontrahive.glyphs.properties";
+// glyphssettings.LOCALIZED.
+export const LOCALIZED_PROPERTIES = [
+  "familyNames", "copyrights", "designers", "manufacturers", "licenses", "trademarks", "descriptions",
+  "sampleTexts", "compatibleFullNames", "styleNames", "styleMapFamilyNames", "styleMapStyleNames",
+  "preferredFamilyNames", "preferredSubfamilyNames", "variableStyleNames", "postscriptFullNames",
+];
+// glyphssettings.INFO_PROPERTIES: the property -> Font info's field.
+export const INFO_PROPERTIES = {
+  copyrights: "copyright", designers: "designer", designerURL: "designerURL", licenses: "licenseDescription",
+  manufacturers: "manufacturer", manufacturerURL: "manufacturerURL", trademarks: "trademark", vendorID: "vendorID",
+  licenseURL: "licenseInfoURL", descriptions: "description", sampleTexts: "sampleText",
+};
+// glyphssettings.MAIN_LANGUAGES.
+const MAIN_LANGUAGES = ["dflt", "default", "ENG"];
+
+// The language whose value Font info shows (glyphssettings.main_language).
+export function mainLanguage(entry) {
+  const languages = (entry?.values || []).map((v) => v?.language);
+  return MAIN_LANGUAGES.find((l) => languages.includes(l)) || languages[0] || "dflt";
+}
+
+// The properties once ``key`` says ``value`` in ``language`` (a property
+// that is not localized has no language). ``infoValue``: Font info's value
+// of a property it has a field for (its main language, kept in the entry
+// so that the export finds the main language). Throws, in words.
+export function propertiesWith(list, key, language, value, infoValue) {
+  const next = JSON.parse(JSON.stringify(Array.isArray(list) ? list : []));
+  key = String(key || "").trim();
+  if (!key) throw new Error("A property needs a key");
+  if (typeof value !== "string" || !value.length) throw new Error("A property needs a value");
+  const field = INFO_PROPERTIES[key];
+  const index = next.findIndex((p) => p?.key === key);
+  if (!LOCALIZED_PROPERTIES.includes(key)) {
+    if (field) throw new Error(`${key} is Font info's ${field}`);
+    if (index === -1) next.push({ key, value });
+    else next[index] = { key, value };
+    return next;
+  }
+  language = String(language || "").trim() || "dflt";
+  const entry = index === -1 ? { key, values: [] } : next[index];
+  if (!Array.isArray(entry.values)) entry.values = entry.value !== undefined ? [{ language: "dflt", value: entry.value }] : [];
+  delete entry.value;
+  if (field) {
+    if (!entry.values.length) {
+      if (typeof infoValue !== "string" || !infoValue) throw new Error(`Font info has no ${field} yet: write it there first`);
+      entry.values.push({ language: "dflt", value: infoValue });
+    }
+    if (language === mainLanguage(entry)) throw new Error(`The ${language} value of ${key} is Font info's ${field}`);
+  }
+  const found = entry.values.find((v) => v?.language === language);
+  if (found) found.value = value;
+  else entry.values.push({ language, value });
+  if (index === -1) next.push(entry);
+  return next;
+}
+
+// The properties without ``key`` (``language`` null), or without its value
+// in ``language`` (the entry goes with its last language, or with all but
+// Font info's main one).
+export function propertiesWithout(list, key, language = null) {
+  const next = JSON.parse(JSON.stringify(Array.isArray(list) ? list : []));
+  const index = next.findIndex((p) => p?.key === key);
+  if (index === -1) return next;
+  if (language === null) {
+    next.splice(index, 1);
+    return next;
+  }
+  const entry = next[index];
+  const main = mainLanguage(entry);
+  if (INFO_PROPERTIES[key] && language === main) return next; // Font info's
+  entry.values = (entry.values || []).filter((v) => v?.language !== language);
+  const left = entry.values.filter((v) => !(INFO_PROPERTIES[key] && v?.language === main));
+  if (!left.length) next.splice(index, 1);
+  return next;
+}
+
 // --- the metrics keys ----------------------------------------------------------------
 //
 // The keys the import keeps (=H, =H+10, =|n, =240, ==H…, glyphsimport.METRICS_KEYS):
@@ -998,7 +1084,9 @@ const STYLES = `
   input[type=number] { width: 5.5em; }
   input[type=text], textarea { width: 100%; box-sizing: border-box; font: inherit; }
   textarea { font-family: monospace; min-height: 2.2em; }
-  .instance, .parameter { border: 1px solid rgba(128,128,128,0.3); border-radius: 0.4em; padding: 0.4em 0.5em; display: grid; gap: 0.3em; }
+  .property .code { font-family: monospace; min-width: 3.5em; }
+  .property .row input.value, .property .row input.new-value { flex: 1; }
+  .instance, .parameter, .property { border: 1px solid rgba(128,128,128,0.3); border-radius: 0.4em; padding: 0.4em 0.5em; display: grid; gap: 0.3em; }
   .error { color: #d23; font-size: 0.9em; }
   .keys { display: grid; gap: 0.2em; }
   .keys .scope { font-size: 0.85em; color: var(--hive-glyphsapp-muted); }
@@ -1056,6 +1144,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.fontUpdating = false; // the whole font's Update, sent
     this.fontResult = ""; // what the whole-font preview or update said: a line, no button
     this.preview = null; // the whole-font preview: {loading} | {answer}
+    this.parameterScope = "font"; // the custom parameters shown: the font's, or a master's (its source id)
 
     const shadow = this.attachShadow({ mode: "open" });
     shadow.append(el("style", {}, [STYLES]));
@@ -1447,22 +1536,64 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     }
     parts.push(section);
 
-    // Custom parameters without a field in Fontra.
-    const parameters = customData[CUSTOM_PARAMETERS];
-    const paramSection = el("section", { class: "parameters" }, [el("h4", {}, ["Custom parameters"])]);
-    if (!Array.isArray(parameters) && fromTemplate) {
+    // Custom parameters without a field in Fontra: the font's, or a
+    // master's (in the customData of its source, G3).
+    const keysKept = Array.isArray(customData[CUSTOM_PARAMETERS]) || Array.isArray(customData[INSTANCES]) || Array.isArray(customData[PROPERTIES]);
+    const masters = Object.entries(this.fontController.sources || {}).filter(([, source]) => !source?.isSparse);
+    if (this.parameterScope !== "font" && !masters.some(([id]) => id === this.parameterScope)) this.parameterScope = "font";
+    const scope = this.parameterScope;
+    const parameters = scope === "font" ? customData[CUSTOM_PARAMETERS] : this.fontController.sources[scope]?.customData?.[CUSTOM_PARAMETERS];
+    const paramSection = el("section", { class: "parameters" }, [
+      el("div", { class: "row" }, [
+        el("h4", {}, ["Custom parameters"]),
+        el(
+          "select",
+          { class: "parameter-scope", "aria-label": "Of the font or of a master", onchange: (e) => { this.parameterScope = e.target.value; this.scheduleRender(); } },
+          [
+            el("option", { value: "font", selected: scope === "font" }, ["Font"]),
+            ...masters.map(([id, source]) => el("option", { value: id, selected: scope === id }, [`Master ${source?.name ?? id}`])),
+          ]
+        ),
+      ]),
+    ]);
+    if (!keysKept && fromTemplate) {
       paramSection.append(
         el("div", { class: "note" }, ["As in the Glyphs file this font was imported from. Import that file again into a new branch to change them here."])
       );
     } else {
       const list = Array.isArray(parameters) ? parameters : [];
       paramSection.append(
-        el("div", { class: "note" }, ["Those Fontra has no field for; the others are in Font info. Values as Glyphs writes them."])
+        el("div", { class: "note" }, [
+          scope === "font"
+            ? "Those Fontra has no field for; the others are in Font info. Values as Glyphs writes them."
+            : "This master's, those Fontra has no field for; the others are in Font info's Sources. Values as Glyphs writes them.",
+        ])
       );
-      list.forEach((parameter, index) => paramSection.append(this.parameterBlock(list, parameter, index, refusal)));
-      paramSection.append(this.parameterBlock(list, null, -1, refusal));
+      const save = scope === "font" ? (next) => this.setParameters(next) : (next) => this.setMasterParameters(scope, next);
+      list.forEach((parameter, index) => paramSection.append(this.parameterBlock(list, parameter, index, refusal, save)));
+      paramSection.append(this.parameterBlock(list, null, -1, refusal, save));
     }
     parts.push(paramSection);
+
+    // Properties without a field in Fontra (G3).
+    const properties = customData[PROPERTIES];
+    const propSection = el("section", { class: "properties" }, [el("h4", {}, ["Properties"])]);
+    if (!keysKept && fromTemplate) {
+      propSection.append(
+        el("div", { class: "note" }, ["As in the Glyphs file this font was imported from. Import that file again into a new branch to change them here."])
+      );
+    } else {
+      const list = Array.isArray(properties) ? properties : [];
+      propSection.append(
+        el("div", { class: "note" }, [
+          "Those Fontra has no field for, and the other languages of Font info's. As GlyphsApp writes them.",
+        ])
+      );
+      const info = (await this.fontInfo()) || {};
+      list.forEach((entry, index) => propSection.append(this.propertyBlock(list, entry, index, refusal, info)));
+      propSection.append(this.newPropertyBlock(list, refusal, info));
+    }
+    parts.push(propSection);
     parts.push(this.fontMetricsSection());
     return parts;
   }
@@ -1527,7 +1658,99 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     ]);
   }
 
-  parameterBlock(list, parameter, index, refusal) {
+  async fontInfo() {
+    try {
+      return await this.fontController.getFontInfo?.();
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // A property: its value, or its value in each language.
+  propertyBlock(list, entry, index, refusal, info) {
+    const disabled = !!refusal;
+    const key = entry?.key ?? "";
+    const field = INFO_PROPERTIES[key];
+    const error = el("div", { class: "error" });
+    const write = (make) => {
+      try {
+        this.setProperties(make());
+        error.textContent = "";
+      } catch (e) {
+        error.textContent = `Not written: ${e.message}.`;
+      }
+    };
+    const block = el("div", { class: "property", "data-key": key, "data-index": String(index) }, [
+      el("div", { class: "row" }, [
+        el("strong", {}, [key]),
+        el("button", { class: "delete", disabled, onclick: () => write(() => propertiesWithout(list, key)) }, ["Delete"]),
+      ]),
+    ]);
+    if (!LOCALIZED_PROPERTIES.includes(key)) {
+      block.append(
+        el("input", {
+          type: "text", class: "value", "aria-label": "Value", value: entry?.value ?? "", disabled,
+          onchange: (e) => write(() => propertiesWith(list, key, null, e.target.value, null)),
+        })
+      );
+    } else {
+      const main = mainLanguage(entry);
+      const values = Array.isArray(entry?.values) ? entry.values : entry?.value !== undefined ? [{ language: "dflt", value: entry.value }] : [];
+      for (const item of values) {
+        const fontInfos = field && item?.language === main;
+        block.append(
+          el("div", { class: "row language", "data-language": item?.language ?? "" }, [
+            el("span", { class: "code" }, [item?.language ?? ""]),
+            el("input", {
+              type: "text", class: "value", "aria-label": `Value in ${item?.language}`, value: item?.value ?? "",
+              disabled: disabled || fontInfos, title: fontInfos ? `Font info's ${field}` : undefined,
+              onchange: (e) => write(() => propertiesWith(list, key, item.language, e.target.value, info[field])),
+            }),
+            fontInfos
+              ? el("span", { class: "note" }, ["Font info"])
+              : el("button", { class: "delete-language", disabled, onclick: () => write(() => propertiesWithout(list, key, item.language)) }, ["×"]),
+          ])
+        );
+      }
+      const language = el("input", { type: "text", class: "new-language", "aria-label": "Language", placeholder: "Language (e.g. FRA)", disabled, style: "width: 8em" });
+      const value = el("input", { type: "text", class: "new-value", "aria-label": "Value", placeholder: "Value", disabled });
+      block.append(
+        el("div", { class: "row" }, [
+          language,
+          value,
+          el("button", { class: "add-language", disabled, onclick: () => write(() => propertiesWith(list, key, language.value, value.value, info[field])) }, ["Add"]),
+        ])
+      );
+    }
+    block.append(error);
+    return block;
+  }
+
+  newPropertyBlock(list, refusal, info) {
+    const disabled = !!refusal;
+    const key = el("input", { type: "text", class: "key", "aria-label": "Key", placeholder: "New property (e.g. familyNames)", disabled });
+    const language = el("input", { type: "text", class: "language", "aria-label": "Language", placeholder: "dflt", disabled, style: "width: 5em" });
+    const value = el("input", { type: "text", class: "value", "aria-label": "Value", placeholder: "Value", disabled });
+    const error = el("div", { class: "error" });
+    const add = () => {
+      try {
+        const k = key.value.trim();
+        this.setProperties(propertiesWith(list, k, language.value, value.value, info[INFO_PROPERTIES[k]]));
+        error.textContent = "";
+      } catch (e) {
+        error.textContent = `Not written: ${e.message}.`;
+      }
+    };
+    return el("div", { class: "property", "data-index": "-1" }, [
+      key,
+      el("div", { class: "row" }, [language, value, el("button", { class: "add-property", disabled, onclick: add }, ["Add"])]),
+      el("div", { class: "note" }, ["A localized property (familyNames, designers…) is written in its language."]),
+      error,
+    ]);
+  }
+
+  parameterBlock(list, parameter, index, refusal, store = null) {
+    const setParameters = store || ((next) => this.setParameters(next));
     const disabled = !!refusal;
     const isNew = parameter === null;
     const name = el("input", { type: "text", class: "name", "aria-label": "Parameter", placeholder: isNew ? "New parameter" : "", value: parameter?.name ?? "", disabled });
@@ -1544,7 +1767,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
         return;
       }
       try {
-        this.setParameters(parametersWith(list, index, { name: name.value, value: parsed, disabled: off.checked }));
+        setParameters(parametersWith(list, index, { name: name.value, value: parsed, disabled: off.checked }));
         error.textContent = "";
       } catch (e) {
         error.textContent = `Not written: ${e.message}.`;
@@ -1557,7 +1780,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
         el("label", {}, [off, "Off"]),
         isNew
           ? el("button", { class: "add-parameter", disabled, onclick: save }, ["Add"])
-          : el("button", { class: "delete", disabled, onclick: () => this.setParameters(parametersWith(list, index, null)) }, ["Delete"]),
+          : el("button", { class: "delete", disabled, onclick: () => setParameters(parametersWith(list, index, null)) }, ["Delete"]),
       ]),
       error,
     ]);
@@ -2230,6 +2453,23 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   async setParameters(parameters) {
     await this.editFont("custom parameters", "customData", (root) => {
       root.customData[CUSTOM_PARAMETERS] = parameters;
+    });
+  }
+
+  // A master's own parameters: in the customData of its source (a font setting).
+  async setMasterParameters(sourceId, parameters) {
+    await this.editFont("custom parameters of a master", "sources", (root) => {
+      const source = root.sources[sourceId];
+      if (!source) return;
+      if (!source.customData) source.customData = {};
+      if (parameters.length) source.customData[CUSTOM_PARAMETERS] = parameters;
+      else delete source.customData[CUSTOM_PARAMETERS];
+    });
+  }
+
+  async setProperties(properties) {
+    await this.editFont("properties", "customData", (root) => {
+      root.customData[PROPERTIES] = properties;
     });
   }
 

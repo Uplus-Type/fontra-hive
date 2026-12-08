@@ -185,9 +185,12 @@ async ({ font: given, capabilities, file, selected, metrics, update, layer, line
     },
     notifyEditListeners: () => {},
     pushUndoRecordForGlyph: (glyphName, change, rollback, info) => state.undo.push({ glyphName, change, rollback, label: info.label }),
+    getFontInfo: async () => font.fontInfo || {},
     performEdit: async (label, rootKey, func) => {
       const root = rootKey === "customData"
         ? { customData: font.customData }
+        : rootKey === "sources"
+        ? { sources: font.sources }
         : { conditionalSubstitutions: { featureTags: ["rvrn"], rules: font.rules } };
       func(root);
       if (rootKey === "conditionalSubstitutions") font.rules = root.conditionalSubstitutions.rules;
