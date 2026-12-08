@@ -2739,8 +2739,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
         Into the default branch, a merge of the whole branch is always a
         merge commit (one line in its history: "Merge X into main"); into
         another branch, a fast-forward when that branch has nothing of its
-        own. Pending edits of both are committed first; an open ``into``
-        reloads what changed."""
+        own. Pending edits of both are committed first. The commit is made
+        by the backend of the font open on ``into``, if any, after what waits
+        there (:meth:`_commitMerge`, audit G2-F2): an edit made while the
+        merge was prepared goes first, and the merge is prepared again on
+        it (409 when it cannot be); the editors reload what the merge
+        brings."""
         name = request.match_info["name"]
         repoPath, access = await self._project(request, name, "read")
         if self.readOnly:
@@ -2792,199 +2796,266 @@ class DevHiveProjectManager(CommentRoutesMixin):
         partial = choices.get("selection") is not None
         dryRun = partial and bool(body.get("dryRun"))
 
-        handlers = {
-            branch: self.fontHandlers.get(self._handlerKey(repoPath, branch))
-            for branch in (source, target)
-        }
-        backends = {b: h.backend for b, h in handlers.items() if h is not None}
-        if not dryRun:
-            for backend in backends.values():
-                backend.flush()  # what people see is what gets merged
-        # Off the event loop, in the history's executor: the domains first
-        # (three files: a refusal costs little), then the merge; and its
-        # commit, after the checks (a CJK font's tree of tens of thousands of
-        # files is not written on the event loop).
-        try:
-            plan = await self.historyWork.run(
-                _person(access),
-                None,
-                self._mergeWork,
-                repoPath,
-                source,
-                target,
-                default,
-                resolutions,
-                access,
-                choices,
-                timeout=MERGE_SECONDS,
-                heavy=True,
-            )
-        except TooLong:
-            # Nothing is written while the merge is prepared: only the
-            # commit, after the checks, writes (and is not timed).
-            raise web.HTTPServiceUnavailable(text=MERGE_TOO_LONG)
-        state, result = plan["state"], plan["result"]
-        for key, stateKey in (("fromHead", "fromHead"), ("intoHead", "intoHead")):
-            expected = request.query.get(key)
-            if expected and expected != state[stateKey]:
-                raise web.HTTPConflict(
-                    text="The branches changed since the preview: look again."
+        person = _person(access)
+        author = _author(access, self.author)
+        for attempt in range(MERGE_ATTEMPTS):
+            if not dryRun:
+                for branch in (source, target):
+                    backend = self._openBackend(repoPath, branch)
+                    if backend is not None:
+                        backend.flush()  # what people see is what gets merged
+            # Off the event loop, in the history's executor: the domains
+            # first (three files: a refusal costs little), then the merge;
+            # and its commit, after the checks, by the open target's backend
+            # or in a thread (a CJK font's tree of tens of thousands of files
+            # is not written on the event loop).
+            try:
+                plan = await self.historyWork.run(
+                    person,
+                    None,
+                    self._mergeWork,
+                    repoPath,
+                    source,
+                    target,
+                    default,
+                    resolutions,
+                    access,
+                    choices,
+                    timeout=MERGE_SECONDS,
+                    heavy=True,
                 )
-        if result is None:
-            raise web.HTTPConflict(
-                text=f"Nothing to merge: {target} has everything {source} has."
-            )
-        if partial:
-            answer = _partialAnswer(plan, source, target)
-            if dryRun:
-                return web.json_response(answer)
-            if not plan["units"]:
+            except TooLong:
+                # Nothing is written while the merge is prepared: only the
+                # commit, after the checks, writes (and is not timed).
+                raise web.HTTPServiceUnavailable(text=MERGE_TOO_LONG)
+            state, result = plan["state"], plan["result"]
+            if attempt == 0:
+                # The heads the preview showed. Prepared again (below), the
+                # target has moved by what waited in its open font.
+                for key, stateKey in (("fromHead", "fromHead"), ("intoHead", "intoHead")):
+                    expected = request.query.get(key)
+                    if expected and expected != state[stateKey]:
+                        raise web.HTTPConflict(
+                            text="The branches changed since the preview: look again."
+                        )
+            if result is None:
                 raise web.HTTPConflict(
-                    text=f"Nothing is selected among the changes of {source}."
+                    text=f"Nothing to merge: {target} has everything {source} has."
                 )
-        if result.conflicts:
-            raise web.HTTPConflict(
-                text=json.dumps({"conflicts": state["conflicts"]}),
-                content_type="application/json",
-            )
-        if partial:
-            if plan["closed"]:
-                raise web.HTTPForbidden(text=refusal(plan["closed"][0]))
-            if plan["blocking"]:
+            if partial:
+                answer = _partialAnswer(plan, source, target)
+                if dryRun:
+                    return web.json_response(answer)
+                if not plan["units"]:
+                    raise web.HTTPConflict(
+                        text=f"Nothing is selected among the changes of {source}."
+                    )
+            if result.conflicts:
                 raise web.HTTPConflict(
-                    text=json.dumps({"blocking": plan["blocking"]}),
+                    text=json.dumps({"conflicts": state["conflicts"]}),
                     content_type="application/json",
                 )
-            head, left = await self.historyWork.run(
-                _person(access),
+            if partial:
+                if plan["closed"]:
+                    raise web.HTTPForbidden(text=refusal(plan["closed"][0]))
+                if plan["blocking"]:
+                    raise web.HTTPConflict(
+                        text=json.dumps({"blocking": plan["blocking"]}),
+                        content_type="application/json",
+                    )
+            ours, theirs = state["intoHead"], state["fromHead"]
+            fastForward = not partial and state["fastForward"] and target != default
+            try:
+                if partial:
+                    head = await self._commitMerge(
+                        person,
+                        repoPath,
+                        target,
+                        result.changes,
+                        message=plan["message"],
+                        author=author,
+                        expectedHead=ours,
+                    )
+                elif fastForward:
+                    head = await self._commitMerge(
+                        person, repoPath, target, {}, message="", author=author,
+                        expectedHead=ours, advanceTo=theirs,
+                    )
+                    changed = state["changes"]["from"]
+                else:
+                    message, changed = await self.historyWork.run(
+                        person,
+                        None,
+                        _wholeMergeMessage,
+                        state,
+                        result,
+                        source,
+                        target,
+                        heavy=True,
+                    )
+                    head = await self._commitMerge(
+                        person,
+                        repoPath,
+                        target,
+                        result.changes,
+                        message=message,
+                        author=author,
+                        expectedHead=ours,
+                        mergeParents=(theirs,),
+                    )
+            except RefMovedError:
+                # What waited in the open target went first (or someone
+                # committed meanwhile): the merge is prepared again on it.
+                continue
+            except ValueError as error:  # not a fast-forward any more
+                raise web.HTTPConflict(text=str(error))
+            break
+        else:
+            raise web.HTTPConflict(
+                text=f"{target} kept changing while the merge was prepared: look again."
+            )
+        if partial:
+            left = await self.historyWork.run(
+                person,
                 None,
-                self._commitPartialMerge,
+                self._recordPartialMerge,
                 repoPath,
                 plan,
+                head,
                 source,
                 target,
                 default,
                 access,
                 heavy=True,
             )
-            if target in backends:
-                await backends[target].check_external_changes()
             return web.json_response(dict(answer, head=head, left=left, merged=left == 0))
-        head, changed = await self.historyWork.run(
-            _person(access),
-            None,
-            self._commitWholeMerge,
-            repoPath,
-            state,
-            result,
-            source,
-            target,
-            default,
-            access,
-            heavy=True,
-        )
-        if target in backends:
-            await backends[target].check_external_changes()
+        if target == default:
+            await self.historyWork.run(
+                person, None, self._recordWholeMerge, repoPath, source, target, access, heavy=True
+            )
         return web.json_response(
             {
                 "from": source,
                 "into": target,
                 "head": head,
-                "fastForward": state["fastForward"] and target != default,
+                "fastForward": fastForward,
                 "glyphs": changed,
                 "resolved": [dict(c.to_json(), side=c.side) for c in result.resolved],
             }
         )
 
-    def _commitWholeMerge(self, repoPath, state, result, source, target, default, access):
-        """The commit of a merge of the whole branch, in the history's
-        executor: into the default branch, always a merge commit; into
-        another, a fast-forward when it has nothing of its own. ``(head,
-        glyphs changed)``."""
+    def _openBackend(self, repoPath: pathlib.Path, branch: str):
+        """The backend of ``branch`` if a font is open on it now, else None."""
+        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
+        return fontHandler.backend if fontHandler is not None else None
+
+    async def _commitMerge(
+        self,
+        person: str,
+        repoPath,
+        target: str,
+        changes: dict[str, bytes | None],
+        *,
+        message: str,
+        author: Signature,
+        expectedHead: str,
+        mergeParents: tuple[str, ...] = (),
+        advanceTo: str | None = None,
+    ) -> str:
+        """The commit of a merge into ``target``, on ``expectedHead`` (the
+        head it was prepared on; :class:`RefMovedError`: prepare it again).
+        By the backend of the font open on ``target`` when the commit is made
+        (:meth:`GitFontraBackend.commit_on_top`: what waits there goes first,
+        the editors reload what the merge brings before this returns; audit
+        G2-F2), else in the merges' threads with a repository object of its
+        own. ``advanceTo``: a fast-forward to that commit."""
+        backend = self._openBackend(repoPath, target)
+        if backend is not None:
+            return await backend.commit_on_top(
+                changes,
+                message=message,
+                author=author,
+                expected_head=expectedHead,
+                merge_parents=mergeParents,
+                advance_to=advanceTo,
+            )
+        return await self.historyWork.run(
+            person,
+            None,
+            _commitMergeInAThread,
+            repoPath,
+            target,
+            changes,
+            message,
+            author,
+            expectedHead,
+            mergeParents,
+            advanceTo,
+            heavy=True,
+        )
+
+    async def advanceBranch(
+        self, repoPath: pathlib.Path, branch: str, base: str, commit: str
+    ) -> str | None:
+        """A recipe's ``hive-write`` made ``commit`` on ``base``: ``branch``
+        moves to it, by the backend of the font open on it, after what waits
+        there (audit G2-F2), else in a commit thread. None: done; else the
+        head the branch has moved to (``""``: it is gone), nothing moved:
+        the recipe writes the font again on it. Its checks are the
+        resolver's (:func:`fontra_hive.recipe._advanceBranch`)."""
+        backend = self._openBackend(repoPath, branch)
+        try:
+            if backend is not None:
+                await backend.commit_on_top(
+                    {}, message="", author=self.author or SERVER_SIGNATURE,
+                    expected_head=base, advance_to=commit,
+                )
+            else:
+                await asyncio.get_running_loop().run_in_executor(
+                    COMMIT_THREADS, _advanceInAThread, repoPath, branch, base, commit
+                )
+        except RefMovedError as error:
+            return error.actual or ""
+        return None
+
+    def _recordWholeMerge(self, repoPath, source, target, access) -> None:
+        """Once a merge of the whole branch into the default branch is
+        committed, in the history's executor: the branch is merged
+        (``mergedInto``)."""
         author = _author(access, self.author)
-        ours, theirs = state["intoHead"], state["fromHead"]
         store = GitRepoStore.open(repoPath)
         try:
-            if state["fastForward"] and target != default:
-                try:
-                    head = store.fast_forward(target, theirs)
-                except (ValueError, RefMovedError) as error:
-                    raise web.HTTPConflict(text=str(error))
-                changed = state["changes"]["from"]
-            else:
-                changed = [
-                    one_line(fileNameToString(p[len("glyphs/") : -len(".json")]))
-                    for p in sorted(result.changes)
-                    if p.startswith("glyphs/") and p.endswith(".json")
-                ]
-                resolvedNote = ""
-                if result.resolved:
-                    resolvedNote = "\nConflicts resolved: " + ", ".join(
-                        one_line(f"{c.glyph or c.path} ({c.side})") for c in result.resolved
-                    )
-                message = (
-                    f"Merge {one_line(source)} into {one_line(target)}\n\n"
-                    f"{state['ahead']} commits of {one_line(source)}; "
-                    f"{len(changed)} glyphs changed in {one_line(target)}.{resolvedNote}\n\n"
-                    f"Hive-Merge: {one_line(source)}\n"
-                    f"Hive-Merge-Base: {state['base'] or ''}\n"
-                    f"Hive-Merge-Head: {theirs}\n"
-                    + "".join(f"{line}\n" for line in [glyphs_trailer(changed)] if line)
-                )
-                try:
-                    head = store.commit(
-                        result.changes,
-                        branch=target,
-                        message=message,
-                        author=author,
-                        expected_head=ours,
-                        merge_parents=[theirs],
-                    )
-                except RefMovedError:
-                    raise web.HTTPConflict(text=f"{target} changed meanwhile: look again.")
-            if target == default:
-                merged = dict(
-                    mergedInto=target,
-                    mergedAt=int(time.time()),
-                    mergedBy=access.user.username if access is not None else None,
-                )
-                # Its own keys only (audit R2D-4): a list of writers changed
-                # meanwhile stays.
-                actor = (
-                    {access.user.username: access.user.uid}
-                    if access is not None and access.user.uid
-                    else {}
-                )
-                store.update_branch_info(
-                    source,
-                    lambda info: withUids(dict(info or {}, **merged), actor),
-                    author=author,
-                    message=f"Merged branch {source}",
-                )
+            merged = dict(
+                mergedInto=target,
+                mergedAt=int(time.time()),
+                mergedBy=access.user.username if access is not None else None,
+            )
+            # Its own keys only (audit R2D-4): a list of writers changed
+            # meanwhile stays.
+            actor = (
+                {access.user.username: access.user.uid}
+                if access is not None and access.user.uid
+                else {}
+            )
+            store.update_branch_info(
+                source,
+                lambda info: withUids(dict(info or {}, **merged), actor),
+                author=author,
+                message=f"Merged branch {source}",
+            )
         finally:
             store.close()
-        return head, changed
 
-    def _commitPartialMerge(self, repoPath, plan, source, target, default, access):
-        """The commit of a partial merge (one parent), in the history's
-        executor, then what was taken, on ``refs/hive/meta``:
-        ``partial-merges/<sha>.json`` and the branch's ``partialMerges``.
+    def _recordPartialMerge(self, repoPath, plan, head, source, target, default, access):
+        """Once a partial merge (one parent) is committed as ``head``, in the
+        history's executor: what was taken, on ``refs/hive/meta``
+        (``partial-merges/<sha>.json`` and the branch's ``partialMerges``).
         When nothing of the branch is left, it is merged (``mergedInto``).
-        ``(head, units left)``."""
-        state, result = plan["state"], plan["result"]
+        The units left."""
+        state = plan["state"]
         author = _author(access, self.author)
         store = GitRepoStore.open(repoPath)
         try:
-            try:
-                head = store.commit(
-                    result.changes,
-                    branch=target,
-                    message=plan["message"],
-                    author=author,
-                    expected_head=state["intoHead"],
-                )
-            except RefMovedError:
-                raise web.HTTPConflict(text=f"{target} changed meanwhile: look again.")
             now = int(time.time())
             by = access.user.username if access is not None else None
             # The writer's account, to complete a branch written before the
@@ -3037,7 +3108,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             )
         finally:
             store.close()
-        return head, left
+        return left
 
     async def restoreBranchHandler(self, request: web.Request) -> web.Response:
         """Bring back a deleted branch (``tag``: its ``archive/…`` tag), under
@@ -3953,6 +4024,9 @@ METRICS_TOO_LONG = (
 # (audit R2D-2): a selection has a budget of its own (mergeselect.check_size),
 # this is the safety net. The commit after it is not timed: it writes.
 MERGE_SECONDS = 60
+# How many times a merge into an open branch is prepared again when what
+# waited there went first (audit G2-F2), before 409.
+MERGE_ATTEMPTS = 3
 PREVIEW_TOO_LONG = (
     "This preview takes too long to compute. Try again in a moment,"
     " or compare closer branches."
@@ -4147,6 +4221,63 @@ def _commitInAThread(repoPath, branch, changes, message, author, expectedHead) -
     try:
         return store.commit(
             changes, branch=branch, message=message, author=author, expected_head=expectedHead
+        )
+    finally:
+        store.close()
+
+
+def _wholeMergeMessage(state, result, source: str, target: str) -> tuple[str, list[str]]:
+    """The message of a merge commit of the whole branch, and the glyphs it
+    changes; in a thread (a CJK font: tens of thousands of paths)."""
+    theirs = state["fromHead"]
+    changed = [
+        one_line(fileNameToString(p[len("glyphs/") : -len(".json")]))
+        for p in sorted(result.changes)
+        if p.startswith("glyphs/") and p.endswith(".json")
+    ]
+    resolvedNote = ""
+    if result.resolved:
+        resolvedNote = "\nConflicts resolved: " + ", ".join(
+            one_line(f"{c.glyph or c.path} ({c.side})") for c in result.resolved
+        )
+    message = (
+        f"Merge {one_line(source)} into {one_line(target)}\n\n"
+        f"{state['ahead']} commits of {one_line(source)}; "
+        f"{len(changed)} glyphs changed in {one_line(target)}.{resolvedNote}\n\n"
+        f"Hive-Merge: {one_line(source)}\n"
+        f"Hive-Merge-Base: {state['base'] or ''}\n"
+        f"Hive-Merge-Head: {theirs}\n"
+        + "".join(f"{line}\n" for line in [glyphs_trailer(changed)] if line)
+    )
+    return message, changed
+
+
+def _advanceInAThread(repoPath, branch, base, commit) -> str:
+    """:meth:`DevHiveProjectManager.advanceBranch` when no font is open on
+    the branch: with a repository object of its own."""
+    store = GitRepoStore.open(repoPath)
+    try:
+        return store.fast_forward(branch, commit, expected_head=base)
+    finally:
+        store.close()
+
+
+def _commitMergeInAThread(
+    repoPath, target, changes, message, author, expectedHead, mergeParents, advanceTo
+) -> str:
+    """A merge's commit when no font is open on its target: with a
+    repository object of its own. ``advanceTo``: a fast-forward."""
+    store = GitRepoStore.open(repoPath)
+    try:
+        if advanceTo is not None:
+            return store.fast_forward(target, advanceTo, expected_head=expectedHead)
+        return store.commit(
+            changes,
+            branch=target,
+            message=message,
+            author=author,
+            expected_head=expectedHead,
+            merge_parents=mergeParents,
         )
     finally:
         store.close()

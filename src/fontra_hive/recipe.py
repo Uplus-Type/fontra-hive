@@ -211,6 +211,37 @@ class ProjectResolver(Protocol):
         """The project and the person's access to it; None when it does not
         exist or the person cannot read it (both look the same)."""
 
+    async def advance(
+        self, ref: HiveProjectRef, branch: str, base: str, commit: str
+    ) -> str | None:
+        """Move ``branch`` of the project from ``base`` to ``commit`` (made
+        on ``base`` by ``hive-write``), through the font open on it, after
+        what waits there (audit G2-F2). None: done; else the head the branch
+        has moved to (nothing moved: write again on it)."""
+
+
+async def _advanceBranch(
+    resolver, manager, ref: HiveProjectRef, branch: str, base: str, commit: str
+) -> str | None:
+    """:meth:`ProjectResolver.advance` on the server: the checks of
+    ``hive-write`` again (the person may edit, the branch is not the
+    default one, not kept from them), then the manager moves the branch."""
+    project = await resolver.resolve(ref)
+    if project is None:
+        raise ActionError(f"hive-write: no project {ref.project!r}")
+    if not project.can("edit"):
+        raise ActionError(f"hive-write: {project.role} cannot edit {ref.project!r}")
+    if follows_remote(branch) or branch == project.defaultBranch:
+        raise ActionError(f"hive-write: never writes to {branch!r}")
+    store = GitRepoStore.open(project.repoPath)
+    try:
+        kept = _branchKept(store, project, branch)
+    finally:
+        store.close()
+    if kept:
+        raise ActionError(f"hive-write: {kept}")
+    return await manager.advanceBranch(project.repoPath, branch, base, commit)
+
 
 def _repositoryUid(repoPath: pathlib.Path) -> str:
     name = repoPath.name
@@ -240,6 +271,9 @@ class DevProjectResolver:
         return HiveProject(
             _repositoryUid(repoPath), name, repoPath, DEFAULT_BRANCH, access
         )
+
+    async def advance(self, ref, branch, base, commit) -> str | None:
+        return await _advanceBranch(self, self.manager, ref, branch, base, commit)
 
 
 class HiveApiProjectResolver:
@@ -281,6 +315,9 @@ class HiveApiProjectResolver:
             projectAccess.defaultBranch,
             projectAccess.access,
         )
+
+    async def advance(self, ref, branch, base, commit) -> str | None:
+        return await _advanceBranch(self, self.manager, ref, branch, base, commit)
 
 
 def projectResolverFor(manager, token: str | None) -> ProjectResolver:
@@ -465,6 +502,11 @@ class HiveRead:
 # --- hive-write ------------------------------------------------------------------
 
 
+# How many times hive-write writes the font again on a branch that moved
+# (what waited in its open font went first; audit G2-F2).
+WRITE_ATTEMPTS = 3
+
+
 @registerOutputAction("hive-write")
 @dataclass(kw_only=True)
 class HiveWrite:
@@ -557,6 +599,7 @@ class HiveWrite:
             size = sum(len(data) for data in changes.values() if data is not None)
             context.addOutput(size)
             author = hiveProject.author(context.fallbackAuthor)
+            message = self._commitMessage(context.recipe, changes)
             if created:
                 store.create_branch(branch, base)
                 user = hiveProject.access.user if hiveProject.access else None
@@ -572,15 +615,9 @@ class HiveWrite:
                     # The maker's account, beside the username (audit R2D-8).
                     info["uids"] = {user.username: user.uid}
                 store.set_branch_info(branch, info, author=author)
-            sha = None
-            if changes:
-                sha = store.commit(
-                    changes,
-                    branch=branch,
-                    message=self._commitMessage(context.recipe, changes),
-                    author=author,
-                    expected_head=base,
-                )
+            sha = await self._write(
+                context, hiveProject, store, branch, base, files, changes, message, author
+            )
             self.repository, self.commit = hiveProject.repository, sha
             context.writes.append(
                 WriteRecord(
@@ -589,6 +626,40 @@ class HiveWrite:
             )
         finally:
             store.close()
+
+    async def _write(
+        self, context, hiveProject, store, branch, base, files, changes, message, author
+    ) -> str | None:
+        """The commit of the font on ``base``, made here; the server moves
+        the branch to it, through the font open on the branch, after what
+        waits there (audit G2-F2). When that moved the branch, the font is
+        written again on the new head (the recipe's font replaces the
+        branch's, as on ``base``). The new commit (None: nothing changed)."""
+        advance = getattr(context.resolver, "advance", None)
+        for attempt in range(WRITE_ATTEMPTS):
+            if not changes:
+                return None
+            if advance is None:  # a resolver without a server (tests)
+                return store.commit(
+                    changes, branch=branch, message=message, author=author,
+                    expected_head=base,
+                )
+            commit = store.make_commit(
+                changes, parent=base, message=message, author=author
+            )
+            moved = await advance(self.project, branch, base, commit)
+            if moved is None:
+                return commit
+            if not moved:
+                raise ActionError(f"hive-write: branch {branch!r} is gone")
+            base = moved
+            changes = _changes(store.list_tree(base), files)
+            self._checkDomains(store, hiveProject, base, changes)
+            message = self._commitMessage(context.recipe, changes)
+        raise ActionError(
+            f"hive-write: branch {branch!r} kept moving while the font was written; "
+            "run the recipe again"
+        )
 
     @staticmethod
     def _checkDomains(store, hiveProject, base: str, changes) -> None:

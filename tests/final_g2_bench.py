@@ -93,7 +93,15 @@ def make_hive(tmp_path, package, commitDelay=60.0, before=None):
     return types.SimpleNamespace(root=root, manager=manager, head=head, extra=extra)
 
 
-def request(user, method="GET", **query):
+def request(user, method="GET", body_=None, **query):
+    """A request of ``user`` to a route of the project ``Metrics``;
+    ``body_``: its JSON body."""
+
+    async def json_():
+        if body_ is None:
+            raise ValueError("no body")
+        return body_
+
     return types.SimpleNamespace(
         match_info={"name": "Metrics"},
         query=query,
@@ -101,6 +109,7 @@ def request(user, method="GET", **query):
         headers={},
         host="localhost:8000",
         method=method,
+        json=json_,
     )
 
 
@@ -118,9 +127,11 @@ def connection(user):
     )
 
 
-async def open_font(hive, user="mei"):
-    """The open font of ``user``, its poll put to sleep (an hour)."""
-    fontHandler = await hive.manager.getRemoteSubject("Metrics", token_for(user))
+async def open_font(hive, user="mei", branch="main"):
+    """The open font of ``user`` on ``branch``, its poll put to sleep (an
+    hour)."""
+    identifier = "Metrics" if branch == "main" else f"Metrics@{branch}"
+    fontHandler = await hive.manager.getRemoteSubject(identifier, token_for(user))
     backend = fontHandler.backend
     if backend._poll_task is not None:
         backend._poll_task.cancel()

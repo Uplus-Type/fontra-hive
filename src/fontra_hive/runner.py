@@ -677,6 +677,8 @@ async def _follow(process, resolver, result: RunResult, onProgress) -> bool:
             continue
         if kind == "resolve":
             await _send(process, await _answer(message, resolver))
+        elif kind == "advance":
+            await _send(process, await _answerAdvance(message, resolver))
         elif kind in lists:
             lists[kind].append(message["record"])
         elif kind == "artifact":
@@ -704,6 +706,26 @@ async def _answer(message: dict, resolver: ProjectResolver) -> dict:
         answer["error"] = str(error)
     else:
         answer["project"] = _projectToJson(project)
+    return answer
+
+
+async def _answerAdvance(message: dict, resolver: ProjectResolver) -> dict:
+    """``hive-write`` made its commit: the server moves the branch to it,
+    through the font open on it (audit G2-F2). ``moved``: the head the
+    branch has moved to instead (write again); absent: done."""
+    answer: dict[str, Any] = {"id": message.get("id")}
+    try:
+        moved = await resolver.advance(
+            HiveProjectRef(message.get("ref")),
+            str(message.get("branch") or ""),
+            str(message.get("base") or ""),
+            str(message.get("commit") or ""),
+        )
+    except Exception as error:
+        answer["error"] = str(error)
+    else:
+        if moved is not None:
+            answer["moved"] = moved
     return answer
 
 
@@ -881,6 +903,16 @@ class _PipeResolver:
         if "error" in answer:
             raise ActionError(answer["error"])
         return _projectFromJson(answer.get("project"))
+
+    async def advance(self, ref: HiveProjectRef, branch: str, base: str, commit: str) -> str | None:
+        from fontra.workflow.actions import ActionError
+
+        answer = await self.channel.ask(
+            type="advance", ref=str(ref), branch=branch, base=base, commit=commit
+        )
+        if "error" in answer:
+            raise ActionError(answer["error"])
+        return answer.get("moved")
 
 
 # --- the process's side -----------------------------------------------------------

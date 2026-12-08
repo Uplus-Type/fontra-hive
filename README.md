@@ -688,7 +688,12 @@ the default branch it always makes a merge commit (two parents, message
 glyph's history on main shows the merge as one version) and records
 `mergedInto`/`mergedAt`/`mergedBy` in the branch's information; into
 another branch (*Update from main*), a fast-forward when that branch has
-nothing of its own. Capability `merge` (managers, admins) into the default
+nothing of its own. Into a branch open in an editor, the merge (whole,
+partial or a fast-forward) is committed by that font's backend, after what
+waits there: an edit made while the merge was prepared goes first, and the
+merge is prepared again on it, up to `MERGE_ATTEMPTS` = 3 times, or refused
+(409: its conflicts, or "kept changing… look again"); the editors reload what
+it brings. Capability `merge` (managers, admins) into the default
 branch, `edit` into another; on any branch, the capability of every domain
 beyond the glyph the merge writes (font settings, kerning, plug-in data;
 403 with the domain's sentence otherwise). What the default branch already
@@ -1341,7 +1346,12 @@ without that check, and check again when they run. `hive-read` exposes the
 repository uid and the commit it read; the context keeps them for every
 read and write (provenance by uid and SHA, not by name). The commit carries
 a `Hive-Recipe: <recipe>` trailer; files of the repository that are not the
-font's (recipes in `workflows/`, say) are kept. `hive-write` knows nothing of
+font's (recipes in `workflows/`, say) are kept. `hive-write` makes its
+commit and asks the server to move the branch to it, through the font open
+on the branch after what waits there (`advanceBranch`); when that moved the
+branch, the recipe's font is written again on the new head (it replaces the
+branch's font, the edits that went first stay in the history), up to
+`WRITE_ATTEMPTS` = 3 times. `hive-write` knows nothing of
 remote repositories: its branch is a local branch like any other, taken up
 by the existing synchronisation once merged. With the `workflow` extra
 (`fontra-workflow-ui`), `validateHiveRecipe()` refuses what a server must not

@@ -881,6 +881,36 @@ class GitRepoStore:
         if expected_head is not ... and expected_head != current:
             raise RefMovedError(branch, expected_head, current)
 
+        sha = self.make_commit(
+            changes,
+            parent=current,
+            message=message,
+            author=author,
+            committer=committer,
+            timestamp=timestamp,
+            merge_parents=merge_parents,
+        )
+        old = _b(current) if current else None
+        if not swap_ref(self.repo.refs, ref, old, _b(sha)):
+            raise RefMovedError(branch, current, self.head(branch))
+        return sha
+
+    def make_commit(
+        self,
+        changes: Mapping[str, bytes | None],
+        *,
+        parent: str | None,
+        message: str,
+        author: Signature,
+        committer: Signature = SERVER_SIGNATURE,
+        timestamp: int | None = None,
+        merge_parents: Iterable[str] = (),
+    ) -> str:
+        """The commit of ``changes`` on ``parent`` (None: an empty tree),
+        written in the repository, no branch moved: :meth:`commit` moves its
+        branch to it; a recipe's ``hive-write`` asks the server to move the
+        branch (through the open font's backend, audit G2-F2)."""
+        current = parent
         store = self.repo.object_store
         blobs: dict[str, bytes | None] = {}
         for path, data in changes.items():
@@ -907,10 +937,6 @@ class GitRepoStore:
         c.encoding = b"UTF-8"
         c.message = _b(message if message.endswith("\n") else message + "\n")
         store.add_object(c)
-
-        old = _b(current) if current else None
-        if not swap_ref(self.repo.refs, ref, old, c.id):
-            raise RefMovedError(branch, current, self.head(branch))
         return _s(c.id)
 
     def build_tree(
@@ -1457,9 +1483,15 @@ class GitRepoStore:
                 return True
         return False
 
-    def fast_forward(self, branch: str, to_ref: str) -> str:
-        """Move ``branch`` to ``to_ref`` if it is a descendant of the branch head."""
+    def fast_forward(
+        self, branch: str, to_ref: str, *, expected_head: str | None | object = ...
+    ) -> str:
+        """Move ``branch`` to ``to_ref`` if it is a descendant of the branch
+        head. ``expected_head``: the head the caller saw (when given and the
+        branch has moved, :class:`RefMovedError`, nothing moved)."""
         current = self.head(branch)
+        if expected_head is not ... and expected_head != current:
+            raise RefMovedError(branch, expected_head, current)
         target = self.resolve(to_ref)
         if current is not None and not self.is_ancestor(current, target):
             raise ValueError(f"{to_ref!r} is not a fast-forward of {branch!r}")

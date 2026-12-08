@@ -260,10 +260,13 @@ class GitFontraBackend(FontraBackend):
         message: str,
         author: Signature,
         expected_head: str | None,
+        merge_parents: tuple[str, ...] | list[str] = (),
+        advance_to: str | None = None,
     ) -> str:
         """Commit the ``changes`` of a gesture of the server (*Update
-        metrics*, *Restore*, *Restore font*) as the backend commits its own
-        (audit G2-R1, G2-R3): in its commit thread, under its commit lock,
+        metrics*, *Restore*, *Restore font*, a merge into this branch, a
+        recipe's ``hive-write``) as the backend commits its own (audit
+        G2-R1, G2-R3, G2-F2): in its commit thread, under its commit lock,
         after the commit in flight and after what is pending, which goes
         first, in its authors' names. The branch never moves under a commit
         of the backend, so nothing pending can go back on top of the
@@ -274,7 +277,12 @@ class GitFontraBackend(FontraBackend):
         there raises :class:`RefMovedError` and nothing is committed:
         compute again. What the commit changed (and what others committed
         under it) is reloaded before this returns, the components of its
-        glyphs read in the thread. Returns the new head."""
+        glyphs read in the thread. Returns the new head.
+
+        ``merge_parents``: more parents (a merge commit). ``advance_to``: no
+        commit, the branch moves to this commit, made on ``expected_head``
+        by someone else (a fast-forward of a merge, a recipe's commit):
+        :class:`ValueError` when it does not descend from it."""
         while True:
             super().flush()  # Fontra's own scheduler: glyph info, font data…
             if self._commit_handle is not None:
@@ -285,7 +293,14 @@ class GitFontraBackend(FontraBackend):
             await self._job.finished
         # No await since the loop above saw no job: nothing can start one
         # in between, and what is pending now goes in this job, first.
-        outside = _Outside(changes, message, author, expected_head)
+        outside = _Outside(
+            changes,
+            message,
+            author,
+            expected_head,
+            merge_parents=tuple(merge_parents),
+            advance_to=advance_to,
+        )
         self._start_job(outside=outside)
         job = self._job
         await job.finished
@@ -332,23 +347,39 @@ class GitFontraBackend(FontraBackend):
         if outside.expected is not None and actual != outside.expected:
             outside.moved = actual  # what waited, or someone else: compute again
             return
-        for attempt in range(3):
+        if outside.advance_to is not None:
+            # A commit made by someone else on the expected head (a
+            # fast-forward, a recipe): the branch moves to it.
             try:
-                head = store.commit(
-                    outside.changes,
-                    branch=self.branch,
-                    message=outside.message,
-                    author=outside.author,
-                    expected_head=actual,
+                head = store.fast_forward(
+                    self.branch, outside.advance_to, expected_head=actual
                 )
-                break
             except RefMovedError as e:
-                if outside.expected is not None:
-                    outside.moved = e.actual
-                    return
-                actual = e.actual
+                outside.moved = e.actual
+                return
+            # What it brings is reloaded, as what the gesture writes.
+            outside.changes = {}
+            brought = {c.path: c.kind for c in store.diff(actual, head)}
         else:
-            raise RuntimeError(f"could not commit to {self.branch!r} after 3 attempts")
+            for attempt in range(3):
+                try:
+                    head = store.commit(
+                        outside.changes,
+                        branch=self.branch,
+                        message=outside.message,
+                        author=outside.author,
+                        expected_head=actual,
+                        merge_parents=outside.merge_parents,
+                    )
+                    break
+                except RefMovedError as e:
+                    if outside.expected is not None:
+                        outside.moved = e.actual
+                        return
+                    actual = e.actual
+            else:
+                raise RuntimeError(f"could not commit to {self.branch!r} after 3 attempts")
+            brought = {}
         outside.head = head
         outside.entries = store.list_tree(head)
         # What is reloaded: the gesture's files, what others committed
@@ -361,6 +392,7 @@ class GitFontraBackend(FontraBackend):
                 reload[change.path] = change.kind
         for path, data in outside.changes.items():
             reload[path] = "delete" if data is None else "modify"
+        reload.update(brought)
         outside.external = reload
         outside.components = _components_at(store, head, reload, outside.changes)
 
@@ -834,17 +866,19 @@ class _CommitJob:
 
 class _Outside:
     """The commit of a gesture of the server (*Update metrics*, *Restore*,
-    *Restore font*) made by the backend (:meth:`GitFontraBackend.
+    *Restore font*, a merge, a recipe's ``hive-write``) made by the backend (:meth:`GitFontraBackend.
     commit_on_top`), and what came of it: ``head`` (committed), or ``moved``
     (the head found instead of ``expected``: nothing committed), or
     ``error``; ``entries`` (the new head's listing), ``external`` (what is
     reloaded, ``{path: kind}``) and ``components``, read in the thread."""
 
-    def __init__(self, changes, message, author, expected):
+    def __init__(self, changes, message, author, expected, *, merge_parents=(), advance_to=None):
         self.changes: dict[str, bytes | None] = changes
         self.message: str = message
         self.author: Signature = author
         self.expected: str | None = expected
+        self.merge_parents: tuple[str, ...] = tuple(merge_parents)
+        self.advance_to: str | None = advance_to
         self.head: str | None = None
         self.moved: str | None = None
         self.error: Exception | None = None
