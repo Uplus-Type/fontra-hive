@@ -37,6 +37,7 @@
 
 import { initComments } from "./comments.js";
 import { initGlyphsApp } from "./glyphsapp.js";
+import { nameSidebarTab } from "./sidebar-titles.js";
 import {
   appendContour,
   drawVersionGlyph,
@@ -1958,6 +1959,7 @@ export function init(editor, pluginPath) {
   const panel = new HiveHistoryPanel(editor);
   panel.iconPath = `${pluginPath}/history.svg`;
   editor.addSidebarPanel(panel, "right");
+  nameSidebarTab(panel.identifier);
   // Comments on glyphs: the Comment tool, pins on the canvas, post-its and
   // the "Comments" panel (comments.js).
   try {

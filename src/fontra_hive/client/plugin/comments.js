@@ -33,6 +33,8 @@
 //
 // Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 
+import { nameSidebarTab } from "./sidebar-titles.js";
+
 const POLL_INTERVAL_MS = 3000;
 const LAYER_ID = "hive.comments";
 const TOGGLE_ACTION = "actions.hive.toggle-comments";
@@ -3634,5 +3636,6 @@ export function initComments(editor, pluginPath) {
   const panel = new HiveCommentsPanel(comments);
   panel.iconPath = `${pluginPath}/comments.svg`;
   editor.addSidebarPanel?.(panel, "right");
+  nameSidebarTab(panel.identifier);
   return { comments, panel };
 }

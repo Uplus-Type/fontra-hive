@@ -26,6 +26,8 @@
 //
 // Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 
+import { nameSidebarTab } from "./sidebar-titles.js";
+
 export const SKIP_EXPORT = "public.skipExportGlyphs";
 export const BRACKET = "com.fontrahive.bracket";
 export const STATUS = "fontra.development.status";
@@ -1732,5 +1734,6 @@ export function initGlyphsApp(editor, pluginPath, { projectName, branch }) {
   const panel = new HiveGlyphsAppPanel(editor, { projectName, branch });
   panel.setIcon(`${pluginPath}/glyphsapp.svg`);
   editor.addSidebarPanel(panel, "right");
+  nameSidebarTab(panel.identifier);
   return panel;
 }
