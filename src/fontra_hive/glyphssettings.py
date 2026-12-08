@@ -893,7 +893,7 @@ def exported_files(fontData: dict, stem: str) -> list[dict]:
     :class:`fontra_hive.export.TooManyCombinations` beyond
     :data:`fontra_hive.export.MAX_COMBINATIONS` files, before any is
     named (audit G2-1); each value of an axis counts once."""
-    from .export import check_combinations, combination_stem, discrete_values
+    from .export import check_combinations, combination_stem, discrete_values, single_value_axes
 
     allAxes = [a for a in (fontData.get("axes") or {}).get("axes") or [] if isinstance(a, dict)]
     continuous = [a for a in allAxes if "values" not in a]
@@ -904,9 +904,17 @@ def exported_files(fontData: dict, stem: str) -> list[dict]:
 
     valueLists = [discrete_values(axis.get("defaultValue"), axis.get("values")) for axis in discrete]
     check_combinations(valueLists)
+    # The axes of one value name no file (audit G2-V3), and are pinned once,
+    # not copied in each step of the combinations.
+    single = single_value_axes((axis.get("name"), values) for axis, values in zip(discrete, valueLists))
     combinations = [{}]
     for axis, values in zip(discrete, valueLists):
+        if len(values) == 1:
+            continue
         combinations = [{**c, axis["name"]: v} for c in combinations for v in values]
+    pinnedOnce = {
+        axis["name"]: values[0] for axis, values in zip(discrete, valueLists) if len(values) == 1
+    }
     sources = [
         (sourceId, source)
         for sourceId, source in (fontData.get("sources") or {}).items()
@@ -918,9 +926,13 @@ def exported_files(fontData: dict, stem: str) -> list[dict]:
         sources.sort(key=lambda item: item[0])
     defaults = default_location(continuous)
     files = []
+    discreteDefaults = {a["name"]: to_source(a, a.get("defaultValue")) for a in discrete}
+    pinnedSingle = {a["name"]: to_source(a, pinnedOnce[a["name"]]) for a in discrete if a["name"] in pinnedOnce}
     for combination in combinations:
-        pinned = {a["name"]: to_source(a, combination[a["name"]]) for a in discrete}
-        discreteDefaults = {a["name"]: to_source(a, a.get("defaultValue")) for a in discrete}
+        pinned = {
+            **pinnedSingle,
+            **{a["name"]: to_source(a, combination[a["name"]]) for a in discrete if a["name"] in combination},
+        }
         masters = [
             source
             for _, source in sources
@@ -933,7 +945,7 @@ def exported_files(fontData: dict, stem: str) -> list[dict]:
             (m.get("name") for m in masters if same(master_location(m, continuous), defaults)),
             None,
         )
-        name = combination_stem(stem, combination) if discrete else stem
+        name = combination_stem(stem, combination, single) if discrete else stem
         files.append(
             {"file": f"{name}.glyphs", "masters": [m.get("name") for m in masters], "default": default}
         )

@@ -3724,7 +3724,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
         bytes, and weighs at most :data:`GLYPHS_FILE_ANSWER_BYTES`: the names
         of the discrete axes in the files' names are cut
         (:func:`fontra_hive.export.axis_in_file`), those of the masters too
-        (audit G2-F1); the event loop only sends it."""
+        (audit G2-F1), each file's name too, and the axes of one value name
+        no file (audit G2-V3); beyond the bound, the first master of each
+        file (``mastersCount``), then the first files (``filesCount``). The
+        event loop only sends it."""
         from . import export
 
         name = request.match_info["name"]
@@ -4075,7 +4078,8 @@ GLYPHS_FILE_SECONDS = 20
 # The most the glyphs-file route answers, in bytes of JSON (audit G2-F1). The
 # names of the files are bounded (export.axis_in_file), and so are those of
 # the masters (_nameInAnswer); beyond this, each file gives its first master
-# only (what the panel says) and how many it has.
+# only (what the panel says) and how many it has; beyond again, the first
+# files only, and how many (audit G2-V3: a hard bound).
 GLYPHS_FILE_ANSWER_BYTES = 64_000
 # How long computing the metrics keys of a branch may take (routes metrics
 # and metrics/update, audit G2-3), in the history's places: the preview of
@@ -4432,6 +4436,20 @@ def _glyphsFile(repoPath, head: str, stem: str) -> bytes:
         for f in body["files"]:
             f["mastersCount"] = len(f["masters"])
             f["masters"] = f["masters"][:1]
+        answer = json.dumps(body).encode("utf-8")
+    if len(answer) > GLYPHS_FILE_ANSWER_BYTES:
+        # Still too heavy: the first files only, and how many there are
+        # (audit G2-V3: the bound is a bound).
+        files = body["files"]
+        body["filesCount"] = len(files)
+        body["files"] = []
+        room = GLYPHS_FILE_ANSWER_BYTES - len(json.dumps(body).encode("utf-8"))
+        for f in files:
+            size = len(json.dumps(f).encode("utf-8")) + 2
+            if size > room:
+                break
+            room -= size
+            body["files"].append(f)
         answer = json.dumps(body).encode("utf-8")
     return answer
 

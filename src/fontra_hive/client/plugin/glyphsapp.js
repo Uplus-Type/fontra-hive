@@ -1030,6 +1030,13 @@ export function fileNotes(answer) {
   const notes = [];
   if (!answer) return notes;
   if (typeof answer.refused === "string" && answer.refused) notes.push(answer.refused);
+  const listed = (answer.files || []).length;
+  if (Number.isInteger(answer.filesCount) && answer.filesCount > listed) {
+    // The answer is bounded (audit G2-V3): the first files only.
+    notes.push(
+      `The export writes ${answer.filesCount} .glyphs files; the first ${listed} are said here.`
+    );
+  }
   for (const file of answer.files || []) {
     if (file.default && file.masters?.length && file.masters[0] !== file.default) {
       notes.push(

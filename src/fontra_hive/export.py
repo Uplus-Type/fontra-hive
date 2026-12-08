@@ -95,6 +95,10 @@ TOO_MANY_COMBINATIONS = (
 # say): its first characters, then a short hash of the whole name when it is
 # longer (audit G2-F1: a name of millions of characters, once per file).
 AXIS_NAME_IN_FILE = 40
+# The longest name of a file of the export to Glyphs, without its extension:
+# beyond, cut, and 8 hexadecimal digits of the whole name's hash (audit
+# G2-V3: any number of discrete axes, the Download writes it on any disk).
+FILE_STEM_CHARACTERS = 200
 
 _INCLUDE = r"include(?:\s|#[^\r\n]*)*\(([^)]*)"
 _ANY_INCLUDE = re.compile(_INCLUDE, re.IGNORECASE)
@@ -706,8 +710,27 @@ def discrete_combinations(axes) -> list[dict]:
     check_combinations(values for _, values in discrete)
     combinations = [{}]
     for name, values in discrete:
+        if len(values) == 1:
+            # One value: added once to each combination, not rebuilt (audit
+            # G2-V3: thousands of such axes).
+            continue
         combinations = [{**c, name: v} for c in combinations for v in values]
-    return combinations if discrete else []
+    if not discrete:
+        return []
+    pinned = {name: values[0] for name, values in discrete if len(values) == 1}
+    return [{**pinned, **c} for c in combinations] if pinned else combinations
+
+
+def discrete_single_axes(axes) -> set:
+    """The names of the discrete axes of ``axes`` (Fontra's) that have one
+    value: not in the names of the files (:func:`combination_stem`)."""
+    from fontra.core.classes import DiscreteFontAxis
+
+    return single_value_axes(
+        (axis.name, discrete_values(axis.defaultValue, axis.values))
+        for axis in axes
+        if isinstance(axis, DiscreteFontAxis)
+    )
 
 
 def _value_name(value) -> str:
@@ -728,15 +751,31 @@ def axis_in_file(name) -> str:
     return f"{name[:AXIS_NAME_IN_FILE]}-{digest}"
 
 
-def combination_stem(stem: str, combination: dict) -> str:
+def combination_stem(stem: str, combination: dict, single=()) -> str:
     """``<stem>-<axis>-<value>…``, one pair per discrete axis, each name cut
-    (:func:`axis_in_file`)."""
-    return safe_stem(
+    (:func:`axis_in_file`). ``single``: the axes of one value, left out of
+    the name (they tell no file from another: audit G2-V3). The whole name
+    is cut too, beyond :data:`FILE_STEM_CHARACTERS`, with a hash of the
+    whole name: two combinations never share a file."""
+    single = set(single)
+    whole = safe_stem(
         stem
         + "".join(
-            f"-{axis_in_file(name)}-{_value_name(v)}" for name, v in combination.items()
+            f"-{axis_in_file(name)}-{_value_name(v)}"
+            for name, v in combination.items()
+            if name not in single
         )
     )
+    if len(whole) <= FILE_STEM_CHARACTERS:
+        return whole
+    digest = hashlib.sha256(whole.encode("utf-8")).hexdigest()[:8]
+    return f"{whole[: FILE_STEM_CHARACTERS - 9].rstrip('.-')}-{digest}"
+
+
+def single_value_axes(discrete) -> set:
+    """The names of the discrete axes of one value (``discrete``: pairs of a
+    name and its values, :func:`discrete_values`)."""
+    return {name for name, values in discrete if len(values) == 1}
 
 
 async def instantiated(source: pathlib.Path, location: dict, destination: pathlib.Path) -> pathlib.Path:
@@ -898,11 +937,12 @@ async def _build_glyphs(
     finally:
         await backend.aclose()
     combinations = discrete_combinations(axes)
+    single = discrete_single_axes(axes)
     seconds = 0.0
     if combinations:
         files, reports = [], []
         for combination in combinations:
-            name = combination_stem(stem, combination)
+            name = combination_stem(stem, combination, single)
             package = await instantiated(source, combination, out / "discrete" / f"{name}.fontra")
             try:
                 written, report = await _write_glyphs(package, out / "glyphs", name)
