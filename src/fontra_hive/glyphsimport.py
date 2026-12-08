@@ -372,6 +372,27 @@ def brace_location(rawLayer: dict, version: int, axisNames: list) -> dict | None
     return dict(zip(axisNames, numbers))
 
 
+def file_axes(glyphs) -> list:
+    """``[(name, minimum, maximum)]``: every axis of the file, in its order,
+    in design coordinates from its masters, the axes without range too
+    (all masters at one value: ``minimum == maximum``), which fontra-glyphs
+    leaves out of the font. A bracket layer's ``axisRules`` and a brace
+    layer's ``coordinates`` have one entry per axis of the file (audit
+    G3-3): read with the font's axes alone, they are read shifted."""
+    gsFont = getattr(glyphs, "gsFont", None)
+    if gsFont is None:
+        return _axes(glyphs)
+    from glyphsLib.builder.axes import get_axis_definitions
+
+    axes = []
+    masters = list(gsFont.masters)
+    for definition in get_axis_definitions(gsFont):
+        values = [definition.get_design_loc(m) for m in masters]
+        values = [number(v) for v in values if v is not None]
+        axes.append((definition.name, min(values), max(values)) if values else (definition.name, 0, 0))
+    return axes
+
+
 def _axes(glyphs) -> list:
     """``[(name, minimum, maximum)]``: the font's axes in design coordinates,
     from its masters (what glyphsLib's designspace has), in the file's order
@@ -449,8 +470,9 @@ async def apply(
         rawGlyphs = {g.get("glyphname"): g for g in glyphs.rawGlyphsData}
         glyphMap = await font.getGlyphMap()
         customData = dict(await font.getCustomData())
-        axes = _axes(glyphs)
-        axisOrder = axis_order(glyphs)
+        axes = file_axes(glyphs)
+        axisOrder = [name for name, _, _ in axes]
+        ranged = set(glyphs.axisNames)
         masterIds = list(glyphs.locationByMasterID)
 
         # The colors the font uses: the twelve by index first, then the
@@ -546,6 +568,8 @@ async def apply(
                     if rawLayer is not None and not glyph.axes
                     else None
                 )
+                if place:
+                    place = {k: v for k, v in place.items() if k in ranged}
                 if place and (glyphSource.location != place or glyphSource.locationBase is not None):
                     glyphSource = replace(glyphSource, location=place, locationBase=None)
                     report.braces.append(f"{name}/{glyphSource.layerName}")
@@ -656,11 +680,14 @@ async def apply(
                 info = {
                     "parent": name,
                     "axisRules": copy.deepcopy(rulesOf[box]) if version == 3 else None,
+                    # The axes its axisRules are written for: the file's.
+                    "axes": axisOrder,
                     "layers": entries,
                     "implicit": implicit,
                 }
                 if version != 3:
                     info.pop("axisRules")
+                    info.pop("axes")
                 newGlyphs[newName] = VariableGlyph(
                     name=newName,
                     axes=copy.deepcopy(glyph.axes),

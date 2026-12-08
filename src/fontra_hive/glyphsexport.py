@@ -87,7 +87,7 @@ import shutil
 import time
 from dataclasses import dataclass, field, replace
 
-from . import glyphsfeatures, glyphsimport, glyphssettings
+from . import bracketsync, glyphsfeatures, glyphsimport, glyphssettings
 
 logger = logging.getLogger(__name__)
 
@@ -985,17 +985,7 @@ def bracket_box(parentName: str, replacementName: str, info: dict, model) -> dic
             [(c.name, c.minValue, c.maxValue) for c in rule.conditionSets[0].conditions],
             model.axes,
         )
-    original = info.get("axisRules")
-    if isinstance(original, list):
-        return _box(
-            [
-                (axis, gi.number(r.get("min")), gi.number(r.get("max")))
-                for (axis, _, _), r in zip(model.axes, original)
-                if isinstance(r, dict)
-            ],
-            model.axes,
-        )
-    return None
+    return bracketsync.info_box(info, model.axes)
 
 
 def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
@@ -1228,6 +1218,30 @@ def _axis_rules(box: dict, axes) -> list:
     return rules
 
 
+def _full_coordinates(raw: dict, axes) -> None:
+    """A brace layer fontra-glyphs wrote has one coordinate per axis of the
+    font, which leaves out the file's axes without range: Glyphs reads one
+    per axis of the file (audit G3-3). Their value goes back in its place."""
+    flat = [i for i, (_, lo, hi) in enumerate(axes) if abs(hi - lo) <= EPSILON]
+    if not flat:
+        return
+    for layer in raw.get("layers") or []:
+        attr = layer.get("attr")
+        values = attr.get("coordinates") if isinstance(attr, dict) else None
+        if not isinstance(values, list) or len(values) != len(axes) - len(flat):
+            continue
+        rest = iter(values)
+        attr["coordinates"] = [
+            _glyphs_number(axes[i][1]) if i in flat else next(rest) for i in range(len(axes))
+        ]
+
+
+def _glyphs_number(value):
+    from . import glyphsimport as gi
+
+    return gi.number(value)
+
+
 def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
     """Write into a glyph of the file (its raw data) what the ``.fontra``
     says that fontra-glyphs does not write: the export flag, the colors, the
@@ -1242,6 +1256,7 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
         return False
     version = model.version
     before = copy.deepcopy(raw)
+    _full_coordinates(raw, model.axes)
     rawLayers = {L.get("layerId"): L for L in raw.get("layers", []) or []}
 
     if name in model.skipped:
@@ -1287,19 +1302,7 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
             (r for r in model.rules if (r.substitutions or {}).get(name) == replacementName),
             None,
         )
-        original = info.get("axisRules")
-        originalBox = (
-            _box(
-                [
-                    (axis, gi.number(r.get("min")), gi.number(r.get("max")))
-                    for (axis, _, _), r in zip(model.axes, original)
-                    if isinstance(r, dict)
-                ],
-                model.axes,
-            )
-            if isinstance(original, list)
-            else None
-        )
+        originalBox = bracketsync.info_box(info, model.axes)
         if rule is not None and rule.conditionSets:
             if len(rule.conditionSets) > 1:
                 problems.append(f"{replacementName}: only the rule's first condition set is written")
@@ -1636,7 +1639,7 @@ async def export(
             definitions=list(fontCustom.get(glyphsimport.STATUS_DEFINITIONS) or []),
             skipped=set(fontCustom.get(glyphsimport.SKIP_EXPORT) or []),
             rules=(await source.getConditionalSubstitutions()).rules,
-            axes=glyphsimport._axes(target),
+            axes=glyphsimport.file_axes(target),
             tags={getattr(a, "name", None): getattr(a, "axisTag", None) for a in getattr(target.gsFont, "axes", None) or []},
             version=glyphsimport.format_version(target.rawFontData),
             defaultMaster=target.masterIDByLocationTuple.get(

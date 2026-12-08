@@ -120,3 +120,109 @@ def test_g3_2_two_sources_with_one_id_are_two_layers(tmp_path):
     export_to(package, out)
     layers = bracket_layers(raw_glyph(out, "A"))
     assert len(layers) == 2 and len({L["layerId"] for L in layers}) == 2
+
+
+# --- G3-3 ------------------------------------------------------------------------------
+
+
+def flat_axis_file(tmp_path) -> pathlib.Path:
+    """HiveTest with an axis Width declared before Weight, every master at
+    Width 100 (an axis without range); dollar's bracket written as GlyphsApp
+    3 writes it, one entry per axis of the file: ``({}, {min = 600;})``."""
+    import re
+
+    from test_glyphs_export import HIVETEST
+
+    text = HIVETEST.read_text(encoding="utf-8")
+    one = "axes = (\n{\nname = Weight;\ntag = wght;\n}\n);"
+    assert one in text
+    text = text.replace(one, "axes = (\n{\nname = Width;\ntag = wdth;\n},\n{\nname = Weight;\ntag = wght;\n}\n);", 1)
+    text, n = re.subn(r"axesValues = \(\n(\d+)\n\);", r"axesValues = (\n100,\n\1\n);", text)
+    assert n >= 5
+    text, m = re.subn(r"axisRules = \(\n\{\nmin = 600;\n\}\n\);", "axisRules = (\n{\n},\n{\nmin = 600;\n}\n);", text)
+    assert m == 2
+    path = tmp_path / "HiveFlat.glyphs"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def rules_of(package):
+    from fontra.backends import getFileSystemBackend
+    from fontra.core.classes import unstructure
+
+    async def go():
+        backend = getFileSystemBackend(package)
+        try:
+            return (unstructure(await backend.getConditionalSubstitutions()) or {}).get("rules") or []
+        finally:
+            await backend.aclose()
+
+    return run(go())
+
+
+def glyph_of(package, name):
+    from fontra.backends import getFileSystemBackend
+    from fontra.core.classes import unstructure
+
+    async def go():
+        backend = getFileSystemBackend(package)
+        try:
+            return unstructure(await backend.getGlyph(name))
+        finally:
+            await backend.aclose()
+
+    return run(go())
+
+
+def test_g3_3_an_axis_without_range_at_the_import(tmp_path):
+    package = imported(tmp_path / "p", source=flat_axis_file(tmp_path), name="HiveFlat.glyphs")
+    rule = next(r for r in rules_of(package) if (r.get("substitutions") or {}).get("dollar"))
+    assert rule["name"] == "BRACKET.Weight_600_900"
+    assert rule["conditionSets"][0]["conditions"] == [{"name": "Weight", "minValue": 600, "maxValue": 900}]
+    info = glyph_of(package, "dollar.BRACKET.varAlt01")["customData"][bs.BRACKET]
+    assert info["axes"] == ["Width", "Weight"] and info["axisRules"] == [{}, {"min": 600}]
+
+
+def test_g3_3_an_axis_without_range_at_the_export(tmp_path):
+    package = imported(tmp_path / "p", source=flat_axis_file(tmp_path), name="HiveFlat.glyphs")
+    name = write_bracket(package, "A", {"Weight": (500, 900)})  # as the panel: the font's axes, named
+    assert glyph_of(package, name)["customData"][bs.BRACKET]["axes"] == ["Weight"]
+    out = tmp_path / "out.glyphs"
+    report = export_to(package, out)
+    assert [L["attr"]["axisRules"] for L in bracket_layers(raw_glyph(out, "A"))] == [[{}, {"min": 500}]] * 2
+    assert [L["attr"]["axisRules"] for L in bracket_layers(raw_glyph(out, "dollar"))] == [[{}, {"min": 600}]] * 2
+    assert not [p for p in report.problems if name in p], report.problems
+    # Read back: the same ranges.
+    again = imported(tmp_path / "again", source=out, name="HiveFlat.glyphs")
+    pairs = {p: (r["name"]) for r in rules_of(again) for p in r["substitutions"]}
+    assert pairs == {"dollar": "BRACKET.Weight_600_900", "A": "BRACKET.Weight_500_900"}
+
+
+def test_g3_3_a_brace_layer_on_a_file_with_an_axis_without_range(tmp_path):
+    """A source of H at Weight 600 (Fontra's Add source), exported: a brace
+    layer whose coordinates have one value per axis of the file; read back
+    at its place."""
+    from fontra.backends import getFileSystemBackend
+    from fontra.core.classes import GlyphSource, Layer
+
+    package = imported(tmp_path / "p", source=flat_axis_file(tmp_path), name="HiveFlat.glyphs")
+
+    async def add():
+        backend = getFileSystemBackend(package)
+        try:
+            glyph = await backend.getGlyph("H")
+            first = next(iter(glyph.layers.values()))
+            glyph.sources.append(GlyphSource(name="brace600", layerName="brace600", location={"Weight": 600}))
+            glyph.layers["brace600"] = Layer(glyph=copy.deepcopy(first.glyph))
+            await backend.putGlyph("H", glyph, (await backend.getGlyphMap())["H"])
+        finally:
+            await backend.aclose()
+
+    run(add())
+    out = tmp_path / "out.glyphs"
+    export_to(package, out)
+    braces = [L for L in raw_glyph(out, "H")["layers"] if "coordinates" in (L.get("attr") or {})]
+    assert [L["attr"]["coordinates"] for L in braces] == [[100, 600]]
+    again = imported(tmp_path / "again", source=out, name="HiveFlat.glyphs")
+    places = [s["location"] for s in glyph_of(again, "H")["sources"] if s.get("location")]
+    assert places == [{"Weight": 600}]
