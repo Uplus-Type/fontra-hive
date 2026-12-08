@@ -103,6 +103,40 @@ def add(page, values):
     settle(page)
 
 
+# --- what the panel needs of Fontra ---------------------------------------------------
+
+
+def test_fontras_font_controller_has_what_add_and_delete_use():
+    """The panel makes and deletes a glyph as FontController.newGlyph and
+    deleteGlyph do (glyphsapp.js, canChangeGlyphs): if Fontra renames these,
+    this test says it, and the panel refuses in words instead of breaking."""
+    fontra = pytest.importorskip("fontra")
+    folder = pathlib.Path(fontra.__file__).parent / "client" / "js"
+    bundles = sorted(folder.glob("fontra-core.*.js"))
+    if not bundles:
+        pytest.skip("Fontra's client is not built")
+    text = "\n".join(b.read_text("utf-8", errors="replace") for b in bundles)
+    for needed in (
+        "_glyphsPromiseCache",
+        "_glyphsPromiseCacheChanged",
+        "makeVariableGlyphController",
+        "pushUndoRecordForGlyph",
+        "glyphChanged",
+        "applyChange",
+        "editFinal",
+        "findGlyphsThatUseGlyph",
+    ):
+        assert needed in text, f"Fontra's FontController changed: no {needed!r} (glyphsapp.js)"
+
+
+def test_without_them_the_panel_says_so(page):
+    open_panel(page, font=FONT, selected="A")
+    page.evaluate("() => { delete window.editor.fontController.makeVariableGlyphController; }")
+    add(page, {("Weight", "min"): "500"})
+    assert problem(page) == "Not made: this version of Fontra cannot make a glyph from this panel."
+    assert state(page, "finals") == []
+
+
 # --- pure functions -----------------------------------------------------------------
 
 
