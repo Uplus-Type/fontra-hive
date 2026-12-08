@@ -421,7 +421,10 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   **Delete** (under the parent, or in the bracket's banner) takes the
   bracket glyph, its sources and its rule away. Each is one change of the
   font (the server checks the glyph and the rule together: *Font
-  settings*) and one undo, on the parent. With no glyph: the instances, the custom parameters Fontra has
+  settings*) and one undo, on the parent. A bracket made in Hive goes the
+  way of one from GlyphsApp: the Download in Glyphs, *Import into a new
+  branch*, the merge, the TTF and WOFF2 (`rvrn`), *Restore*
+  (`tests/test_glyphs_brackets_circuit.py`). With no glyph: the instances, the custom parameters Fontra has
   no field for, of the font or of a master (*Custom parameters* ▸ *Font* or
   *Master …*: the master's in the custom data of its source; values in
   Glyphs' notation, read before being written), the properties Fontra has
