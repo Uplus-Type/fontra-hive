@@ -1258,9 +1258,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
         access = await self._require(request, name, "edit")
         await self._refuseBranchWrite(request, name, repoPath, branch, access)
 
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-        backend = fontHandler.backend if fontHandler is not None else None
-        store = backend.store if backend is not None else GitRepoStore.open(repoPath)
+        # Its own repository object: the open font may close meanwhile, and
+        # its backend is looked for at each step (audit G2-F3).
+        store = GitRepoStore.open(repoPath)
         path = glyphPath(glyphName)
         try:
             head = store.head(branch)
@@ -1279,6 +1279,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 + f"Hive-Restore: {sha}\n"
             )
             for attempt in range(3):
+                backend = self._openBackend(repoPath, branch)
                 if backend is not None:
                     # Pending edits first, so nothing is lost: in the
                     # backend's commit thread (audit G2-4).
@@ -1296,7 +1297,6 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     newHead = await self._commitGesture(
                         repoPath,
                         branch,
-                        backend,
                         {path: data},
                         message=message,
                         author=_author(access, self.author),
@@ -1308,8 +1308,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             else:
                 raise web.HTTPConflict(text="The branch kept moving. Try again.")
         finally:
-            if backend is None:
-                store.close()
+            store.close()
         return web.json_response(
             {"branch": branch, "head": newHead, "restored": sha, "changed": True}
         )
@@ -1355,9 +1354,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     raise web.HTTPForbidden(text=fontrestore.part_refusal(key))
         await self._refuseBranchWrite(request, name, repoPath, branch, access)
 
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-        backend = fontHandler.backend if fontHandler is not None else None
-        store = backend.store if backend is not None else GitRepoStore.open(repoPath)
+        # Its own repository object: the open font may close meanwhile, and
+        # its backend is looked for at each step (audit G2-F3).
+        store = GitRepoStore.open(repoPath)
         try:
             if store.head(branch) is None:
                 raise web.HTTPNotFound(text=f"No branch {branch!r}.")
@@ -1371,6 +1370,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 store, sha, fontrestore.parse_tz_offset(request.query.get("tzOffset"))
             )
             for attempt in range(3):
+                backend = self._openBackend(repoPath, branch)
                 if backend is not None:
                     # Pending edits first, so nothing is lost: in the
                     # backend's commit thread (audit G2-4).
@@ -1417,7 +1417,6 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     newHead = await self._commitGesture(
                         repoPath,
                         branch,
-                        backend,
                         changes,
                         message=message,
                         author=_author(access, self.author),
@@ -1429,8 +1428,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             else:
                 raise web.HTTPConflict(text="The branch kept moving. Try again.")
         finally:
-            if backend is None:
-                store.close()
+            store.close()
         return web.json_response(
             {
                 "branch": branch,
@@ -3798,12 +3796,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
         access = await self._require(request, name, "edit")
         await self._refuseBranchWrite(request, name, repoPath, branch, access)
 
-        fontHandler = self.fontHandlers.get(self._handlerKey(repoPath, branch))
-        backend = fontHandler.backend if fontHandler is not None else None
-        store = backend.store if backend is not None else GitRepoStore.open(repoPath)
+        # Its own repository object: the open font may close meanwhile, and
+        # its backend is looked for at each step (audit G2-F3).
+        store = GitRepoStore.open(repoPath)
 
         try:
             for attempt in range(3):
+                backend = self._openBackend(repoPath, branch)
                 if backend is not None:
                     # Pending edits first, so nothing is lost: committed in
                     # the backend's commit thread, not on the event loop
@@ -3840,7 +3839,6 @@ class DevHiveProjectManager(CommentRoutesMixin):
                     newHead = await self._commitGesture(
                         repoPath,
                         branch,
-                        backend,
                         changes,
                         message=message,
                         author=_author(access, self.author),
@@ -3852,8 +3850,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             else:
                 raise web.HTTPConflict(text="The branch kept moving. Try again.")
         finally:
-            if backend is None:
-                store.close()
+            store.close()
         return web.json_response(
             {
                 "branch": branch,
@@ -3870,7 +3867,6 @@ class DevHiveProjectManager(CommentRoutesMixin):
         self,
         repoPath,
         branch: str,
-        backend,
         changes: dict[str, bytes | None],
         *,
         message: str,
@@ -3883,7 +3879,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
         (audit G2-R1, G2-R3): by the open font's backend
         (:meth:`GitFontraBackend.commit_on_top`: after what waits, in its
         commit thread, the editors reloaded before it returns), else in a
-        commit thread with a repository object of its own."""
+        commit thread with a repository object of its own. The open font is
+        the one open **now**, not when the route began: one closed and
+        opened again, or opened, while the gesture was computed is the one
+        whose waiting edits go first (audit G2-F3); a backend closed
+        meanwhile refuses (:class:`RefMovedError`: compute again)."""
+        backend = self._openBackend(repoPath, branch)
         if backend is not None:
             return await backend.commit_on_top(
                 changes, message=message, author=author, expected_head=expectedHead

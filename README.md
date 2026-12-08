@@ -444,8 +444,9 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   edits not yet saved are not seen, and asking commits nothing (the panel
   asks 600 ms after each pause; `glyphs-file` neither); *Update metrics* of
   the whole font commits the edits in waiting first, in the commit thread,
-  then its own commit, through the open font's backend: in its commit
-  thread, after what waits, computed again if the branch moved meanwhile, so
+  then its own commit, through the backend of the font open when it
+  commits (one closed or opened meanwhile included; a closed backend commits
+  nothing): in its commit thread, after what waits, computed again if the branch moved meanwhile, so
   that nothing in waiting goes back on top of it (*Restore* and *Restore
   font* commit the same way). Export is not touched: keys travel as
   they are, and the widths and bearings are those Update wrote in the layers.

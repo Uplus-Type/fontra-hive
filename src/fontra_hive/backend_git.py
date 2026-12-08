@@ -118,6 +118,9 @@ class GitFontraBackend(FontraBackend):
         self._commit_lock = threading.Lock()
         self._job: _CommitJob | None = None
         self._commit_store: GitRepoStore | None = None
+        # Closing (aclose): no gesture is committed by this backend any more
+        # (audit G2-F3); the route looks for the font open then.
+        self._closed = False
         self._last_commit_at: dict[str, float] = {}  # email -> time.monotonic()
         self._commits_since_compaction_check = 0
         self._dependencies_task: asyncio.Future | None = None
@@ -237,7 +240,10 @@ class GitFontraBackend(FontraBackend):
         """Commit what is pending now as the timer does it (in a thread),
         after the commit in flight; returns the new head (None: nothing to
         commit). What *Update metrics* commits first, off the event loop
-        (audit G2-4); for tests and measures."""
+        (audit G2-4); for tests and measures. A closed backend commits
+        nothing (its repository object stays closed; audit G2-F3)."""
+        if self._closed:
+            return None
         super().flush()
         if self._commit_handle is not None:
             self._commit_handle.cancel()
@@ -282,7 +288,14 @@ class GitFontraBackend(FontraBackend):
         ``merge_parents``: more parents (a merge commit). ``advance_to``: no
         commit, the branch moves to this commit, made on ``expected_head``
         by someone else (a fast-forward of a merge, a recipe's commit):
-        :class:`ValueError` when it does not descend from it."""
+        :class:`ValueError` when it does not descend from it.
+
+        A backend that is closing or closed (its font closed meanwhile)
+        refuses: :class:`BackendClosedError`, a :class:`RefMovedError`, and
+        nothing is committed; the caller looks for the font open now
+        (audit G2-F3)."""
+        if self._closed:
+            raise BackendClosedError(self.branch, expected_head)
         while True:
             super().flush()  # Fontra's own scheduler: glyph info, font data…
             if self._commit_handle is not None:
@@ -291,6 +304,8 @@ class GitFontraBackend(FontraBackend):
             if self._job is None:
                 break
             await self._job.finished
+        if self._closed:  # closed while the job in flight ended
+            raise BackendClosedError(self.branch, expected_head)
         # No await since the loop above saw no job: nothing can start one
         # in between, and what is pending now goes in this job, first.
         outside = _Outside(
@@ -587,6 +602,7 @@ class GitFontraBackend(FontraBackend):
         await compaction.wait(self.store.path)
 
     async def aclose(self) -> None:
+        self._closed = True  # no gesture any more (audit G2-F3)
         if self._job is not None and self._job.outside is not None:
             # A gesture's commit is in its thread: it ends before the
             # thread's repository object is closed.
@@ -831,6 +847,16 @@ _COMMIT_THREADS = ThreadPoolExecutor(COMMIT_THREADS, thread_name_prefix="hive-co
 # How many commits of a branch between two looks at its repository's loose
 # objects (compaction.compact_soon).
 COMPACTION_CHECK = 20
+
+
+class BackendClosedError(RefMovedError):
+    """A gesture of the server sent to a backend whose font closed
+    meanwhile (audit G2-F3): nothing committed, the branch as it was. The
+    caller computes again with the font open now, if any."""
+
+    def __init__(self, branch: str, expected: str | None):
+        super().__init__(branch, expected, expected)
+        self.args = (f"the font of {branch!r} closed: nothing committed",)
 
 
 class _CommitJob:
