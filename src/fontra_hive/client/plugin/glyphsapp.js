@@ -1099,6 +1099,13 @@ const STYLES = `
   .keys .scope { font-size: 0.85em; color: var(--hive-glyphsapp-muted); }
   .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.3em; }
   .fields .key { display: grid; gap: 0.1em; font-size: 0.85em; }
+  /* A key's zero and O apart (=0 and =O): a slashed zero (hotfix g2-metrics). */
+  .fields .key input {
+    font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    font-variant-numeric: slashed-zero;
+    font-feature-settings: "zero" 1;
+  }
+  .drift { font-variant-numeric: slashed-zero; font-feature-settings: "zero" 1; }
   input.out-of-sync { border-color: #d23; color: #d23; }
   .drift { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; color: #d23; font-size: 0.92em; }
   .note.preview-names { word-break: break-word; }

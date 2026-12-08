@@ -42,7 +42,8 @@ rounded to whole units (half up). A glyph is "out of sync" when a side is more
 than half a unit from what its key says.
 
 Not done: sources with an italic angle (Glyphs measures the side bearings
-along the slant: :data:`ITALIC_NOTE`), keys with several operations or
+along the slant: :data:`ITALIC_NOTE`), and the sources of a glyph without a
+source of the font (intermediate layers) in a font where one has an angle, keys with several operations or
 parentheses (``=(H+O)/2``), the metrics of a glyph without a source of its
 own at a place (it is not changed: only the sources a glyph has are updated).
 
@@ -750,6 +751,13 @@ class StoreProvider(Provider):
         fontInstancer = self.fontInstancer
         axes = fontInstancer.fontAxisNames
         defaults = fontInstancer.defaultSourceLocation
+        # A source of the glyph without a source of the font (an intermediate
+        # layer of Glyphs) in a font where a source has an angle: italic too
+        # (Glyphs measures it along the slant of its master), and said, never
+        # measured upright (the rest of hotfix g2-metrics).
+        slanted = any(
+            getattr(fontSource, "italicAngle", 0) for fontSource in fontInstancer.fontSources.values()
+        )
         found = []
         for source in glyphInstancer.glyph.sources:
             if getattr(source, "inactive", False) or source.layerName not in glyphInstancer.glyph.layers:
@@ -758,7 +766,10 @@ class StoreProvider(Provider):
             location = _location_key({a: place.get(a, defaults.get(a, 0)) for a in axes})
             fontSource = fontInstancer.fontSources.get(source.locationBase) if source.locationBase else None
             keys = dict((source.customData or {}).get(METRICS_KEYS) or {})
-            angle = getattr(fontSource, "italicAngle", 0) if fontSource is not None else 0
+            if fontSource is not None:
+                angle = getattr(fontSource, "italicAngle", 0)
+            else:
+                angle = slanted
             found.append(
                 SourceInfo(
                     source.layerName,
