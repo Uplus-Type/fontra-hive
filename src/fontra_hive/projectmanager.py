@@ -1190,7 +1190,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
         )
 
     async def clientFileHandler(self, request: web.Request) -> web.Response:
-        """The editor plug-in's files, always revalidated by the browser.
+        """The editor plug-in's files, always revalidated by the browser;
+        its modules (``plugin/*.js``) with the plug-in's version in the
+        address of each module they import (:func:`_pluginModuleResponse`).
 
         Fontra's own static handler sends ``Last-Modified`` (server start) and
         no ``Cache-Control``: browsers then reuse a cached ``init.js`` without
@@ -1210,6 +1212,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
             data = resource.read_bytes()
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             raise web.HTTPNotFound()
+        if len(parts) == 2 and parts[0] == PLUGIN_FOLDER and parts[1].endswith(".js"):
+            return _pluginModuleResponse(request, data)
         return _revalidatedResponse(request, data, contentType)
 
     async def registerScriptHandler(self, request: web.Request) -> web.Response:
@@ -4833,6 +4837,78 @@ def renderRegisterScript(source: str, plugins: list[str]) -> str:
         lambda m: m.group(1) + json.dumps(plugins) + ";" + m.group(2),
         source,
         count=1,
+    )
+
+
+# The folder of the Hive editor plug-in, in client/ (HIVE_PLUGIN).
+PLUGIN_FOLDER = "plugin"
+# A module of the plug-in importing another one beside it, as its files
+# write it: ``from "./x.js"``, ``import("./x.js")``, ``import "./x.js"``.
+_PLUGIN_IMPORT = re.compile(
+    r"""(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\./[A-Za-z0-9_.-]+\.js)\2"""
+)
+_pluginVersionCache: dict[tuple, str] = {}
+
+
+def pluginVersion() -> str:
+    """The version of the Hive plug-in's files: 12 hexadecimal digits of a
+    hash of every file of ``client/plugin`` (a deployment that changes one
+    changes it). Kept while the files' sizes and times stay the same."""
+    folder = resources.files("fontra_hive").joinpath("client", PLUGIN_FOLDER)
+    files = sorted((f for f in folder.iterdir() if f.is_file()), key=lambda f: f.name)
+    try:
+        key = tuple(
+            (f.name, os.stat(f).st_mtime_ns, os.stat(f).st_size) for f in files  # type: ignore[arg-type]
+        )
+    except TypeError:  # not on a disk (a zip): no cache
+        key = None
+    if key is not None and key in _pluginVersionCache:
+        return _pluginVersionCache[key]
+    digest = hashlib.sha256()
+    for f in files:
+        digest.update(f.name.encode("utf-8") + b"\0" + f.read_bytes() + b"\0")
+    version = digest.hexdigest()[:12]
+    if key is not None:
+        _pluginVersionCache.clear()
+        _pluginVersionCache[key] = version
+    return version
+
+
+def versionedImports(data: bytes, version: str) -> bytes:
+    """A module of the plug-in whose imports of its neighbours carry
+    ``?v=<version>``."""
+    text = data.decode("utf-8")
+    return _PLUGIN_IMPORT.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}?v={version}{m.group(2)}", text
+    ).encode("utf-8")
+
+
+def _pluginModuleResponse(request, data: bytes) -> web.Response:
+    """A module of the Hive plug-in (``client/plugin/*.js``). The editor
+    imports ``init.js`` by its plain address (Fontra's plug-in list):
+    revalidated each time (``no-cache``), as every file Hive serves. Each
+    module it imports, and that they import, is asked for at an address
+    that carries the plug-in's version (``?v=``, written into the imports
+    as the module is served): the whole graph of one page is of one
+    version, never an old module with a new ``init.js`` after a deployment
+    (Safari, 8 Dec 2026), and an address of the current version is the same
+    file for ever (``immutable``). An address of another version (a page
+    that loaded during a deployment) is refused, 404: a reload brings the
+    new graph whole, rather than a mix."""
+    version = pluginVersion()
+    data = versionedImports(data, version)
+    asked = request.query.get("v")
+    if asked is None:
+        return _revalidatedResponse(request, data, "text/javascript")
+    if asked != version:
+        raise web.HTTPNotFound(
+            text="This module belongs to another version of the Hive plug-in: reload the page.",
+            headers={"Cache-Control": "no-store"},
+        )
+    return web.Response(
+        body=data,
+        content_type="text/javascript",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
 
 
