@@ -18,6 +18,7 @@ playwright_sync = pytest.importorskip("playwright.sync_api")
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from glyphsapp_bench import (  # noqa: E402
+    BRACKET,
     DEFINITIONS,
     DESIGNER,
     INSTANCES,
@@ -265,25 +266,27 @@ def test_brackets_under_their_parent_and_the_banner(page):
 
 
 def test_the_range_changed_on_the_spot(page):
+    """A change of the bracket's info (its glyph): the server moves its pair
+    into the rule of that range (audit G3-1, test_g3corr_brackets_sync.py)."""
     open_panel(page, selected=REPLACEMENT)
     page.locator(f"{PANEL} input[data-end='min']").fill("700")
     page.locator(f"{PANEL} button.apply-range").click()
     settle(page)
-    assert font_now(page)["rules"] == [
-        {"name": "BRACKET.Weight_700_900", "conditionSets": [{"conditions": [{"name": "Weight", "minValue": 700, "maxValue": 900}]}],
-         "substitutions": {"dollar": REPLACEMENT}},
-    ]
-    assert page.locator(f"{PANEL} .banner div").first.inner_text() == "Bracket of dollar, used from 700 to 900"
+    info = font_now(page)["glyphs"][REPLACEMENT]["customData"][BRACKET]
+    assert info["axisRules"] == [{"min": 700}] and info["axes"] == ["Weight"]
+    assert page.evaluate("() => window.state.glyphEdits") == [{"name": REPLACEMENT, "label": f"range of {REPLACEMENT}"}]
     # Nonsense is refused, said, not written.
     page.locator(f"{PANEL} input[data-end='min']").fill("950")
     page.locator(f"{PANEL} button.apply-range").click()
     settle(page)
     assert "Weight: from 300 to 900" in page.locator(f"{PANEL} .error").first.inner_text()
-    assert font_now(page)["rules"][0]["conditionSets"][0]["conditions"][0]["minValue"] == 700
+    assert font_now(page)["glyphs"][REPLACEMENT]["customData"][BRACKET]["axisRules"] == [{"min": 700}]
 
 
-def test_the_range_is_greyed_without_font_settings(page):
+def test_the_range_is_the_designers_greyed_for_an_observer(page):
     open_panel(page, capabilities=DESIGNER, selected=REPLACEMENT)
+    assert not page.locator(f"{PANEL} button.apply-range").is_disabled()
+    open_panel(page, capabilities=["read", "comment"], selected=REPLACEMENT)
     assert page.locator(f"{PANEL} button.apply-range").is_disabled()
     assert page.locator(f"{PANEL} input[data-end='min']").is_disabled()
 

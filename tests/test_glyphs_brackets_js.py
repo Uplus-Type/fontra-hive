@@ -6,15 +6,21 @@ in a headless browser, against the fake editor of glyphsapp_bench.py.
   range, two ranges that overlap (a border shared is no overlap), the range
   typed in the panel, the bracket glyph as the import pass makes one, the
   rules without a pair, the feature of the first rule;
-- *Add bracket layer*: one change of the font (the glyph, its place in the
-  glyph map, the rule) and one undo, on the parent; ``varAlt02`` after
-  ``varAlt01``; an empty range and one that overlaps refused; a parent not
-  exported gets no rule, its bracket joins the list of glyphs not exported
-  (as the import does); the feature ``rvrn`` for the font's first rule;
-  greyed without *Font settings*; a refusal of the server taken back;
-- *Delete* (under the parent, and in the bracket's banner): the glyph, its
-  sources and its rule, one change, one undo on the parent;
-- *Change the range* refuses a range that overlaps another bracket.
+- *Add bracket layer*: one change of glyphs (the glyph and its place in
+  the glyph map: the server places its pair in the rules, audit G3-1) and
+  one undo, on the parent; ``varAlt02`` after ``varAlt01``; an empty range
+  and one that overlaps refused; the designer's (``edit``): greyed for an
+  observer only; a locked parent refused; a refusal of the server taken
+  back;
+- *Delete* (under the parent, and in the bracket's banner): the glyph and
+  its sources, one change of glyphs, one undo on the parent; a locked
+  bracket refused;
+- *Change the range*: a change of the bracket's info (its glyph); refuses a
+  range that overlaps another bracket.
+
+What the server does with these changes (the rules, the list of glyphs not
+exported, the first rule's feature) is tested through its own handler:
+test_g3corr_brackets_sync.py.
 
 Skipped without Playwright or Chromium."""
 
@@ -204,7 +210,9 @@ def test_the_bracket_glyph_is_what_the_import_makes(page):
     ]
     assert glyph["layers"]["ID-LIGHT"] == {"glyph": parent["layers"]["light"]["glyph"], "customData": {LAYER_ID: "ID-LIGHT"}}
     assert glyph["layers"]["ID-BOLD"]["glyph"]["xAdvance"] == 600
-    assert glyph["customData"] == {BRACKET: {"parent": "n", "axisRules": [{"min": 600}], "layers": [], "implicit": []}}
+    assert glyph["customData"] == {
+        BRACKET: {"parent": "n", "axisRules": [{"min": 600}], "axes": ["Weight"], "layers": [], "implicit": []}
+    }
     # A parent with no layer at a master: nothing to copy.
     nothing = page.evaluate(
         """(parent) => window.G.bracketGlyph("x.BRACKET.varAlt01", "x", {...parent, layers: {}}, {light: {}}, {Weight: [600, 900]},
@@ -234,7 +242,10 @@ def test_the_rules_without_a_pair_and_the_first_feature(page):
 # --- the panel: Add bracket layer -------------------------------------------------------
 
 
-def test_add_bracket_layer_is_one_change_and_one_undo(page):
+GLYPHS_ONLY = [("glyphs", "=", "A.BRACKET.varAlt01"), ("glyphMap", "=", "A.BRACKET.varAlt01")]
+
+
+def test_add_bracket_layer_is_one_change_of_glyphs_and_one_undo(page):
     open_panel(page, font=FONT, selected="A")
     assert page.locator(f"{PANEL} button.add-bracket").count() == 1
     add(page, {("Weight", "min"): "500"})
@@ -245,26 +256,24 @@ def test_add_bracket_layer_is_one_change_and_one_undo(page):
     assert [s["locationBase"] for s in glyph["sources"]] == ["light", "bold"]
     assert all(s["layerName"] in glyph["layers"] for s in glyph["sources"])
     assert [glyph["layers"][s["layerName"]]["glyph"]["xAdvance"] for s in glyph["sources"]] == [500, 600]
-    assert glyph["customData"][BRACKET] == {"parent": "A", "axisRules": [{"min": 500}], "layers": [], "implicit": []}
-    assert font["rules"][-1] == {
-        "name": "BRACKET.Weight_500_900",
-        "conditionSets": [{"conditions": [{"name": "Weight", "minValue": 500, "maxValue": 900}]}],
-        "substitutions": {"A": name},
+    assert glyph["customData"][BRACKET] == {
+        "parent": "A", "axisRules": [{"min": 500}], "axes": ["Weight"], "layers": [], "implicit": []
     }
-    assert font["rules"][0]["name"] == "BRACKET.Weight_600_900"  # dollar's, untouched
     finals = state(page, "finals")
     assert len(finals) == 1, finals  # one change for the server
     paths = [(c["p"][0], c["f"], c["a"][0]) for c in finals[0]["change"]["c"]]
-    assert paths == [("glyphs", "=", name), ("glyphMap", "=", name), ("conditionalSubstitutions", "=", "rules")]
+    assert paths == GLYPHS_ONLY  # no rule, no list: the server's
+    rollback = [(c["p"][0], c["f"], c["a"][0]) for c in finals[0]["rollback"]["c"]]
+    assert rollback == [("glyphs", "d", name), ("glyphMap", "d", name)]
+    assert [r["name"] for r in font["rules"]] == ["BRACKET.Weight_600_900"]  # the panel left them
     undo = state(page, "undo")
     assert [(u["glyphName"], u["label"]) for u in undo] == [("A", f"add {name}")]  # one undo, on the parent
     rows = page.locator(f"{PANEL} .bracket .label").all_inner_texts()
-    assert rows == ["A [500] · Weight 500–900"]
+    assert rows == ["A [500] · Weight 500–900"]  # its range, from its info until the server's rule
 
     assert page.evaluate("() => window.undo('A')") == f"add {name}"
     font = font_now(page)
     assert name not in font["glyphs"]
-    assert [r["name"] for r in font["rules"]] == ["BRACKET.Weight_600_900"]
     assert page.locator(f"{PANEL} .bracket").count() == 0
 
 
@@ -277,8 +286,6 @@ def test_the_next_bracket_is_varalt02_and_an_overlap_is_refused(page):
     assert problem(page) == ""
     font = font_now(page)
     assert "dollar.BRACKET.varAlt02" in font["glyphs"]
-    assert font["rules"][-1]["name"] == "BRACKET.Weight_300_600"
-    assert font["rules"][-1]["substitutions"] == {"dollar": "dollar.BRACKET.varAlt02"}
     assert font["glyphs"]["dollar.BRACKET.varAlt02"]["customData"][BRACKET]["axisRules"] == [{"max": 600}]
     rows = page.locator(f"{PANEL} .bracket .label").all_inner_texts()
     assert rows == ["dollar [600] · Weight 600–900", "dollar [wg‹600] · Weight 300–600"]
@@ -293,52 +300,49 @@ def test_an_empty_range_is_refused(page):
     assert state(page, "finals") == [] and state(page, "undo") == []
 
 
-def test_a_parent_not_exported_gets_no_rule(page):
+def test_a_parent_not_exported_sends_its_glyph_alone_too(page):
     open_panel(page, font=FONT, selected="H.draft")
     add(page, {("Weight", "min"): "600"})
     font = font_now(page)
     assert "H.draft.BRACKET.varAlt01" in font["glyphs"]
-    assert [r["name"] for r in font["rules"]] == ["BRACKET.Weight_600_900"]
-    assert font["rules"][0]["substitutions"] == {"dollar": REPLACEMENT}
-    assert font["customData"][SKIP] == ["H.draft", "H.draft.BRACKET.varAlt01"]
     paths = [(c["p"][0], c["a"][0]) for c in state(page, "finals")[0]["change"]["c"]]
-    assert paths == [("glyphs", "H.draft.BRACKET.varAlt01"), ("glyphMap", "H.draft.BRACKET.varAlt01"), ("customData", SKIP)]
-    page.evaluate("() => window.undo('H.draft')")
-    assert font_now(page)["customData"][SKIP] == ["H.draft"]
+    assert paths == [("glyphs", "H.draft.BRACKET.varAlt01"), ("glyphMap", "H.draft.BRACKET.varAlt01")]
+    assert font["customData"][SKIP] == ["H.draft"]  # the server adds the bracket
 
 
-def test_the_first_rule_of_a_font_goes_to_rvrn(page):
-    font = copy.deepcopy(FONT)
-    font["rules"] = []
-    font["featureTags"] = ["rclt"]  # Fontra's own default
-    font["glyphs"].pop(REPLACEMENT)
-    open_panel(page, font=font, selected="A")
-    add(page, {("Weight", "min"): "600"})
-    now = font_now(page)
-    assert now["featureTags"] == ["rvrn"]
-    assert [r["name"] for r in now["rules"]] == ["BRACKET.Weight_600_900"]
-    page.evaluate("() => window.undo('A')")
-    now = font_now(page)
-    assert now["featureTags"] == ["rclt"] and now["rules"] == []
-
-
-def test_greyed_without_font_settings(page):
+def test_the_designer_may_an_observer_may_not(page):
     open_panel(page, font=FONT, capabilities=DESIGNER, selected="dollar")
+    assert not page.locator(f"{PANEL} button.add-bracket").is_disabled()
+    assert not page.locator(f"{PANEL} button.delete-bracket").is_disabled()
+    open_panel(page, font=FONT, capabilities=["read", "comment"], selected="dollar")
     assert page.locator(f"{PANEL} button.add-bracket").is_disabled()
     assert page.locator(f"{PANEL} button.delete-bracket").is_disabled()
-    assert "Font settings · ask a manager" in page.locator(f"{PANEL} .new-bracket").inner_text()
     select(page, REPLACEMENT)
     assert page.locator(f"{PANEL} button.delete-bracket").is_disabled()
+    assert page.locator(f"{PANEL} button.apply-range").is_disabled()
+
+
+def test_a_locked_glyph_is_left_alone(page):
+    font = copy.deepcopy(FONT)
+    font["glyphs"]["A"]["customData"]["fontra.glyph.locked"] = True
+    font["glyphs"][REPLACEMENT]["customData"]["fontra.glyph.locked"] = True
+    open_panel(page, font=font, selected="A")
+    add(page, {("Weight", "min"): "600"})
+    assert problem(page) == "Not made: A is locked."
+    select(page, "dollar")
+    page.locator(f"{PANEL} button.delete-bracket[data-glyph='{REPLACEMENT}']").click()
+    settle(page)
+    assert problem(page) == f"Not deleted: {REPLACEMENT} is locked."
+    assert state(page, "finals") == []
 
 
 def test_a_refusal_of_the_server_is_taken_back(page):
     open_panel(page, font=FONT, selected="A")
-    page.evaluate("() => { window.state.refuse = 'Font settings are kept to some people'; }")
+    page.evaluate("() => { window.state.refuse = 'Read only: your role cannot change this font.'; }")
     add(page, {("Weight", "min"): "600"})
-    assert problem(page) == "Not changed: Font settings are kept to some people"
+    assert problem(page) == "Not changed: Read only: your role cannot change this font."
     font = font_now(page)
     assert "A.BRACKET.varAlt01" not in font["glyphs"]
-    assert [r["name"] for r in font["rules"]] == ["BRACKET.Weight_600_900"]
     assert state(page, "undo") == []
 
 
@@ -357,16 +361,14 @@ def test_delete_under_the_parent(page):
     settle(page)
     font = font_now(page)
     assert REPLACEMENT not in font["glyphs"]
-    assert font["rules"] == []  # its rule had no other pair
     finals = state(page, "finals")
     assert len(finals) == 1
     paths = [(c["p"][0], c["f"], c["a"][0]) for c in finals[0]["change"]["c"]]
-    assert paths == [("glyphs", "d", REPLACEMENT), ("glyphMap", "d", REPLACEMENT), ("conditionalSubstitutions", "=", "rules")]
+    assert paths == [("glyphs", "d", REPLACEMENT), ("glyphMap", "d", REPLACEMENT)]  # the rule: the server's
     assert [(u["glyphName"], u["label"]) for u in state(page, "undo")] == [("dollar", f"delete {REPLACEMENT}")]
     page.evaluate("() => window.undo('dollar')")
     font = font_now(page)
     assert font["glyphs"][REPLACEMENT]["customData"][BRACKET]["parent"] == "dollar"
-    assert font["rules"][0]["substitutions"] == {"dollar": REPLACEMENT}
 
 
 def test_delete_in_the_banner_goes_back_to_the_parent(page):
@@ -378,17 +380,7 @@ def test_delete_in_the_banner_goes_back_to_the_parent(page):
     assert [u["glyphName"] for u in state(page, "undo")] == ["dollar"]
 
 
-def test_a_bracket_of_a_parent_not_exported_leaves_the_list_too(page):
-    font = copy.deepcopy(FONT)
-    font["customData"][SKIP] = ["H.draft", "dollar", REPLACEMENT]
-    font["rules"] = []
-    open_panel(page, font=font, selected="dollar")
-    page.locator(f"{PANEL} button.delete-bracket[data-glyph='{REPLACEMENT}']").click()
-    settle(page)
-    assert font_now(page)["customData"][SKIP] == ["H.draft", "dollar"]
-
-
-def test_change_the_range_refuses_an_overlap(page):
+def test_change_the_range_is_a_change_of_the_glyph_and_refuses_an_overlap(page):
     font = copy.deepcopy(FONT)
     second = "dollar.BRACKET.varAlt02"
     font["glyphs"][second] = copy.deepcopy(font["glyphs"][REPLACEMENT])
@@ -402,9 +394,21 @@ def test_change_the_range_refuses_an_overlap(page):
     page.locator(f"{PANEL} button.apply-range").click()
     settle(page)
     assert problem(page) == "It overlaps dollar [wg‹400] (Weight 300–400)."
-    assert font_now(page)["rules"][0]["conditionSets"][0]["conditions"][0]["minValue"] == 600
+    assert state(page, "glyphEdits") == []
     page.locator(f"{PANEL} .banner input[data-end='min']").fill("400")
     page.locator(f"{PANEL} button.apply-range").click()
     settle(page)
     assert problem(page) == ""
-    assert font_now(page)["rules"][-1]["substitutions"] == {"dollar": REPLACEMENT}
+    assert state(page, "glyphEdits") == [{"name": REPLACEMENT, "label": f"range of {REPLACEMENT}"}]
+    info = font_now(page)["glyphs"][REPLACEMENT]["customData"][BRACKET]
+    assert info["axisRules"] == [{"min": 400}] and info["axes"] == ["Weight"]
+    assert font_now(page)["rules"][0]["conditionSets"][0]["conditions"][0]["minValue"] == 600  # the server's
+
+
+def test_a_parent_not_exported_has_its_range_too(page):
+    font = copy.deepcopy(FONT)
+    font["customData"][SKIP] = ["H.draft", "dollar", REPLACEMENT]
+    font["rules"] = []
+    open_panel(page, font=font, selected=REPLACEMENT)
+    assert page.locator(f"{PANEL} button.apply-range").count() == 1
+    assert "is not exported" in page.locator(f"{PANEL} .banner").inner_text()

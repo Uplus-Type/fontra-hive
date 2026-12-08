@@ -127,16 +127,31 @@ export function ruleBox(conditions, axes) {
   return box;
 }
 
-// The box of the import's record (Glyphs 3's axisRules, one per axis).
-export function axisRulesBox(axisRules, axes) {
+// The box of the import's record (Glyphs 3's axisRules, one per axis: of
+// the axes ``names`` says, else of the font's, in order).
+export function axisRulesBox(axisRules, axes, names = null) {
   if (!Array.isArray(axisRules)) return null;
+  const named = Array.isArray(names) && names.every((n) => typeof n === "string") ? names : axes.map((a) => a.name);
   const conditions = [];
   axisRules.forEach((rule, i) => {
-    if (rule && typeof rule === "object" && axes[i]) {
-      conditions.push({ name: axes[i].name, minValue: num(rule.min), maxValue: num(rule.max) });
+    if (rule && typeof rule === "object" && named[i] !== undefined) {
+      conditions.push({ name: named[i], minValue: num(rule.min), maxValue: num(rule.max) });
     }
   });
   return ruleBox(conditions, axes);
+}
+
+// The range a bracket's info keeps (bracketsync.info_box): its axisRules,
+// of the axes it names.
+export function infoBox(info, axes) {
+  return info && typeof info === "object" ? axisRulesBox(info.axisRules, axes, info.axes) : null;
+}
+
+// The info with the range ``box``, written for the font's axes, named
+// (bracketsync.info_with_box): what the panel changes; the server moves
+// the bracket's pair into the rule of that range.
+export function infoWithBox(info, box, axes) {
+  return { ...(info || {}), axisRules: axisRulesOf(box, axes), axes: axes.map((a) => a.name) };
 }
 
 // A bracket's label as Glyphs names its layers: "[600]" in a font of one
@@ -274,11 +289,19 @@ export function rulesWithRange(rules, parent, replacement, box, axes) {
 // Hive makes what the import pass makes of a bracket layer of GlyphsApp
 // (glyphsimport.apply): a glyph <parent>.BRACKET.varAltNN with one source
 // per master (a copy of the parent's layer at that master, to be drawn:
-// explicit, not in "implicit"), its BRACKET info, and the parent's pair in
-// the rule of its range (none for a parent not exported: the replacement
-// joins the list of glyphs not exported, as the import does). Its info has
-// no "layers" (no layer of a .glyphs it came from): the export writes its
-// sources as new bracket layers of the parent (glyphsexport.to_glyphs_glyph).
+// explicit, not in "implicit") and its BRACKET info, with its range. Its
+// info has no "layers" (no layer of a .glyphs it came from): the export
+// writes its sources as new bracket layers of the parent
+// (glyphsexport.to_glyphs_glyph).
+//
+// The panel sends changes of glyphs only (audit G3-1, Jérémie's decision of
+// 8 Dec 2026): the glyph made or deleted, its info changed. The server
+// keeps the rules BRACKET.* of Font info in line (bracketsync.derive): the
+// parent's pair in the rule of the bracket's range, none for a parent not
+// exported (the bracket then joins the list of glyphs not exported, as the
+// import does), the pair taken out with the glyph. So making, deleting and
+// changing the range of a bracket are the designer's (``edit``), one undo
+// on the parent, which never puts back a list of rules of another moment.
 
 export const BRACKET_INFIX = ".BRACKET.";
 // The Glyphs layer id a layer keeps (fontra-glyphs reads it, and writes it back).
@@ -394,7 +417,7 @@ export function bracketGlyph(name, parent, parentGlyph, fontSources, box, axes, 
       axes: parentGlyph.axes || [],
       sources,
       layers,
-      customData: { [BRACKET]: { parent, axisRules: axisRulesOf(box, axes), layers: [], implicit: [] } },
+      customData: { [BRACKET]: infoWithBox({ parent, layers: [], implicit: [] }, box, axes) },
     },
   };
 }
@@ -424,58 +447,30 @@ export function bracketFeatureTags(parameters) {
 }
 
 // The change that makes the bracket, and the one that takes it back, as
-// Fontra writes them: one change, so one edit for the server (its domains
-// checked together: the glyph, and the rule, a font setting) and one undo.
-export function bracketChanges({ name, glyph, rulesBefore, rulesAfter, tagsBefore, tagsAfter, skipBefore, skipAfter }) {
-  const change = [
-    { p: ["glyphs"], f: "=", a: [name, glyph] },
-    { p: ["glyphMap"], f: "=", a: [name, []] },
-  ];
-  const rollback = [
-    { p: ["glyphs"], f: "d", a: [name] },
-    { p: ["glyphMap"], f: "d", a: [name] },
-  ];
-  const root = changesOfRoot({ rulesBefore, rulesAfter, tagsBefore, tagsAfter, skipBefore, skipAfter });
-  return { change: { c: [...change, ...root.change] }, rollback: { c: [...rollback, ...root.rollback] }, root };
-}
-
-// The same, the other way: the bracket ``name`` taken out (``glyph``, what
-// it was, for the undo).
-export function unbracketChanges({ name, glyph, rulesBefore, rulesAfter, skipBefore, skipAfter }) {
-  const root = changesOfRoot({ rulesBefore, rulesAfter, skipBefore, skipAfter });
+// Fontra writes them: the glyph and its place in the glyph map, nothing
+// else (the server places its pair in the rules). Other arguments are
+// accepted and left alone (the rules are not the panel's to send).
+export function bracketChanges({ name, glyph }) {
   return {
-    change: {
-      c: [{ p: ["glyphs"], f: "d", a: [name] }, { p: ["glyphMap"], f: "d", a: [name] }, ...root.change],
-    },
-    rollback: {
-      c: [{ p: ["glyphs"], f: "=", a: [name, glyph] }, { p: ["glyphMap"], f: "=", a: [name, []] }, ...root.rollback],
-    },
+    change: { c: [{ p: ["glyphs"], f: "=", a: [name, glyph] }, { p: ["glyphMap"], f: "=", a: [name, []] }] },
+    rollback: { c: [{ p: ["glyphs"], f: "d", a: [name] }, { p: ["glyphMap"], f: "d", a: [name] }] },
   };
 }
 
-// What changes beyond the glyph: the rules, their feature, the list of
-// glyphs not exported (each only when it changes).
-function changesOfRoot({ rulesBefore, rulesAfter, tagsBefore, tagsAfter, skipBefore, skipAfter }) {
-  const change = [];
-  const rollback = [];
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  if (!same(rulesBefore, rulesAfter)) {
-    change.push({ p: ["conditionalSubstitutions"], f: "=", a: ["rules", rulesAfter] });
-    rollback.push({ p: ["conditionalSubstitutions"], f: "=", a: ["rules", rulesBefore] });
-  }
-  if (tagsAfter && !same(tagsBefore, tagsAfter)) {
-    change.push({ p: ["conditionalSubstitutions"], f: "=", a: ["featureTags", tagsAfter] });
-    rollback.push({ p: ["conditionalSubstitutions"], f: "=", a: ["featureTags", tagsBefore] });
-  }
-  if (!same(skipBefore, skipAfter)) {
-    change.push({ p: ["customData"], f: "=", a: [SKIP_EXPORT, skipAfter] });
-    rollback.push(
-      skipBefore === undefined
-        ? { p: ["customData"], f: "d", a: [SKIP_EXPORT] }
-        : { p: ["customData"], f: "=", a: [SKIP_EXPORT, skipBefore] }
-    );
-  }
-  return { change, rollback };
+// The same, the other way: the bracket ``name`` taken out (``glyph``, what
+// it was, for the undo; the server takes its pair out of the rules, and an
+// undo, the glyph back with its info, puts it back in the rule of its range).
+export function unbracketChanges({ name, glyph }) {
+  return {
+    change: { c: [{ p: ["glyphs"], f: "d", a: [name] }, { p: ["glyphMap"], f: "d", a: [name] }] },
+    rollback: { c: [{ p: ["glyphs"], f: "=", a: [name, glyph] }, { p: ["glyphMap"], f: "=", a: [name, []] }] },
+  };
+}
+
+// Fontra's lock of a glyph (its "Lock" in the glyph's context menu).
+export const LOCKED = "fontra.glyph.locked";
+export function isLocked(glyph) {
+  return !!glyph?.customData?.[LOCKED];
 }
 
 // A Glyphs layer id: an upper-case UUID, as GlyphsApp writes them.
@@ -1345,7 +1340,8 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     // Metrics keys of the glyph and of its current source.
     if (glyph) parts.push(this.metricsSection(name, glyph));
 
-    // Brackets of a parent, and a new one (G3).
+    // Brackets of a parent, and a new one (G3): the designer's (edit).
+    const bracketRefusal = glyphRefusal(this.capabilities);
     if (!isReplacement) {
       const brackets = await this.bracketsWithBoxes(name, rules, axes);
       const rows = [];
@@ -1365,7 +1361,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
                 class: "delete-bracket",
                 "data-glyph": bracket.name,
                 title: `Delete ${bracket.name}, its sources and its rule`,
-                disabled: !!settingsRefusal_,
+                disabled: !!bracketRefusal,
                 onclick: () => this.deleteBracket(name, bracket.name),
               },
               ["Delete"]
@@ -1379,7 +1375,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
           el("section", { class: "brackets" }, [
             el("h4", {}, ["Brackets"]),
             ...rows,
-            canHave ? this.newBracketBlock(name, axes, settingsRefusal_) : null,
+            canHave ? this.newBracketBlock(name, axes, bracketRefusal) : null,
           ])
         );
       }
@@ -1434,7 +1430,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
 
   bracketBanner(name, parent, glyph, rules, axes, parentSkipped) {
     const ruled = bracketsOf(parent, rules, [], axes).find((b) => b.name === name);
-    const box = ruled?.box || axisRulesBox(glyph?.customData?.[BRACKET]?.axisRules, axes) || {};
+    const box = ruled?.box || infoBox(glyph?.customData?.[BRACKET], axes) || {};
     const narrowed = axes.filter((a) => box[a.name]);
     const used =
       narrowed.length === 1
@@ -1442,7 +1438,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
         : narrowed.length
         ? `used where ${bracketRange(box, axes)}`
         : "used everywhere";
-    const refusal = settingsRefusal(this.capabilities);
+    const refusal = glyphRefusal(this.capabilities);
     const banner = el("section", { class: "banner" }, [
       el("div", {}, [`Bracket of ${parent}, ${used}`]),
       el("div", { class: "row" }, [
@@ -1461,9 +1457,8 @@ export class HiveGlyphsAppPanel extends HTMLElement {
         ),
       ]),
     ]);
-    if (parentSkipped || !ruled) {
-      banner.append(el("div", { class: "note" }, [`${parent} is not exported: its bracket has no rule to change.`]));
-      return banner;
+    if (parentSkipped) {
+      banner.append(el("div", { class: "note" }, [`${parent} is not exported: its bracket has no rule (its range is kept for the export).`]));
     }
     const inputs = {};
     const grid = el("div", { class: "range" });
@@ -2282,21 +2277,27 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.scheduleRender();
   }
 
+  // The range of a bracket: a change of its glyph (its info), one undo on
+  // the bracket; the server moves its pair into the rule of that range.
   async setRange(parent, replacement, box, axes) {
-    const rules = await this.rules();
-    const next = rulesWithRange(rules, parent, replacement, box, axes);
-    await this.editFont(`range of ${replacement}`, "conditionalSubstitutions", (root) => {
-      root.conditionalSubstitutions.rules = next;
+    const now = await this.glyph(replacement);
+    if (isLocked(now)) return this.showProblem(`Not changed: ${replacement} is locked.`);
+    await this.editGlyph(replacement, (glyph) => {
+      glyph.customData ??= {};
+      glyph.customData[BRACKET] = infoWithBox(glyph.customData[BRACKET] || { parent, layers: [], implicit: [] }, box, axes);
+      return `range of ${replacement}`;
     });
+    this.scheduleRender();
     this.editor.canvasController?.requestUpdate();
   }
 
   // The brackets of ``parent`` with their range: the rule's, else the one
-  // their info keeps (a parent not exported has no rule).
+  // their info keeps (a parent not exported has no rule; a bracket just
+  // made has none until the server's answer).
   async bracketsWithBoxes(parent, rules, axes) {
     const brackets = bracketsOf(parent, rules, this.glyphNames(), axes);
     for (const bracket of brackets) {
-      if (!bracket.box) bracket.box = axisRulesBox((await this.glyph(bracket.name))?.customData?.[BRACKET]?.axisRules, axes);
+      if (!bracket.box) bracket.box = infoBox((await this.glyph(bracket.name))?.customData?.[BRACKET], axes);
     }
     return brackets;
   }
@@ -2335,8 +2336,9 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     ]);
   }
 
-  // One change of the font, one undo (on the parent): the bracket glyph, its
-  // place in the glyph map, the rule (or the list of glyphs not exported).
+  // One change of glyphs, one undo (on the parent): the bracket glyph and its
+  // place in the glyph map. The server puts its pair in the rule of its range
+  // (or the bracket in the list of glyphs not exported).
   async addBracket(parent, values) {
     this.showProblem("");
     const fc = this.fontController;
@@ -2352,6 +2354,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     const controller = await fc.getGlyph(parent);
     const parentGlyph = controller?.glyph;
     if (!parentGlyph) return this.showProblem(`Not made: ${parent} is not loaded.`);
+    if (isLocked(parentGlyph)) return this.showProblem(`Not made: ${parent} is locked.`);
     const name = nextReplacementName(parent, this.glyphNames());
     const made = bracketGlyph(name, parent, parentGlyph, fc.sources, box, axes, newLayerId);
     if (made.problem) return this.showProblem(`Not made: ${made.problem}`);
@@ -2359,20 +2362,9 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     const Glyph = parentGlyph.constructor;
     const glyph = typeof Glyph?.fromObject === "function" ? Glyph.fromObject(made.glyph) : structuredClone(made.glyph);
 
-    const customData = fc.customData || {};
-    const skipBefore = customData[SKIP_EXPORT];
-    const exported = !(skipBefore || []).includes(parent);
-    const substitutions = await fc.getConditionalSubstitutions();
-    const tagsBefore = [...(substitutions?.featureTags || [])];
-    const { change, rollback, root } = bracketChanges({
+    const { change, rollback } = bracketChanges({
       name,
       glyph: typeof glyph.copy === "function" ? glyph.copy() : structuredClone(glyph),
-      rulesBefore: rulesNow,
-      rulesAfter: exported ? rulesWithRange(rulesNow, parent, name, box, axes) : rulesNow,
-      tagsBefore,
-      tagsAfter: exported && !rulesNow.length ? bracketFeatureTags(customData[CUSTOM_PARAMETERS]) : null,
-      skipBefore,
-      skipAfter: exported ? skipBefore : skipListWith(skipBefore, [name], false),
     });
     const label = `add ${name}`;
     // The new glyph into the editor's cache, as FontController.newGlyph does;
@@ -2381,16 +2373,15 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     fc._glyphsPromiseCacheChanged.model.counter++;
     fc.glyphMap[name] = [];
     await fc.glyphChanged(name, { senderID: this });
-    if (root.change.length) await fc.applyChange({ c: root.change });
     if (!(await this.postGlyphsChange(change, rollback, label, parent))) return;
     this.metricsNote = "";
     this.scheduleRender();
     this.editor.canvasController?.requestUpdate();
   }
 
-  // The bracket ``name`` of ``parent`` taken out: the glyph, its sources and
-  // its rule (and its place in the list of glyphs not exported), one change,
-  // one undo on the parent, which is shown.
+  // The bracket ``name`` of ``parent`` taken out: the glyph and its sources,
+  // one change, one undo on the parent, which is shown (the server takes its
+  // pair out of the rules, and it out of the list of glyphs not exported).
   async deleteBracket(parent, name) {
     this.showProblem("");
     const fc = this.fontController;
@@ -2400,20 +2391,12 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     const controller = await fc.getGlyph(name);
     const glyph = controller?.glyph;
     if (!glyph) return this.showProblem(`Not deleted: ${name} is not loaded.`);
+    if (isLocked(glyph)) return this.showProblem(`Not deleted: ${name} is locked.`);
     const users = (await fc.findGlyphsThatUseGlyph?.(name)) || [];
     if (users.length) {
       return this.showProblem(`Not deleted: ${users.join(", ")} use${users.length === 1 ? "s" : ""} ${name} as a component.`);
     }
-    const rulesNow = JSON.parse(JSON.stringify(await this.rules()));
-    const skipBefore = fc.customData?.[SKIP_EXPORT];
-    const { change, rollback } = unbracketChanges({
-      name,
-      glyph: glyph.copy ? glyph.copy() : structuredClone(glyph),
-      rulesBefore: rulesNow,
-      rulesAfter: rulesWithout(rulesNow, parent, name),
-      skipBefore,
-      skipAfter: (skipBefore || []).includes(name) ? skipListWith(skipBefore, [name], true) : skipBefore,
-    });
+    const { change, rollback } = unbracketChanges({ name, glyph: glyph.copy ? glyph.copy() : structuredClone(glyph) });
     if (this.selectedGlyphName === name) this.openGlyph(parent);
     await fc.applyChange(change);
     if (!(await this.postGlyphsChange(change, rollback, `delete ${name}`, parent))) return;

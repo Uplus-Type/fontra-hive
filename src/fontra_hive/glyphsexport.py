@@ -1626,6 +1626,16 @@ async def export(
             if parent is None:
                 problems.append(f"{name}: not a bracket glyph of its parent: written as a glyph")
                 continue
+            # What makes a bracket active in Hive is its rule (audit G3-1):
+            # without one, it replaces nothing there, so it is no bracket layer
+            # here either (a parent not exported has none, as the import does).
+            if parent not in model.skipped and not any(
+                (r.substitutions or {}).get(parent) == name for r in model.rules
+            ):
+                problems.append(
+                    f"{name}: no rule uses it (it replaces nothing in Hive): written as a glyph"
+                )
+                continue
             candidates.setdefault(parent, []).append((name, remap(replacement)))
         masterIds = set(target.locationByMasterID)
         gone = (

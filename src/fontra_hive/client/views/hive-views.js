@@ -1440,6 +1440,7 @@ export class HiveViews {
         // Beyond the glyph: what this project keeps to some people.
         const closed = closedDomainBadge(this.view, this.access.capabilities);
         if (closed) topBar.append(el("span", { class: "hive-badge", title: closed.title }, [closed.label]));
+        if (this.view === "fontinfo" && !this.access.capabilities.includes("fontsettings")) mountBracketRulesOnly();
         if (this.view === "editor" && !this.access.capabilities.includes("kerning")) this.closeKerningTool();
         if (!this.access.capabilities.includes("plugindata")) closeProjectGlyphSets();
       }
@@ -2423,16 +2424,61 @@ export const GLYPH_SETS_CLOSED =
   "Plug-in data · ask a manager: on this project, the project's glyph sets are kept to some people";
 
 // The badge of a view whose domain the project keeps closed to this person
-// (null: none). Font info is all font settings.
+// (null: none). Font info is font settings, but for its rules of brackets
+// (BRACKET.*), which are the designer's (audit G3-1).
 export function closedDomainBadge(view, capabilities) {
   if (!capabilities?.includes("edit")) return null; // "Read only" says it already
   if (view === "fontinfo" && !capabilities.includes("fontsettings")) {
     return {
       label: "Font settings · ask a manager",
-      title: "On this project, the font settings are kept to some people: you can look at them, not change them",
+      title:
+        "On this project, the font settings are kept to some people: you can look at them, not change them. " +
+        "The rules of brackets (BRACKET.…) are yours: Rules, their pairs and their ranges.",
     };
   }
   return null;
+}
+
+// Fontra's Font info panel of the conditional substitutions ("Rules").
+export const RULES_PANEL_ID = "conditional-substitutions-panel";
+
+// Font info for a designer to whom the project keeps the font settings
+// closed (audit G3-1, Jérémie's decision of 8 Dec 2026): writable for its
+// zone of the bracket rules only. Fontra has one read-only switch for the
+// whole page (fontController.readOnly): here it is on for every panel but
+// the Rules one. In the Rules panel, what is not a bracket's (the rule
+// processing, the other rules) is refused by the server, which reads what a
+// change writes, and the refusal is said and taken back (installEditGuard).
+// Returns false when there is nothing to do or it is done already.
+export function keepFontInfoToTheBracketRules(controller) {
+  const fontController = controller?.fontController;
+  const panels = controller?.multiPanelController;
+  if (!fontController || !panels || fontController.__hiveBracketRulesOnly) return false;
+  fontController.__hiveBracketRulesOnly = true;
+  let base = fontController.readOnly;
+  Object.defineProperty(fontController, "readOnly", {
+    configurable: true,
+    get: () => !!base || panels.selectedPanelIdentifier !== RULES_PANEL_ID,
+    set: (value) => {
+      base = value;
+    },
+  });
+  // A panel drawn before this, writable: drawn again, read-only.
+  for (const [id, panel] of Object.entries(panels.panels || {})) {
+    if (id !== RULES_PANEL_ID && panel?.initialized) {
+      try {
+        panel.setupUI?.();
+      } catch (error) {
+        console.warn("Hive: a Font info panel could not be drawn again", error);
+      }
+    }
+  }
+  return true;
+}
+
+export async function mountBracketRulesOnly({ timeout = WAIT_TIMEOUT_MS } = {}) {
+  const controller = await waitFor(() => window.fontInfoController?.multiPanelController && window.fontInfoController, timeout);
+  return controller ? keepFontInfoToTheBracketRules(controller) : false;
 }
 
 // One line for the Share dialog: each domain and who can change it.

@@ -16,6 +16,14 @@ development directory's version):
 The glyphs themselves, the glyph map (creating and renaming glyphs, their
 code points), the glyph infos and the background images stay ``edit``.
 
+One part of the conditional substitutions is the designer's too: the rules
+``BRACKET.*`` of Hive's brackets (their pairs and their ranges), which the
+server keeps in line with the brackets of the GlyphsApp panel (audit G3-1).
+:func:`changeDomains` reads a change by its paths and counts the
+conditional substitutions *Font settings*; the font handler reads what such
+a change writes and counts it ``edit`` when it writes only those rules
+(:func:`fontra_hive.bracketsync.bracket_rules_only`).
+
 :func:`changeDomains` reads a change as Fontra sends it (``fontra.core.changes``:
 a path ``p`` from the font, a function ``f`` with arguments ``a``, children
 ``c`` whose paths continue their parent's). A top-level key of the font that

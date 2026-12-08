@@ -107,25 +107,34 @@ def panel_data(package) -> dict:
 
 def put_back(package, before: dict, font: dict) -> None:
     """What the panel changed, into the package, as the editor's change
-    would: glyphs made, changed and deleted, the rules, the custom data."""
+    would: glyphs made, changed and deleted (the panel sends nothing else);
+    then what the server writes after such a change (the rules,
+    ``bracketsync.derive``, audit G3-1)."""
     from fontra.backends import getFileSystemBackend
     from fontra.core.classes import ConditionalSubstitutions, VariableGlyph, structure
+
+    from fontra_hive import bracketsync
 
     async def go():
         backend = getFileSystemBackend(package)
         try:
             glyphMap = await backend.getGlyphMap()
+            touched = set()
             for name, glyph in font["glyphs"].items():
                 if before["glyphs"].get(name) != glyph:
                     await backend.putGlyph(name, structure(glyph, VariableGlyph), glyphMap.get(name, []))
+                    touched.add(name)
             for name in before["glyphs"]:
                 if name not in font["glyphs"]:
                     await backend.deleteGlyph(name)
-            await backend.putConditionalSubstitutions(
-                structure({"featureTags": font["featureTags"], "rules": font["rules"]}, ConditionalSubstitutions)
-            )
+                    touched.add(name)
+            if font["rules"] != before["rules"] or font["featureTags"] != before["featureTags"]:
+                await backend.putConditionalSubstitutions(
+                    structure({"featureTags": font["featureTags"], "rules": font["rules"]}, ConditionalSubstitutions)
+                )
             if font["customData"] != before["customData"]:
                 await backend.putCustomData(font["customData"])
+            await bracketsync.sync_backend(backend, touched)
         finally:
             await backend.aclose()
 
@@ -292,8 +301,9 @@ def test_a_bracket_deleted_in_hive_leaves_the_glyphs_file(tmp_path, page):
     page.locator(f"{PANEL} button.delete-bracket[data-glyph='{REPLACEMENT}']").click()
     settle(page)
     after = font_now(page)
-    assert REPLACEMENT not in after["glyphs"] and after["rules"] == []
+    assert REPLACEMENT not in after["glyphs"]
     in_thread(put_back, package, before, after)
+    assert in_thread(read, package, [])[1]["rules"] == []  # the server took its pair away
     out = tmp_path / "deleted.glyphs"
     in_thread(export_to, package, out)
     differences = glyphsdiff.diff(HIVETEST, out)

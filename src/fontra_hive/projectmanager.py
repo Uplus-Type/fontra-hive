@@ -393,20 +393,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
             # closed unexpectedly"). The same page for a project that does
             # not exist: it says nothing of which ones do.
             return _noAccessResponse()
-        if view == "fontinfo" and request.query.get("read-only", "").lower() != "true":
-            # Its panels are all font settings: opened read-only (Fontra's
-            # own read-only mode) for a designer to whom the project keeps
-            # them closed. The server refuses their edits anyway.
-            name, _ = splitProjectIdentifier(request.query.get("project", ""))
-            access = await self._accessForView(request, name) if name else None
-            if (
-                access is not None
-                and access.can("edit")
-                and not access.can("fontsettings")
-            ):
-                raise web.HTTPFound(
-                    str(request.rel_url.update_query({"read-only": "true"}))
-                )
+        # Font info opens writable for a designer to whom the project keeps
+        # the font settings closed (audit G3-1, Jérémie's decision of 8 Dec
+        # 2026): its zone of the bracket rules is theirs. The page keeps the
+        # other panels read-only (hive-views.js, keepFontInfoToTheBracketRules);
+        # the server refuses what goes beyond, read on what a change writes.
         try:
             text = self.fontraClientFile(f"{view}.html").read_text(encoding="utf-8")
         except FileNotFoundError:

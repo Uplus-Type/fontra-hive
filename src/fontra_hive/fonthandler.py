@@ -17,6 +17,14 @@ changing Fontra:
   person may not write. The check is in ``editIncremental`` and
   ``editFinal``, not in ``scheduleDataWrite``: by then Fontra has already
   applied the change in memory and sent it to the others;
+- **brackets** (audit G3-1): a change of the rules that writes only the
+  rules ``BRACKET.*`` of Hive (their pairs, their ranges) is the
+  designer's (``edit``), read on what it writes
+  (:func:`fontra_hive.bracketsync.bracket_rules_only`); and after each
+  change accepted, the other side of the brackets is brought in line
+  (:func:`fontra_hive.bracketsync.derive`): written in the person's name,
+  in the same commit, sent to every page (the sender's too), never counted
+  against the person's domains;
 - **names**: a name with a control character or a line break (a glyph, a
   source, an axis, a kerning group, a key of the custom data) is refused
   there too (:func:`fontra_hive.writedomains.nameWithControlCharacter`);
@@ -43,17 +51,23 @@ and ``scheduleDataWrite`` stops being overridden.
 
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass
 from typing import Callable
 
+from fontra.core.changes import applyChange, filterChangePattern
+from fontra.core.classes import unstructure
 from fontra.core.fonthandler import FontHandler, funcName, remoteMethod
+
+from . import bracketsync
 
 from .access import Access, splitReadOnlyMark
 from .backend_git import current_author
 from .gitstore import FOLLOWS_REMOTE
 from .writedomains import (
     EDIT,
+    FONTSETTINGS,
     NAME_REFUSAL,
     SHAPE_REFUSAL,
     WRITE_DOMAINS,
@@ -87,6 +101,13 @@ class InvalidNameError(ValueError):
     font)."""
 
 
+def _nonEmpty(change):
+    """None for a change that does nothing (no function, no child)."""
+    if not change or ("f" not in change and not change.get("c")):
+        return None
+    return change
+
+
 @dataclass(kw_only=True)
 class HiveFontHandler(FontHandler):
     # token -> Access for this project (None: no access). Called often: must
@@ -117,9 +138,10 @@ class HiveFontHandler(FontHandler):
         info for a person without "fontsettings")."""
         return splitReadOnlyMark(getattr(connection, "authorizationToken", None))[1]
 
-    def _checkCanEdit(self, connection, *changes) -> None:
+    def _checkCanEdit(self, connection, *changes, touched=None) -> None:
         """Refuse unless the connection may edit, and may write every domain
-        the ``changes`` touch."""
+        the ``changes`` touch (``touched``: those domains, when the caller
+        has read them already: :meth:`_domainsOf`)."""
         if self.followsRemote:
             raise ReadOnlyError(FOLLOWS_REMOTE)
         if self._openedReadOnly(connection):
@@ -133,10 +155,11 @@ class HiveFontHandler(FontHandler):
         kept = self.branchRefusal(access)
         if kept:
             raise ReadOnlyError(kept)
-        touched = set()
-        for change in changes:
-            if change is not None:
-                touched |= changeDomains(change)
+        if touched is None:
+            touched = set()
+            for change in changes:
+                if change is not None:
+                    touched |= changeDomains(change)
         for domain in (EDIT, *WRITE_DOMAINS):
             if domain in touched and not access.can(domain):
                 raise ReadOnlyError(refusal(domain))
@@ -170,10 +193,90 @@ class HiveFontHandler(FontHandler):
         if name is not None:
             raise InvalidNameError(f"{NAME_REFUSAL}: {name!r}.")
 
+    # --- the rules of brackets (audit G3-1) --------------------------------------
+
+    async def _rulesNow(self) -> dict:
+        return unstructure(await self.getData("conditionalSubstitutions")) or {}
+
+    @staticmethod
+    def _rulesAfter(rules: dict, change) -> dict:
+        """The conditional substitutions once the part of ``change`` that
+        writes them is applied (to a copy)."""
+        root = {"conditionalSubstitutions": copy.deepcopy(rules)}
+        applyChange(root, change)
+        after = root["conditionalSubstitutions"]
+        return unstructure(after) if not isinstance(after, dict) else after
+
+    async def _domainsOf(self, change, rules: dict | None = None):
+        """``(domains, rules before, rules after)``: the domains ``change``
+        touches, its part in the conditional substitutions read on what it
+        writes (only rules ``BRACKET.*``: ``edit``; anything else there:
+        *Font settings*). ``rules``: the state it applies to (now, if None)."""
+        if change is None:
+            return set(), None, None
+        pattern = {"conditionalSubstitutions": None}
+        part = _nonEmpty(filterChangePattern(change, pattern))
+        rest = _nonEmpty(filterChangePattern(change, pattern, inverse=True))
+        domains = set(changeDomains(rest)) if rest is not None else set()
+        if part is None:
+            return domains, None, None
+        before = rules if rules is not None else await self._rulesNow()
+        try:
+            after = self._rulesAfter(before, part)
+        except Exception:
+            domains.add(FONTSETTINGS)  # not a change of rules this reads: the strict domain
+            return domains, before, None
+        if bracketsync.bracket_rules_only(before, after):
+            domains.add(EDIT)
+        else:
+            domains.add(FONTSETTINGS)
+        return domains, before, after
+
+    async def _checkBracketsKept(self, before, after) -> None:
+        """A pair taken out of a rule ``BRACKET.*`` deletes its bracket: not
+        when another glyph uses the bracket as a component (the panel's
+        *Delete* says the same)."""
+        if before is None or after is None:
+            return
+        axes = bracketsync.design_axes(getattr(await self.getData("axes"), "axes", []))
+        gone = set(bracketsync.bracket_pairs(before.get("rules"), axes)) - set(
+            bracketsync.bracket_pairs(after.get("rules"), axes)
+        )
+        glyphMap = await self.getData("glyphMap")
+        for parent, name in sorted(gone):
+            if name not in glyphMap or bracketsync.parent_of(name) != parent:
+                continue
+            find = getattr(self.backend, "findGlyphsThatUseGlyph", None)
+            users = sorted(await find(name)) if find is not None else []
+            if users:
+                raise ReadOnlyError(
+                    f"{', '.join(users)} use{'s' if len(users) == 1 else ''} {name} as a component: "
+                    "its pair stays in the rule"
+                )
+
+    async def _syncBrackets(self, change, before, after, connection) -> None:
+        """The other side of the brackets, after ``change`` was accepted and
+        applied: written as the person's edit (same author, same commit),
+        sent to every page, the sender's too (it did not make it)."""
+        touched = bracketsync.touched_brackets(change)
+        if not touched and after is None:
+            return
+        try:
+            font = await bracketsync.font_of_handler(self)
+            derived = await bracketsync.derive(font, touched, (before or {}).get("rules"), (after or {}).get("rules") if after is not None else None)
+        except Exception:
+            logger.exception("brackets: could not bring the rules in line")
+            return
+        if derived is None:
+            return
+        await self.updateLocalDataAndWriteToBackend(derived, connection)
+        await self.broadcastChange(derived, None, False, False)
+
     @remoteMethod
     async def editIncremental(self, liveChange, *, connection) -> None:
         self._checkShape(liveChange)
-        self._checkCanEdit(connection, liveChange)
+        domains, _, _ = await self._domainsOf(liveChange)
+        self._checkCanEdit(connection, liveChange, touched=domains)
         self._checkNames(liveChange)
         await super().editIncremental(liveChange, connection=connection)
 
@@ -184,12 +287,19 @@ class HiveFontHandler(FontHandler):
         # The rollback is checked too: the client sends it back as an edit
         # to undo.
         self._checkShape(finalChange, rollbackChange)
-        self._checkCanEdit(connection, finalChange, rollbackChange)
+        domains, before, after = await self._domainsOf(finalChange)
+        if after is not None and rollbackChange is not None:
+            undoDomains, _, _ = await self._domainsOf(rollbackChange, after)
+        else:
+            undoDomains, _, _ = await self._domainsOf(rollbackChange)
+        self._checkCanEdit(connection, finalChange, rollbackChange, touched=domains | undoDomains)
         # The new names only: the rollback may hold an old name being fixed.
         self._checkNames(finalChange)
+        await self._checkBracketsKept(before, after)
         await super().editFinal(
             finalChange, rollbackChange, editLabel, broadcast, connection=connection
         )
+        await self._syncBrackets(finalChange, before, after, connection)
 
     @remoteMethod
     async def putBackgroundImage(self, imageIdentifier, data, *, connection) -> None:

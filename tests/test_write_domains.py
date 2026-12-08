@@ -424,17 +424,16 @@ def fontinfo(user, query="project=Mutator"):
     )
 
 
-def test_font_info_opens_read_only_without_font_settings(manager, directory):
+def test_font_info_opens_writable_without_font_settings(manager, directory):
+    """Audit G3-1 (Jérémie's decision of 8 Dec 2026): Font info is no longer
+    sent to its read-only address for a designer without Font settings, its
+    zone of the bracket rules is theirs; the page keeps the other panels
+    read-only (hive-views.js) and the server refuses what goes beyond."""
     set_writers(directory, {"fontsettings": ["fabio"]})
 
     async def go():
-        with pytest.raises(web.HTTPFound) as moved:
-            await manager.viewHandler(fontinfo("ana"), view="fontinfo")
-        assert "read-only=true" in str(moved.value.location)
-        assert "project=Mutator" in str(moved.value.location)
-        # Not again once there, nor for the listed designer, a manager, or
-        # the editor.
         for user, query, view in [
+            ("ana", "project=Mutator", "fontinfo"),
             ("ana", "project=Mutator&read-only=true", "fontinfo"),
             ("fabio", "project=Mutator", "fontinfo"),
             ("mei", "project=Mutator", "fontinfo"),
