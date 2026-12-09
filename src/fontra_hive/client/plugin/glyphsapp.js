@@ -236,14 +236,22 @@ export function bracketsOf(parent, rules, glyphNames, axes) {
 // replacement is not one of its bracket glyphs. The server does not turn
 // them into brackets of itself: the panel offers "Make it a bracket", and
 // the export says they are not written into the .glyphs.
-// [{index, name, target, box}], in the order of the rules.
-export function handPairsOf(parent, rules, axes) {
+// [{index, name, target, box, openEnd}], in the order of the rules.
+// ``openEnd``: the rule leaves an end of its range empty on an axis that has
+// a mapping (``mapped``, names), which Fontra's editor reads wrong: it takes
+// the axis' extreme in user coordinates for a design value, and the rule
+// stops before the end of the axis (g3-corr2). The rules the server writes
+// have both ends.
+export function handPairsOf(parent, rules, axes, mapped = new Set()) {
   const found = [];
   (rules || []).forEach((rule, index) => {
     const target = rule?.substitutions?.[parent];
     if (typeof target !== "string" || !target || parentOf(target) === parent) return;
     const box = rule.conditionSets?.length === 1 ? ruleBox(rule.conditionSets[0].conditions, axes) : null;
-    found.push({ index, name: rule.name || "", target, box });
+    const openEnd = (rule.conditionSets || []).some((set) =>
+      (set?.conditions || []).some((c) => mapped.has(c?.name) && (c.minValue == null || c.maxValue == null))
+    );
+    found.push({ index, name: rule.name || "", target, box, openEnd });
   });
   return found;
 }
@@ -1368,7 +1376,8 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     // Brackets of a parent, and a new one (G3): the designer's (edit).
     const bracketRefusal = glyphRefusal(this.capabilities);
     if (!isReplacement) {
-      const hand = handPairsOf(name, rules, axes);
+      const mapped = new Set(this.axes().filter((a) => a?.mapping?.length).map((a) => a.name));
+      const hand = handPairsOf(name, rules, axes, mapped);
       const handTargets = new Set(hand.map((h) => h.target));
       const brackets = (await this.bracketsWithBoxes(name, rules, axes)).filter((b) => !handTargets.has(b.name));
       const rows = [];
@@ -1402,7 +1411,8 @@ export class HiveGlyphsAppPanel extends HTMLElement {
           el("div", { class: "hand-rule-row", "data-rule": String(h.index) }, [
             el("span", { class: "label" }, [`${name} → ${h.target}${range ? ` · ${range}` : ""}`]),
             el("span", { class: "note" }, [
-              `Rule ${h.name ? `“${h.name}”` : "without name"}, made by hand: not written into the .glyphs.`,
+              `Rule ${h.name ? `“${h.name}”` : "without name"}, made by hand: not written into the .glyphs.` +
+                (h.openEnd ? " Fontra's editor reads its empty end wrong: there it stops before the end of the axis." : ""),
             ]),
             el(
               "button",

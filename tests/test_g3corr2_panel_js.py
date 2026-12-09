@@ -49,7 +49,11 @@ def test_a_pair_made_by_hand_is_offered_as_a_bracket(page):
     row = page.locator(f"{PANEL} .hand-rule-row")
     assert row.count() == 1
     assert row.locator(".label").inner_text() == "A → A.alt · Weight 650–900"
-    assert "made by hand: not written into the .glyphs" in row.locator(".note").inner_text()
+    note = row.locator(".note").inner_text()
+    assert "made by hand: not written into the .glyphs" in note
+    # Weight has a mapping and the rule's upper end is empty (the defect of
+    # g3-corr2): the row says what Fontra's editor does with it.
+    assert "Fontra's editor reads its empty end wrong" in note
     assert page.locator(f"{PANEL} .bracket-row button.bracket[data-glyph='A.alt']").count() == 0
     button = row.locator("button.make-bracket")
     assert button.is_enabled()
