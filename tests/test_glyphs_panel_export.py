@@ -80,9 +80,13 @@ def panel_data(package) -> dict:
 
 
 def put_back(package, font: dict) -> None:
-    """What the panel changed, into the package (the edits the editor sends)."""
+    """What the panel changed, into the package (the edits the editor sends),
+    then what the server writes after them (the rules follow the brackets'
+    info, ``bracketsync``: audit G3-1)."""
     from fontra.backends import getFileSystemBackend
     from fontra.core.classes import ConditionalSubstitutions, VariableGlyph, structure
+
+    from fontra_hive import bracketsync
 
     async def go():
         backend = getFileSystemBackend(package)
@@ -95,6 +99,7 @@ def put_back(package, font: dict) -> None:
             glyphMap = await backend.getGlyphMap()
             for name in GLYPHS:
                 await backend.putGlyph(name, structure(font["glyphs"][name], VariableGlyph), glyphMap[name])
+            await bracketsync.sync_backend(backend, {REPLACEMENT})
         finally:
             await backend.aclose()
 
