@@ -70,7 +70,7 @@ def test_font_info_keeps_a_designer_to_the_bracket_rules(browser_and_url):  # no
     assert result["onRules"] is False
     assert result["onRulesServerReadOnly"] is True
     assert result["badge"] == "Font settings · ask a manager"
-    assert "BRACKET" in result["title"]
+    assert "Rules are yours" in result["title"] and "Rule processing stays Font settings" in result["title"]
     assert page.errors == []
     page.close()
 

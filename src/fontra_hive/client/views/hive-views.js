@@ -2424,8 +2424,9 @@ export const GLYPH_SETS_CLOSED =
   "Plug-in data · ask a manager: on this project, the project's glyph sets are kept to some people";
 
 // The badge of a view whose domain the project keeps closed to this person
-// (null: none). Font info is font settings, but for its rules of brackets
-// (BRACKET.*), which are the designer's (audit G3-1).
+// (null: none). Font info is font settings, but for its Rules, which are
+// drawing (audit G3-1; Jérémie's decision of 9 Dec 2026: every rule is the
+// designer's, each pair a bracket; the Rule processing stays font settings).
 export function closedDomainBadge(view, capabilities) {
   if (!capabilities?.includes("edit")) return null; // "Read only" says it already
   if (view === "fontinfo" && !capabilities.includes("fontsettings")) {
@@ -2433,7 +2434,8 @@ export function closedDomainBadge(view, capabilities) {
       label: "Font settings · ask a manager",
       title:
         "On this project, the font settings are kept to some people: you can look at them, not change them. " +
-        "The rules of brackets (BRACKET.…) are yours: Rules, their pairs and their ranges.",
+        "Rules are yours: the rules, their ranges and their pairs (each pair is a bracket). " +
+        "Their Rule processing stays Font settings.",
     };
   }
   return null;
@@ -2443,12 +2445,13 @@ export function closedDomainBadge(view, capabilities) {
 export const RULES_PANEL_ID = "conditional-substitutions-panel";
 
 // Font info for a designer to whom the project keeps the font settings
-// closed (audit G3-1, Jérémie's decision of 8 Dec 2026): writable for its
-// zone of the bracket rules only. Fontra has one read-only switch for the
-// whole page (fontController.readOnly): here it is on for every panel but
-// the Rules one. In the Rules panel, what is not a bracket's (the rule
-// processing, the other rules) is refused by the server, which reads what a
-// change writes, and the refusal is said and taken back (installEditGuard).
+// closed (audit G3-1; Jérémie's decisions of 8 and 9 Dec 2026): its Rules
+// panel is writable, whole. Fontra has one read-only switch for the whole
+// page (fontController.readOnly): here it is on for every panel but the
+// Rules one. In the Rules panel, the Rule processing (featureTags) is
+// refused by the server, which reads what a change writes, and so is a
+// rule GlyphsApp cannot write as a bracket; the refusal is said and taken
+// back (installEditGuard).
 // Returns false when there is nothing to do or it is done already.
 export function keepFontInfoToTheBracketRules(controller) {
   const fontController = controller?.fontController;

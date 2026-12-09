@@ -246,62 +246,26 @@ def _effective(rule) -> bool:
     return any(isinstance(v, str) and v for v in substitutions_of(rule).values())
 
 
-def bracket_rules_only(before: dict | None, after: dict | None) -> bool:
-    """True when going from ``before`` to ``after`` (conditional
-    substitutions, as JSON) writes nothing but the rules ``BRACKET.*`` of
-    Hive: their pairs and their ranges. Then the change is the designer's
-    (``edit``), whatever the page that sent it shows.
-
-    - the rule processing (``featureTags``) and every other key: unchanged;
-    - the rules that substitute something and are not ``BRACKET.*``: the
-      same, in the same order (a rule that substitutes nothing, a new one
-      being made, counts for neither);
-    - every pair of a ``BRACKET.*`` rule: ``parent → <parent>.BRACKET.varAltNN``,
-      or one that was there already, or one being typed (no replacement);
-    - no ``BRACKET.*`` rule put ahead of a rule that is not one (their order
-      decides which applies first)."""
+def substitutions_domains(before: dict | None, after: dict | None) -> set:
+    """The domains of going from ``before`` to ``after`` (conditional
+    substitutions, as JSON), read on what is written (Jérémie's decision of
+    9 December 2026, 18 h 12): the rules, their pairs, their ranges, their
+    order are drawing (``edit``): every pair is a bracket; the rule
+    processing (``featureTags``) and any other key stay *Font settings*."""
     before = before if isinstance(before, dict) else {}
     after = after if isinstance(after, dict) else {}
+    domains = set()
     for key in set(before) | set(after):
-        if key == "rules":
+        if (before.get(key) or None) == (after.get(key) or None):
             continue
-        if (before.get(key) or None) != (after.get(key) or None):
-            return False
-    rulesBefore = [r for r in before.get("rules") or []]
-    rulesAfter = [r for r in after.get("rules") or []]
-    if not all(isinstance(r, dict) for r in rulesBefore + rulesAfter):
-        return False
+        domains.add("edit" if key == "rules" else "fontsettings")
+    return domains
 
-    def hand(rules):
-        return [r for r in rules if not is_bracket_rule(r) and _effective(r)]
 
-    if hand(rulesBefore) != hand(rulesAfter):
-        return False
-    known = {
-        (p, v)
-        for r in rulesBefore
-        if is_bracket_rule(r)
-        for p, v in substitutions_of(r).items()
-    }
-    for rule in rulesAfter:
-        if not is_bracket_rule(rule):
-            continue
-        for parent, replacement in substitutions_of(rule).items():
-            if (parent, replacement) in known or replacement == "":
-                continue
-            if not isinstance(replacement, str) or parent_of(replacement) != parent:
-                return False
-
-    def ahead(rules):
-        counts, seen = [], 0
-        for rule in rules:
-            if is_bracket_rule(rule) and _effective(rule):
-                seen += 1
-            elif not is_bracket_rule(rule) and _effective(rule):
-                counts.append(seen)
-        return counts
-
-    return all(a <= b for a, b in zip(ahead(rulesAfter), ahead(rulesBefore)))
+def bracket_rules_only(before: dict | None, after: dict | None) -> bool:
+    """True when going from ``before`` to ``after`` writes nothing but rules
+    (kept for the readers of g3-corr: every rule is drawing now)."""
+    return substitutions_domains(before, after) <= {"edit"}
 
 
 # --- what a change touched -----------------------------------------------------------------

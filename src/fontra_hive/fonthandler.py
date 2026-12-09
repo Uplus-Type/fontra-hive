@@ -17,14 +17,13 @@ changing Fontra:
   person may not write. The check is in ``editIncremental`` and
   ``editFinal``, not in ``scheduleDataWrite``: by then Fontra has already
   applied the change in memory and sent it to the others;
-- **brackets** (audit G3-1): a change of the rules that writes only the
-  rules ``BRACKET.*`` of Hive (their pairs, their ranges) is the
-  designer's (``edit``), read on what it writes
-  (:func:`fontra_hive.bracketsync.bracket_rules_only`); and after each
-  change accepted, the other side of the brackets is brought in line
-  (:func:`fontra_hive.bracketsync.derive`): written in the person's name,
-  in the same commit, sent to every page (the sender's too), never counted
-  against the person's domains;
+- **brackets** (audit G3-1, Jérémie's decisions of 9 December 2026): the
+  rules of conditional substitution are drawing (``edit``), the rule
+  processing stays *Font settings*, read on what a change writes
+  (:func:`fontra_hive.bracketsync.substitutions_domains`); after each change accepted, the other side of the brackets is brought in
+  line (:func:`fontra_hive.bracketsync.derive`): written in the person's
+  name, in the same commit, sent to every page (the sender's too), never
+  counted against the person's domains;
 - **names**: a name with a control character or a line break (a glyph, a
   source, an axis, a kerning group, a key of the custom data) is refused
   there too (:func:`fontra_hive.writedomains.nameWithControlCharacter`);
@@ -210,8 +209,9 @@ class HiveFontHandler(FontHandler):
     async def _domainsOf(self, change, rules: dict | None = None):
         """``(domains, rules before, rules after)``: the domains ``change``
         touches, its part in the conditional substitutions read on what it
-        writes (only rules ``BRACKET.*``: ``edit``; anything else there:
-        *Font settings*). ``rules``: the state it applies to (now, if None)."""
+        writes (the rules: ``edit``, every pair being a bracket; the rule
+        processing and anything else there: *Font settings*). ``rules``: the
+        state it applies to (now, if None)."""
         if change is None:
             return set(), None, None
         pattern = {"conditionalSubstitutions": None}
@@ -226,10 +226,7 @@ class HiveFontHandler(FontHandler):
         except Exception:
             domains.add(FONTSETTINGS)  # not a change of rules this reads: the strict domain
             return domains, before, None
-        if bracketsync.bracket_rules_only(before, after):
-            domains.add(EDIT)
-        else:
-            domains.add(FONTSETTINGS)
+        domains |= bracketsync.substitutions_domains(before, after)
         return domains, before, after
 
     async def _checkBracketsKept(self, before, after) -> None:

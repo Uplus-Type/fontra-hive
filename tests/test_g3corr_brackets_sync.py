@@ -2,9 +2,9 @@
 (g3-corr): the brackets of the GlyphsApp panel and the rules ``BRACKET.*``
 of Font info are kept in line by the server, at each change it accepts;
 making, deleting and changing the range of a bracket are the designer's
-(``edit``), by the panel as by Font info's zone of the bracket rules; the
-rule processing (``featureTags``), the other rules and a change that mixes
-both stay *Font settings*; the panel sends changes of glyphs only, so an
+(``edit``), by the panel as by Font info's Rules; since g3-corr2 every rule
+is (each pair a bracket), and the rule processing (``featureTags``) alone
+stays *Font settings*; the panel sends changes of glyphs only, so an
 undo or a redo never puts back a list of rules of another moment.
 
 Through the server's own handler (HiveFontHandler: guards, sync) on HiveTest
@@ -195,9 +195,9 @@ def test_a_pair_added_in_font_info_makes_the_bracket(tmp_path):
 
 
 def test_a_pair_to_a_name_that_is_no_replacement_gets_the_first_free_one(tmp_path):
-    """A pair ``A → A.alt`` (no glyph) in a rule BRACKET.*: only someone with
-    Font settings may write it; the bracket is made under the first free name,
-    written back into the rule."""
+    """A pair ``A → A.alt`` (no glyph) in a rule: the designer's since
+    g3-corr2 (every pair is a bracket); the bracket is made under the first
+    free name, written back into the rule."""
     package = imported(tmp_path / "p")
 
     async def go():
@@ -206,9 +206,7 @@ def test_a_pair_to_a_name_that_is_no_replacement_gets_the_first_free_one(tmp_pat
             after = copy.deepcopy(before)
             after["rules"][0]["substitutions"]["A"] = "A.alt"
             change, rollback = rules_change(before, after)
-            with pytest.raises(ReadOnlyError, match="Font settings"):
-                await b.edit(change, rollback)  # Mei: not a pair of a bracket
-            await b.edit(change, rollback, who=b.manager)
+            await b.edit(change, rollback)  # Mei, edit only
             assert (await b.pairs())["A"] == [("A.BRACKET.varAlt01", "BRACKET.Weight_600_900")]
             assert "A.alt" not in await b.glyphMap()
 
@@ -232,8 +230,9 @@ def test_the_range_of_a_rule_changed_in_font_info_moves_the_info(tmp_path):
 
 
 def test_font_settings_stay_font_settings(tmp_path):
-    """The rule processing, a rule that is not a bracket's, a change that
-    mixes both: refused to the designer, whatever the page shows."""
+    """g3-corr2: the rule processing alone stays *Font settings*, whatever
+    the page shows; a rule that is not a bracket's yet, a change of the
+    order: the designer's."""
     package = imported(tmp_path / "p")
 
     async def go():
@@ -245,47 +244,38 @@ def test_font_settings_stay_font_settings(tmp_path):
                 await b.edit(tags, back)
             hand = copy.deepcopy(before)
             hand["rules"].append({"name": "alternates", "conditionSets": [{"conditions": [{"name": "Weight", "minValue": 300, "maxValue": 400}]}], "substitutions": {"A": "dollar"}})
-            change, rollback = rules_change(before, hand)
-            with pytest.raises(ReadOnlyError, match="Font settings"):
-                await b.edit(change, rollback)
-            mixed = copy.deepcopy(hand)
-            mixed["rules"][0]["substitutions"]["A"] = "A.BRACKET.varAlt01"
-            change, rollback = rules_change(before, mixed)
-            with pytest.raises(ReadOnlyError, match="Font settings"):
-                await b.edit(change, rollback)
-            # A rule BRACKET.* put ahead of a rule made by hand: Font settings too.
-            await b.edit(*rules_change(before, hand), who=b.manager)
-            ahead = copy.deepcopy(hand)
+            await b.edit(*rules_change(before, hand))  # Mei: a rule of any name
+            now = await b.rules()
+            ahead = copy.deepcopy(now)
             ahead["rules"] = [ahead["rules"][1], ahead["rules"][0]]
-            with pytest.raises(ReadOnlyError, match="Font settings"):
-                await b.edit(*rules_change(hand, ahead))
-            # The manager may.
+            await b.edit(*rules_change(now, ahead))
+            assert [r["name"] for r in (await b.rules())["rules"]] == ["alternates", "BRACKET.Weight_600_900"]
+            # The manager may change the rule processing.
             await b.edit(tags, back, who=b.manager)
             assert (await b.rules())["featureTags"] == ["rclt"]
-            assert await b.glyphMap() == await b.glyphMap()
 
     run(go())
 
 
 def test_bracket_rules_only_reads_what_is_written():
+    """g3-corr2: read on what a change writes, the rules are ``edit`` and
+    the rule processing (any other key) *Font settings*."""
     rule = {"name": "BRACKET.Weight_600_900", "conditionSets": [], "substitutions": {"dollar": DOLLAR}}
     hand = {"name": "x", "conditionSets": [], "substitutions": {"A": "B"}}
     base = {"featureTags": ["rvrn"], "rules": [hand, rule]}
-    ok = copy.deepcopy(base)
-    ok["rules"][1]["substitutions"]["A"] = "A.BRACKET.varAlt03"
-    assert bs.bracket_rules_only(base, ok)
-    being_typed = copy.deepcopy(base)
-    being_typed["rules"][1]["substitutions"]["A"] = ""
-    assert bs.bracket_rules_only(base, being_typed)
-    new_rule = copy.deepcopy(base)
-    new_rule["rules"].append({"name": "", "conditionSets": [{"conditions": []}], "substitutions": {}})
-    assert bs.bracket_rules_only(base, new_rule)  # Font info's "New rule": it substitutes nothing yet
-    renamed = copy.deepcopy(base)
-    renamed["rules"][0]["name"] = "BRACKET.x"
-    assert not bs.bracket_rules_only(base, renamed)  # a rule made by hand passed off as a bracket's
     other = copy.deepcopy(base)
     other["rules"][1]["substitutions"]["A"] = "B"
-    assert not bs.bracket_rules_only(base, other)
+    assert bs.substitutions_domains(base, other) == {wd.EDIT}
+    renamed = copy.deepcopy(base)
+    renamed["rules"][0]["name"] = "BRACKET.x"
+    assert bs.substitutions_domains(base, renamed) == {wd.EDIT}
+    tags = copy.deepcopy(base)
+    tags["featureTags"] = ["rclt"]
+    assert bs.substitutions_domains(base, tags) == {wd.FONTSETTINGS}
+    both = copy.deepcopy(other)
+    both["featureTags"] = ["rclt"]
+    assert bs.substitutions_domains(base, both) == {wd.EDIT, wd.FONTSETTINGS}
+    assert bs.substitutions_domains(base, copy.deepcopy(base)) == set()
 
 
 def test_a_pair_whose_bracket_is_a_component_stays(tmp_path):

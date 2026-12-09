@@ -1,0 +1,236 @@
+"""The rules of conditional substitution are drawing, and their pairs are
+brackets (g3-corr2, Jérémie's decisions of 9 December 2026, 18 h 12 –
+18 h 16; claude/brief-g3-creer-depuis-hive.md § 3):
+
+1. every rule is the designer's (``edit``), by the panel as in Font info's
+   Rules; only the rule processing (``featureTags``) stays *Font settings*,
+   read on what a change writes;
+2. a pair ``glyph → glyph`` is a bracket wherever it comes from: to a name
+   the font does not have, the bracket is made as *Add bracket layer* makes
+   it (the first free ``<parent>.BRACKET.varAltNN``, written back into the
+   rule); to a glyph of the font (``A.alt``), the glyph is left as it is and
+   the bracket holds, at each master of the parent, a component of it; the
+   rule takes the name ``BRACKET.<axis>_<min>_<max>`` of its range, both
+   ends written, and the pairs of one range are grouped, as the import does;
+3. guards, with a sentence, nothing changed: several sets of conditions, a
+   rule GlyphsApp cannot write as one bracket, a target without a source at
+   one of the parent's masters, a range over another bracket of the glyph;
+4. the rules made by hand before are not turned into brackets of
+   themselves: the panel's *Make it a bracket* (the server's
+   ``hiveMakeItABracket``) takes the same way, and the export says they are
+   not written into the ``.glyphs``.
+
+For each decision, the way there and back: Font info → bracket → export
+``.glyphs`` → import again = the same. Through the server's own handler
+(g3corr_bench.py) on HiveTest as the import makes it (Weight: user 300–700,
+design 300–900, a mapping)."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import pathlib
+import sys
+
+import pytest
+
+pytest.importorskip("fontra")
+pytest.importorskip("fontra_glyphs")
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import glyphsdiff  # noqa: E402
+from g3corr_bench import Bench, rules_change, run  # noqa: E402
+from test_glyphs_export import HIVETEST, export_to, imported  # noqa: E402
+
+from fontra_hive import bracketsync as bs  # noqa: E402
+from fontra_hive.fonthandler import ReadOnlyError  # noqa: E402
+
+DOLLAR = "dollar.BRACKET.varAlt01"
+A1 = "A.BRACKET.varAlt01"
+H1 = "H.BRACKET.varAlt01"
+LIGHT, BOLD = "8E2B1C40-0D5A-4C7E-9F10-1A2B3C4D5E01", "8E2B1C40-0D5A-4C7E-9F10-1A2B3C4D5E02"
+
+
+def rule(name, pairs, *conditions, sets=None):
+    """A rule as Font info writes it: ``conditions`` ``(axis, min, max)``,
+    None for an end left empty."""
+    return {
+        "name": name,
+        "conditionSets": sets
+        if sets is not None
+        else [{"conditions": [{"name": a, "minValue": lo, "maxValue": hi} for a, lo, hi in conditions]}],
+        "substitutions": dict(pairs),
+    }
+
+
+TESTRULE = rule("testrule", {"A": "A.alt"}, ("Weight", 650, None))
+
+
+async def add_rules(b, *rules, who=None):
+    """Font info: the rules added at the end, one change (and its undo)."""
+    before = await b.rules()
+    after = copy.deepcopy(before)
+    after["rules"] += [copy.deepcopy(r) for r in rules]
+    await b.edit(*rules_change(before, after), who=who)
+
+
+async def glyph_json(b, name):
+    from fontra.core.classes import unstructure
+
+    found = await b.handler.getGlyph(name)
+    return unstructure(found) if found is not None else None
+
+
+async def add_glyph_like(b, source, name, codePoints=(), keep=None, who=None):
+    """``name``, a copy of ``source`` (``keep``: the masters kept, by source
+    id), made as Fontra makes a glyph."""
+    glyph = await glyph_json(b, source)
+    glyph["name"] = name
+    if keep is not None:
+        glyph["sources"] = [s for s in glyph["sources"] if s.get("locationBase") in keep]
+        glyph["layers"] = {k: v for k, v in glyph["layers"].items() if k in {s["layerName"] for s in glyph["sources"]}}
+    change = {"c": [{"p": ["glyphs"], "f": "=", "a": [name, glyph]}, {"p": ["glyphMap"], "f": "=", "a": [name, list(codePoints)]}]}
+    rollback = {"c": [{"p": ["glyphs"], "f": "d", "a": [name]}, {"p": ["glyphMap"], "f": "d", "a": [name]}]}
+    await b.edit(change, rollback, who=who)
+
+
+def components_of(glyph):
+    return {
+        source["locationBase"]: (
+            [c["name"] for c in glyph["layers"][source["layerName"]]["glyph"].get("components") or []],
+            glyph["layers"][source["layerName"]]["glyph"].get("path"),
+            glyph["layers"][source["layerName"]]["glyph"].get("xAdvance"),
+        )
+        for source in glyph["sources"]
+    }
+
+
+def by_name(rules):
+    return {r["name"]: r for r in rules}
+
+
+def read(package, names):
+    """``(glyphs, conditional substitutions, glyph map)`` of a package, JSON."""
+    from fontra.backends import getFileSystemBackend
+    from fontra.core.classes import unstructure
+
+    async def go():
+        backend = getFileSystemBackend(package)
+        try:
+            glyphMap = await backend.getGlyphMap()
+            glyphs = {n: unstructure(await backend.getGlyph(n)) if n in glyphMap else None for n in names}
+            return glyphs, unstructure(await backend.getConditionalSubstitutions()), dict(glyphMap)
+        finally:
+            await backend.aclose()
+
+    return run(go())
+
+
+def normal(glyph):
+    from fontra.core.classes import VariableGlyph, structure, unstructure
+
+    return unstructure(structure(glyph, VariableGlyph))
+
+
+def round_trip(tmp_path, package, names, tag="rt"):
+    """Export to Glyphs, import what it wrote, export again: ``(report,
+    (glyphs, substitutions, glyph map) before, the same read back, the
+    file, the second file)``."""
+    out = tmp_path / f"{tag}.glyphs"
+    report = export_to(package, out)
+    before = read(package, names)
+    again = imported(tmp_path / f"{tag}-again", source=out, name="HiveTest.glyphs")
+    after = read(again, names)
+    out2 = tmp_path / f"{tag}-2.glyphs"
+    export_to(again, out2)
+    return report, before, after, out, out2
+
+
+def same_rules(a, b):
+    """The same rules, the same feature (the order of the rules aside: the
+    import makes them in the order of the glyphs)."""
+    key = lambda r: r["name"]  # noqa: E731
+    assert a["featureTags"] == b["featureTags"]
+    assert sorted(a["rules"], key=key) == sorted(b["rules"], key=key)
+
+
+def same_bracket(made, back):
+    made, back = normal(made), normal(back)
+    order = lambda sources: sorted(sources, key=lambda s: s["layerName"])  # noqa: E731
+    assert order(back["sources"]) == order(made["sources"])
+    assert back["layers"] == made["layers"]
+    a, b = made["customData"][bs.BRACKET], back["customData"][bs.BRACKET]
+    assert (a["parent"], a["axisRules"]) == (b["parent"], b["axisRules"])
+
+
+def bracket_layers(path, glyphName):
+    raw = next(g for g in glyphsdiff.load(path)["glyphs"] if g["glyphname"] == glyphName)
+    return [L for L in raw.get("layers") or [] if "axisRules" in (L.get("attr") or {})]
+
+
+# --- 1. every rule is drawing; the rule processing stays Font settings ----------------------
+
+
+def test_d1_every_rule_is_the_designers_the_rule_processing_stays_font_settings(tmp_path):
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            # Font info's New rule, its name and range, then its pair: Ana
+            # (edit only), whatever the rule's name.
+            await add_rules(b, rule("", {}, sets=[{"conditions": []}]))
+            before = await b.rules()
+            ranged = copy.deepcopy(before)
+            ranged["rules"][-1]["name"] = "BRACKET.Weight_300_400"
+            ranged["rules"][-1]["conditionSets"][0]["conditions"] = [{"name": "Weight", "minValue": 300, "maxValue": 400}]
+            await b.edit(*rules_change(before, ranged))
+            paired = copy.deepcopy(ranged)
+            paired["rules"][-1]["substitutions"] = {"A": A1}
+            await b.edit(*rules_change(ranged, paired))
+            assert (await b.pairs())["A"] == [(A1, "BRACKET.Weight_300_400")]
+            assert A1 in await b.glyphMap()
+            # The order of the rules: drawing too.
+            now = await b.rules()
+            moved = copy.deepcopy(now)
+            moved["rules"].reverse()
+            await b.edit(*rules_change(now, moved))
+            assert [r["name"] for r in (await b.rules())["rules"]] == ["BRACKET.Weight_300_400", "BRACKET.Weight_600_900"]
+            # The rule processing: Font settings, alone or with rules.
+            now = await b.rules()
+            tags = {"p": ["conditionalSubstitutions"], "f": "=", "a": ["featureTags", ["rclt"]]}
+            back = {"p": ["conditionalSubstitutions"], "f": "=", "a": ["featureTags", now["featureTags"]]}
+            with pytest.raises(ReadOnlyError, match="Font settings"):
+                await b.edit(tags, back)
+            mixed = copy.deepcopy(now)
+            mixed["featureTags"] = ["rclt"]
+            mixed["rules"].reverse()
+            mixedChange = {"p": [], "f": "=", "a": ["conditionalSubstitutions", mixed]}
+            mixedBack = {"p": [], "f": "=", "a": ["conditionalSubstitutions", now]}
+            with pytest.raises(ReadOnlyError, match="Font settings"):
+                await b.edit(mixedChange, mixedBack)
+            assert await b.rules() == now
+            await b.edit(tags, back, who=b.manager)  # Zoé, Font settings
+            assert (await b.rules())["featureTags"] == ["rclt"]
+            await b.edit(back, tags, who=b.manager)
+
+    run(go())
+
+
+def test_d1_round_trip(tmp_path):
+    """A rule written by the designer in Font info: its bracket, exported,
+    imported again: the same."""
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            await add_rules(b, rule("BRACKET.Weight_300_400", {"A": A1}, ("Weight", 300, 400)))
+            return await b.rules()
+
+    rules = run(go())
+    assert by_name(rules["rules"])["BRACKET.Weight_300_400"]["substitutions"] == {"A": A1}
+    report, (glyphs, subs, _), (glyphs2, subs2, _), out, out2 = round_trip(tmp_path, package, [A1, "A"])
+    assert not [p for p in report.problems if A1 in p or "by hand" in p], report.problems
+    assert [L["attr"]["axisRules"] for L in bracket_layers(out, "A")] == [[{"max": 400}]] * 2
+    same_rules(subs, subs2)
+    same_bracket(glyphs[A1], glyphs2[A1])
+    assert out2.read_bytes() == out.read_bytes()
