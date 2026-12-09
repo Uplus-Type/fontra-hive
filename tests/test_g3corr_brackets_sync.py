@@ -232,7 +232,7 @@ def test_the_range_of_a_rule_changed_in_font_info_moves_the_info(tmp_path):
 def test_font_settings_stay_font_settings(tmp_path):
     """g3-corr2: the rule processing alone stays *Font settings*, whatever
     the page shows; a rule that is not a bracket's yet, a change of the
-    order: the designer's."""
+    order: the designer's (its pairs become brackets)."""
     package = imported(tmp_path / "p")
 
     async def go():
@@ -244,12 +244,13 @@ def test_font_settings_stay_font_settings(tmp_path):
                 await b.edit(tags, back)
             hand = copy.deepcopy(before)
             hand["rules"].append({"name": "alternates", "conditionSets": [{"conditions": [{"name": "Weight", "minValue": 300, "maxValue": 400}]}], "substitutions": {"A": "dollar"}})
-            await b.edit(*rules_change(before, hand))  # Mei: a rule of any name
+            await b.edit(*rules_change(before, hand))  # Mei: a pair to dollar, a bracket of components
+            assert (await b.pairs())["A"] == [("A.BRACKET.varAlt01", "BRACKET.Weight_300_400")]
             now = await b.rules()
             ahead = copy.deepcopy(now)
             ahead["rules"] = [ahead["rules"][1], ahead["rules"][0]]
             await b.edit(*rules_change(now, ahead))
-            assert [r["name"] for r in (await b.rules())["rules"]] == ["alternates", "BRACKET.Weight_600_900"]
+            assert [r["name"] for r in (await b.rules())["rules"]] == ["BRACKET.Weight_300_400", "BRACKET.Weight_600_900"]
             # The manager may change the rule processing.
             await b.edit(tags, back, who=b.manager)
             assert (await b.rules())["featureTags"] == ["rclt"]
@@ -276,6 +277,10 @@ def test_bracket_rules_only_reads_what_is_written():
     both["featureTags"] = ["rclt"]
     assert bs.substitutions_domains(base, both) == {wd.EDIT, wd.FONTSETTINGS}
     assert bs.substitutions_domains(base, copy.deepcopy(base)) == set()
+    moved = copy.deepcopy(base)
+    moved["rules"].reverse()
+    assert bs.touched_rules(base["rules"], moved["rules"]) == []
+    assert bs.touched_rules(base["rules"], other["rules"]) == [1]
 
 
 def test_a_pair_whose_bracket_is_a_component_stays(tmp_path):

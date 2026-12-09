@@ -224,11 +224,12 @@ def info_with_box(info: dict, box: dict, axes) -> dict:
 
 
 def bracket_pairs(rules, axes) -> dict:
-    """``{(parent, replacement): range}`` of the rules ``BRACKET.*`` (a pair
-    with an empty replacement, one being typed, left out)."""
+    """``{(parent, replacement): range}`` of the rules (every rule: each pair
+    is a bracket, g3-corr2; a pair with an empty replacement, one being
+    typed, left out)."""
     found = {}
     for rule in rules or []:
-        if not is_bracket_rule(rule):
+        if not isinstance(rule, dict):
             continue
         box = rule_box(rule, axes)
         for parent, replacement in substitutions_of(rule).items():
@@ -266,6 +267,40 @@ def bracket_rules_only(before: dict | None, after: dict | None) -> bool:
     """True when going from ``before`` to ``after`` writes nothing but rules
     (kept for the readers of g3-corr: every rule is drawing now)."""
     return substitutions_domains(before, after) <= {"edit"}
+
+
+def _content(rule) -> str:
+    import json
+
+    return json.dumps(rule, sort_keys=True, default=str)
+
+
+def touched_rules(before, after) -> list:
+    """The indices of the rules of ``after`` that ``before`` does not have
+    as they are (a rule added, its name, range or pairs changed); a rule
+    only moved is not touched."""
+    left: dict = {}
+    for rule in before or []:
+        key = _content(rule)
+        left[key] = left.get(key, 0) + 1
+    found = []
+    for index, rule in enumerate(after or []):
+        key = _content(rule)
+        if left.get(key):
+            left[key] -= 1
+        else:
+            found.append(index)
+    return found
+
+
+def effective_pairs(rule) -> list:
+    """``[(parent, replacement)]`` of a rule, the pairs being typed (no
+    replacement yet) left out."""
+    return [
+        (p, v)
+        for p, v in substitutions_of(rule).items()
+        if isinstance(p, str) and p and isinstance(v, str) and v
+    ]
 
 
 # --- what a change touched -----------------------------------------------------------------
@@ -378,6 +413,103 @@ def bracket_glyph(name: str, parent: str, parentGlyph: dict, sources: dict, box:
     }
 
 
+def _get(obj, key, default=None):
+    return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+
+
+def master_source(glyph: dict | None, sourceId: str, fontSource=None) -> dict | None:
+    """The source of ``glyph`` at the master ``sourceId``: based on it with
+    no location of its own (as Fontra and the import make them), or, for a
+    glyph whose sources carry a location, the one at the master's place."""
+    sources = (glyph or {}).get("sources") or []
+    for source in sources:
+        if source.get("locationBase") == sourceId and not source.get("location"):
+            return source
+    where = _get(fontSource, "location") if fontSource is not None else None
+    if where:
+        for source in sources:
+            if not source.get("locationBase") and source.get("location") and all(
+                abs((source["location"].get(k, v)) - v) <= EPSILON for k, v in where.items()
+            ):
+                return source
+    return None
+
+
+def parent_masters(parentGlyph: dict | None, sources: dict) -> list:
+    """``[(sourceId, parent's source)]``: the masters (not sparse) where the
+    parent has a source with a layer, in the font's order: those a bracket
+    copies."""
+    found = []
+    layers = (parentGlyph or {}).get("layers") or {}
+    for sourceId, fontSource in sources.items():
+        if _get(fontSource, "isSparse", False):
+            continue
+        master = master_source(parentGlyph, sourceId, fontSource)
+        if master is not None and master.get("layerName") in layers:
+            found.append((sourceId, master))
+    return found
+
+
+def missing_masters(parentGlyph: dict | None, targetGlyph: dict | None, sources: dict) -> list:
+    """The masters' names where the parent has a source and ``targetGlyph``
+    has none (with a layer): a bracket of components of the target needs one
+    at each."""
+    missing = []
+    layers = (targetGlyph or {}).get("layers") or {}
+    for sourceId, _ in parent_masters(parentGlyph, sources):
+        found = master_source(targetGlyph, sourceId, sources[sourceId])
+        if found is None or found.get("layerName") not in layers:
+            missing.append(_get(sources[sourceId], "name") or sourceId)
+    return missing
+
+
+def component_glyph(name, parent, parentGlyph, target, targetGlyph, sources, box, axes, newId=new_layer_id):
+    """The bracket made for a pair ``parent → target`` whose target is a
+    glyph of the font (Jérémie's decision of 9 December 2026): the target is
+    left as it is (its name, its uses); the bracket ``name`` has, at each
+    master of the parent, a source whose layer holds only a component of the
+    target (the target's advance at that master). None when the target has
+    no source at one of the parent's masters (:func:`missing_masters`)."""
+    from fontra.core.classes import Component, StaticGlyph, unstructure
+
+    newSources, layers = [], {}
+    targetLayers = (targetGlyph or {}).get("layers") or {}
+    for sourceId, master in parent_masters(parentGlyph, sources):
+        found = master_source(targetGlyph, sourceId, sources[sourceId])
+        layer = targetLayers.get(found.get("layerName")) if found else None
+        if layer is None:
+            return None
+        drawn = layer.get("glyph") or {}
+        static = StaticGlyph(xAdvance=drawn.get("xAdvance"), components=[Component(name=target)])
+        if drawn.get("yAdvance") is not None:
+            static.yAdvance = drawn["yAdvance"]
+        if drawn.get("verticalOrigin") is not None:
+            static.verticalOrigin = drawn["verticalOrigin"]
+        layerId = newId()
+        customData = {}
+        status = (master.get("customData") or {}).get(STATUS)
+        if status is not None:
+            customData[STATUS] = status
+        newSources.append(
+            {"name": "", "layerName": layerId, "location": {}, "locationBase": sourceId, "inactive": False, "customData": customData}
+        )
+        layers[layerId] = {"glyph": unstructure(static), "customData": {GLYPHS_LAYER_ID: layerId}}
+    if not newSources:
+        return None
+    info = info_with_box({"parent": parent, "layers": [], "implicit": []}, box, axes)
+    return {
+        "name": name,
+        "axes": copy.deepcopy((parentGlyph or {}).get("axes") or []),
+        "sources": newSources,
+        "layers": layers,
+        "customData": {BRACKET: info},
+    }
+
+
+def is_bracket_of(name, parent, info) -> bool:
+    return isinstance(info, dict) and info.get("parent") == parent and parent_of(name) == parent
+
+
 class Plan:
     """The edits :func:`derive` decides, turned into one change of Fontra's
     shape by :meth:`change`."""
@@ -454,12 +586,15 @@ class Plan:
         return {"c": changes} if changes else None
 
 
-async def derive(font: Font, touched, rulesBefore=None, rulesAfter=None) -> dict | None:
+async def derive(font: Font, touched, rulesBefore=None, rulesAfter=None, touchedRules=None) -> dict | None:
     """The change that brings the other side of the brackets in line, after
     a change accepted: ``touched`` (:func:`touched_brackets`, the glyphs
     made, deleted or whose info changed; None in it: all of them), and,
     when the rules changed, ``rulesBefore`` and ``rulesAfter`` (JSON). The
-    font is read after the change. None: nothing to do."""
+    font is read after the change. ``touchedRules``: ``[(index, parent or
+    None)]``, the rules whose pairs become brackets (default: the rules the
+    change wrote, :func:`touched_rules`; *Make it a bracket*: one pair).
+    None: nothing to do."""
     plan = Plan(font)
     axes = font.axes
     glyphMap = font.glyphMap
@@ -472,38 +607,44 @@ async def derive(font: Font, touched, rulesBefore=None, rulesAfter=None) -> dict
     def can_parent(parent):
         return isinstance(parent, str) and parent in glyphMap and BRACKET_INFIX not in parent
 
-    # The rules side: a rule BRACKET.* changed in Font info.
-    if rulesBefore is not None and rulesAfter is not None:
-        before, after = bracket_pairs(rulesBefore, axes), bracket_pairs(rulesAfter, axes)
-        for (parent, replacement), box in after.items():
-            if (parent, replacement) in before and same_box(before[(parent, replacement)], box):
-                continue
-            if box is None or not box:
-                continue
-            if replacement in plan.names():
-                glyph, info = await info_of(replacement)
-                if info is not None and info.get("parent") == parent and parent_of(replacement) == parent:
-                    if not same_box(info_box(info, axes), box):
-                        plan.infos[replacement] = info_with_box(info, box, axes)
-                continue  # an existing glyph that is not its bracket: a rule made by hand
-            if (parent, replacement) in before or not can_parent(parent):
-                continue
-            name = replacement
-            if parent_of(replacement) != parent:
-                name = first_free_name(parent, plan.names())
-            parentGlyph = await font.glyph(parent)
-            made = bracket_glyph(name, parent, parentGlyph or {}, font.sources, box, axes)
+    async def bracket_for(parent, target, box):
+        """The bracket of ``parent → target`` over ``box`` (Jérémie's
+        decision of 9 December 2026, 18 h 14): its name, made or found."""
+        names = plan.names()
+        if target in names and target not in plan.created:
+            glyph, info = await info_of(target)
+            if is_bracket_of(target, parent, info):
+                if not same_box(info_box(info, axes), box):
+                    plan.infos[target] = info_with_box(info, box, axes)
+                return target
+            if parent_of(target) == parent and info is None:
+                # A glyph named as the parent's bracket, without its info: it
+                # is the bracket (it has a source at each master: the guard).
+                plan.infos[target] = info_with_box({"parent": parent, "layers": [], "implicit": []}, box, axes)
+                return target
+            # A glyph of the font (A.alt): left as it is; the bracket holds
+            # a component of it, at each master of the parent.
+            name = first_free_name(parent, names)
+            made = component_glyph(name, parent, await font.glyph(parent), target, glyph, font.sources, box, axes)
+            if made is None:
+                plan.said.append(f"{target} has no source at a master of {parent}: no bracket made")
+                return None
+        else:
+            name = target if parent_of(target) == parent and target not in names else first_free_name(parent, names)
+            made = bracket_glyph(name, parent, await font.glyph(parent) or {}, font.sources, box, axes)
             if made is None:
                 plan.said.append(f"{parent} has no layer at a master to copy: no bracket made")
-                continue
-            plan.created[name] = made
-            if name != replacement:
-                for rule in plan.rules:
-                    if is_bracket_rule(rule) and substitutions_of(rule).get(parent) == replacement:
-                        rule["substitutions"] = dict(substitutions_of(rule), **{parent: name})
-            if parent in plan.skip:
-                plan.to_skip(name, True)
-                plan.remove_pair(parent, name)
+                return None
+        plan.created[name] = made
+        return name
+
+    # The rules side: rules written in Font info, or one pair to make a
+    # bracket of (the panel's Make it a bracket).
+    if rulesBefore is not None and rulesAfter is not None:
+        if touchedRules is None:
+            touchedRules = [(index, None) for index in touched_rules(rulesBefore, rulesAfter)]
+        # A pair taken out deletes its bracket (first: its name is free again).
+        before, after = bracket_pairs(rulesBefore, axes), bracket_pairs(rulesAfter, axes)
         for (parent, replacement) in before:
             if (parent, replacement) in after:
                 continue
@@ -512,10 +653,70 @@ async def derive(font: Font, touched, rulesBefore=None, rulesAfter=None) -> dict
             if replacement not in glyphMap:
                 continue
             glyph, info = await info_of(replacement)
-            if info is None or info.get("parent") != parent or parent_of(replacement) != parent:
+            if not is_bracket_of(replacement, parent, info):
                 continue
             plan.deleted.append(replacement)
             plan.to_skip(replacement, False)
+
+        whole, moved, emptied = [], [], set()
+        for index, only in touchedRules:
+            if not (isinstance(index, int) and 0 <= index < len(plan.rules)):
+                continue
+            rule = plan.rules[index]
+            pairs = [(p, v) for p, v in effective_pairs(rule) if only is None or p == only]
+            box = rule_box(rule, axes)
+            if not pairs or not box:
+                continue
+            subs = dict(substitutions_of(rule))
+            for parent, target in pairs:
+                if not can_parent(parent):
+                    continue
+                name = await bracket_for(parent, target, box)
+                if name is None:
+                    continue
+                if parent in plan.skip:
+                    # A parent not exported has no rule (as the import does).
+                    plan.to_skip(name, True)
+                    subs.pop(parent, None)
+                elif only is None:
+                    subs[parent] = name
+                else:
+                    subs.pop(parent, None)
+                    moved.append((parent, name, box))
+            if only is None:
+                # The rule of a range: its name, both ends written (in design
+                # coordinates: Fontra reads an empty end wrong, g3-corr2).
+                made = new_rule(box, axes, subs)
+                rule.clear()
+                rule.update(made)
+                whole.append(index)
+            else:
+                rule["substitutions"] = subs
+            if not subs:
+                emptied.add(index)
+        # The pairs of one range in one rule, as the import makes them.
+        for index in whole:
+            rule = plan.rules[index]
+            if index in emptied:
+                continue
+            box = rule_box(rule, axes)
+            for other, into in enumerate(plan.rules):
+                if other == index or other in emptied or not is_bracket_rule(into):
+                    continue
+                if not same_box(rule_box(into, axes), box):
+                    continue
+                subs, intoSubs = substitutions_of(rule), substitutions_of(into)
+                if set(subs) & set(intoSubs):
+                    continue
+                first, second = (into, rule) if other < index else (rule, into)
+                first["substitutions"] = dict(substitutions_of(first), **substitutions_of(second))
+                second["substitutions"] = {}
+                emptied.add(other if first is rule else index)
+                break
+        plan.rules = [r for i, r in enumerate(plan.rules) if i not in emptied]
+        for parent, name, box in moved:
+            plan.place_pair(parent, name, box)
+
 
     # The glyphs side: a bracket made, deleted, or its info changed.
     names = set(touched or ())

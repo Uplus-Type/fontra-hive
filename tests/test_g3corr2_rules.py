@@ -234,3 +234,115 @@ def test_d1_round_trip(tmp_path):
     same_rules(subs, subs2)
     same_bracket(glyphs[A1], glyphs2[A1])
     assert out2.read_bytes() == out.read_bytes()
+
+
+# --- 2. a pair is a bracket ---------------------------------------------------------------
+
+
+def test_d2_a_pair_to_a_new_name_is_made_as_add_bracket_layer(tmp_path):
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            await add_rules(b, rule("new", {"A": "A.new"}, ("Weight", 650, None)))
+            rules = (await b.rules())["rules"]
+            made = await glyph_json(b, A1)
+            parent = await glyph_json(b, "A")
+            return rules, made, parent, await b.glyphMap(), await b.axes()
+
+    rules, made, parent, glyphMap, axes = run(go())
+    assert "A.new" not in glyphMap
+    assert by_name(rules)["BRACKET.Weight_650_900"] == rule("BRACKET.Weight_650_900", {"A": A1}, ("Weight", 650, 900))
+    assert bs.info_box(made["customData"][bs.BRACKET], axes) == {"Weight": (650, 900)}
+    masters = {s["locationBase"]: parent["layers"][s["layerName"]]["glyph"] for s in parent["sources"] if s.get("locationBase")}
+    copied = {s["locationBase"]: made["layers"][s["layerName"]]["glyph"] for s in made["sources"]}
+    assert copied == masters  # a copy of each master, as Add bracket layer
+
+
+def test_d2_a_pair_to_a_glyph_of_the_font_keeps_it_and_makes_a_bracket_of_components(tmp_path):
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            await add_glyph_like(b, "A", "A.alt", codePoints=[0xE000])
+            alt = await glyph_json(b, "A.alt")
+            await add_rules(b, copy.deepcopy(TESTRULE))
+            # The same glyph for another parent, another range.
+            await add_rules(b, rule("H too", {"H": "A.alt"}, ("Weight", None, 400)))
+            return (
+                alt,
+                await glyph_json(b, "A.alt"),
+                await glyph_json(b, A1),
+                await glyph_json(b, H1),
+                await b.rules(),
+                await b.glyphMap(),
+            )
+
+    alt, altAfter, a1, h1, rules, glyphMap = run(go())
+    assert altAfter == alt and glyphMap["A.alt"] == [0xE000]  # neither renamed nor moved
+    widths = {s["locationBase"]: alt["layers"][s["layerName"]]["glyph"]["xAdvance"] for s in alt["sources"]}
+    for made in (a1, h1):
+        assert {k: (c, w) for k, (c, _, w) in components_of(made).items()} == {
+            k: (["A.alt"], widths[k]) for k in (LIGHT, BOLD)
+        }
+        assert all(not (p or {}).get("coordinates") for _, p, _ in components_of(made).values())
+    named = by_name(rules["rules"])
+    assert named["BRACKET.Weight_650_900"]["substitutions"] == {"A": A1}
+    assert named["BRACKET.Weight_300_400"]["substitutions"] == {"H": H1}
+    assert "testrule" not in named and "H too" not in named
+
+
+def test_d2_the_pairs_of_one_range_are_grouped(tmp_path):
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            await add_rules(b, rule("one", {"A": "A.x"}, ("Weight", 650, None)))
+            await add_rules(b, rule("two", {"H": "H.x"}, ("Weight", 650, 900)))
+            # A pair over dollar's range joins dollar's rule.
+            await add_rules(b, rule("three", {"n": "n.x"}, ("Weight", 600, None)))
+            return (await b.rules())["rules"]
+
+    rules = run(go())
+    assert [r["name"] for r in rules] == ["BRACKET.Weight_600_900", "BRACKET.Weight_650_900"]
+    assert rules[0]["substitutions"] == {"dollar": DOLLAR, "n": "n.BRACKET.varAlt01"}
+    assert rules[1]["substitutions"] == {"A": A1, "H": H1}
+
+
+def test_d2_round_trip_a_glyph_of_the_font(tmp_path):
+    """A → A.alt from Font info: in the .glyphs, A's bracket layers hold a
+    component of A.alt; imported again, the same bracket, the same rule,
+    A.alt as it was; exported again, the same file."""
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            await add_glyph_like(b, "A", "A.alt")
+            await add_rules(b, copy.deepcopy(TESTRULE))
+
+    run(go())
+    report, (glyphs, subs, _), (glyphs2, subs2, map2), out, out2 = round_trip(tmp_path, package, [A1, "A.alt", "A"])
+    assert not [p for p in report.problems if A1 in p or "by hand" in p], report.problems
+    layers = bracket_layers(out, "A")
+    assert len(layers) == 2
+    assert all([c.get("ref") or c.get("name") for c in L.get("shapes") or []] == ["A.alt"] for L in layers), layers
+    assert [L["attr"]["axisRules"] for L in layers] == [[{"min": 650}]] * 2
+    same_rules(subs, subs2)
+    same_bracket(glyphs[A1], glyphs2[A1])
+    assert normal(glyphs2["A.alt"])["layers"] == normal(glyphs["A.alt"])["layers"]
+    assert out2.read_bytes() == out.read_bytes()
+
+
+def test_d2_round_trip_a_new_name(tmp_path):
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            await add_rules(b, rule("new", {"H": "H.wide"}, ("Weight", 700, 800)))
+
+    run(go())
+    report, (glyphs, subs, _), (glyphs2, subs2, _), out, out2 = round_trip(tmp_path, package, [H1])
+    assert [L["attr"]["axisRules"] for L in bracket_layers(out, "H")] == [[{"min": 700, "max": 800}]] * 2
+    same_rules(subs, subs2)
+    same_bracket(glyphs[H1], glyphs2[H1])
+    assert out2.read_bytes() == out.read_bytes()
