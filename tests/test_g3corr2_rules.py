@@ -346,3 +346,64 @@ def test_d2_round_trip_a_new_name(tmp_path):
     same_rules(subs, subs2)
     same_bracket(glyphs[H1], glyphs2[H1])
     assert out2.read_bytes() == out.read_bytes()
+
+
+# --- 3. the guards ----------------------------------------------------------------------------
+
+
+GUARDED = [
+    (
+        "two sets",
+        rule("two", {"A": "A.x"}, sets=[
+            {"conditions": [{"name": "Weight", "minValue": 300, "maxValue": 400}]},
+            {"conditions": [{"name": "Weight", "minValue": 800, "maxValue": 900}]},
+        ]),
+        "2 sets of conditions",
+    ),
+    ("no range", rule("free", {"A": "A.x"}, sets=[{"conditions": []}]), "has no range"),
+    ("whole axis", rule("whole", {"A": "A.x"}, ("Weight", None, None)), "has no range"),
+    ("no such axis", rule("width", {"A": "A.x"}, ("Width", 50, 75)), "Width is not an axis of the font"),
+    ("empty", rule("empty", {"A": "A.x"}, ("Weight", 800, 700)), "is empty"),
+    ("a master missing", rule("light only", {"A": "A.lightonly"}, ("Weight", 650, None)), "has no source at Bold"),
+    ("overlap", rule("over", {"dollar": "dollar.x"}, ("Weight", 700, 800)), "has a bracket over that range already"),
+    ("from a bracket", rule("bracket", {DOLLAR: "x"}, ("Weight", 300, 400)), "is a bracket glyph"),
+    ("no such glyph", rule("ghost", {"ghost": "ghost.x"}, ("Weight", 300, 400)), "has no glyph ghost"),
+]
+
+
+@pytest.mark.parametrize("case, written, said", GUARDED, ids=[c[0] for c in GUARDED])
+def test_d3_the_guards_say_why_and_change_nothing(tmp_path, case, written, said):
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            await add_glyph_like(b, "A", "A.lightonly", keep={LIGHT})
+            rules, glyphMap = await b.rules(), await b.glyphMap()
+            with pytest.raises(ReadOnlyError, match=said):
+                await add_rules(b, written)
+            with pytest.raises(ReadOnlyError, match=said):
+                await add_rules(b, written, who=b.manager)  # whoever writes it
+            assert await b.rules() == rules
+            assert await b.glyphMap() == glyphMap
+
+    run(go())
+
+
+def test_d3_round_trip(tmp_path):
+    """Refused, nothing changed: the export is HiveTest itself, and so is
+    its import exported again."""
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            await add_glyph_like(b, "A", "A.lightonly", keep={LIGHT})
+            for _, written, said in GUARDED:
+                with pytest.raises(ReadOnlyError, match=said):
+                    await add_rules(b, written)
+            await b.edit(*await b.unbracket("A.lightonly"))  # the glyph of the test, deleted
+
+    run(go())
+    report, (_, subs, _), (_, subs2, _), out, out2 = round_trip(tmp_path, package, [])
+    assert out.read_bytes() == HIVETEST.read_bytes()
+    same_rules(subs, subs2)
+    assert out2.read_bytes() == out.read_bytes()

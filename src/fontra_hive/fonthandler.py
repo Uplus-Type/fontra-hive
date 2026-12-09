@@ -20,7 +20,10 @@ changing Fontra:
 - **brackets** (audit G3-1, Jérémie's decisions of 9 December 2026): the
   rules of conditional substitution are drawing (``edit``), the rule
   processing stays *Font settings*, read on what a change writes
-  (:func:`fontra_hive.bracketsync.substitutions_domains`); after each change accepted, the other side of the brackets is brought in
+  (:func:`fontra_hive.bracketsync.substitutions_domains`); every pair a
+  change writes is a bracket, and a rule GlyphsApp cannot write as one is
+  refused with a sentence (:func:`fontra_hive.bracketsync.rules_refusal`);
+  after each change accepted, the other side of the brackets is brought in
   line (:func:`fontra_hive.bracketsync.derive`): written in the person's
   name, in the same commit, sent to every page (the sender's too), never
   counted against the person's domains;
@@ -251,6 +254,23 @@ class HiveFontHandler(FontHandler):
                     "its pair stays in the rule"
                 )
 
+    async def _checkRules(self, before, after) -> None:
+        """The guards of the rules a change writes (Jérémie's decision of
+        9 December 2026): a rule GlyphsApp cannot write as one bracket, a
+        pair to a glyph without a source at one of the parent's masters, a
+        range over another bracket of the glyph: refused with a sentence,
+        nothing changed."""
+        if before is None or after is None:
+            return
+        rulesBefore, rulesAfter = before.get("rules") or [], after.get("rules") or []
+        touched = [(index, None) for index in bracketsync.touched_rules(rulesBefore, rulesAfter)]
+        if not touched:
+            return
+        font = await bracketsync.font_of_handler(self)
+        refusal = await bracketsync.rules_refusal(font, rulesAfter, touched)
+        if refusal:
+            raise ReadOnlyError(refusal)
+
     async def _syncBrackets(self, change, before, after, connection) -> None:
         """The other side of the brackets, after ``change`` was accepted and
         applied: written as the person's edit (same author, same commit),
@@ -293,6 +313,7 @@ class HiveFontHandler(FontHandler):
         # The new names only: the rollback may hold an old name being fixed.
         self._checkNames(finalChange)
         await self._checkBracketsKept(before, after)
+        await self._checkRules(before, after)
         await super().editFinal(
             finalChange, rollbackChange, editLabel, broadcast, connection=connection
         )

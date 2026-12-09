@@ -22,17 +22,28 @@ the person's name, in the same commit:
   the end if none has that range), leaves the others; deleted, its pair
   leaves; a parent not exported has no rule (the bracket joins the list of
   glyphs not exported, as the import does);
-- a rule ``BRACKET.*`` changed in Font info: a pair taken out deletes its
-  bracket (the glyph and its sources); a pair added makes the bracket in the
-  parent, as *Add bracket layer* does (a copy of each master; the name
-  given when it is one of the parent's replacements and free, else the first
-  free one, written back into the rule); a range changed moves the info.
+- rules written in Font info (Jérémie's decisions of 9 December 2026,
+  18 h 12 – 18 h 16): every pair ``glyph → glyph`` is a bracket, wherever
+  it comes from. To a name the font does not have, the bracket is made as
+  *Add bracket layer* makes it (a copy of each master, the info; the name
+  given when it is one of the parent's replacements and free, else the
+  first free one, written back into the rule); to a glyph of the font
+  (``A.alt``), that glyph is left as it is (its name, its uses) and the
+  bracket ``<parent>.BRACKET.varAltNN`` holds, at each master of the parent,
+  a component of it (:func:`component_glyph`). The rule takes the name
+  ``BRACKET.<axis>_<min>_<max>`` of its range, both ends written in design
+  coordinates (Fontra's editor reads an empty end wrong on an axis with a
+  mapping), and the pairs of one range are grouped, as the import does. A
+  pair taken out deletes its bracket; a range changed moves the info.
 
-A change in Font info that writes only rules ``BRACKET.*`` (their pairs,
-their ranges) is the designer's (``edit``): :func:`bracket_rules_only`. The
-rule processing (``featureTags``), the other rules, a change that mixes both
-stay *Font settings*. Rules made by hand are never turned into brackets
-(§ 3: no conversion guessed).
+A change of the rules is the designer's (``edit``); the rule processing
+(``featureTags``) stays *Font settings*: :func:`substitutions_domains`. A
+rule GlyphsApp cannot write as one bracket, a pair to a glyph without a
+source at one of the parent's masters, a range over another bracket of the
+glyph are refused with a sentence, nothing changed: :func:`rules_refusal`.
+The rules made by hand before are not turned into brackets of themselves:
+only the rules a change writes are (:func:`touched_rules`), or one pair the
+panel's *Make it a bracket* names.
 
 Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 """
@@ -303,6 +314,23 @@ def effective_pairs(rule) -> list:
     ]
 
 
+def boxes_overlap(a: dict, b: dict, axes) -> bool:
+    """Two ranges that share more than a border (an axis a range does not
+    narrow is the whole axis)."""
+    for name, lo, hi in axes:
+        a0, a1 = a.get(name, (lo, hi))
+        b0, b1 = b.get(name, (lo, hi))
+        if min(a1, b1) - max(a0, b0) <= EPSILON:
+            return False
+    return True
+
+
+def range_words(box: dict, axes) -> str:
+    return "; ".join(
+        f"{name} {_number(box[name][0])}–{_number(box[name][1])}" for name, _, _ in axes if name in box
+    )
+
+
 # --- what a change touched -----------------------------------------------------------------
 
 _KEYED = ("=", "d")
@@ -508,6 +536,96 @@ def component_glyph(name, parent, parentGlyph, target, targetGlyph, sources, box
 
 def is_bracket_of(name, parent, info) -> bool:
     return isinstance(info, dict) and info.get("parent") == parent and parent_of(name) == parent
+
+
+async def rules_refusal(font: "Font", rules, touched) -> str | None:
+    """Why the rules ``rules`` (JSON, as they would be) cannot be written,
+    or None (Jérémie's decision of 9 December 2026, 18 h 16: guards, with a
+    clear sentence, nothing changed). ``touched``: ``[(index, parent or
+    None)]``, the rules (or the one pair) the change writes; the others,
+    made by hand before, are left as they are.
+
+    - a rule of several sets of conditions, or one GlyphsApp cannot write as
+      one bracket (no range, a condition on what is not an axis of the font
+      with a range, an empty range);
+    - a pair from a glyph the font does not have, from a bracket glyph, to
+      itself;
+    - a pair to a glyph of the font that has no source at one of the
+      parent's masters;
+    - a range that overlaps another bracket of the same glyph."""
+    axes = font.axes
+    extremes = {n: (lo, hi) for n, lo, hi in axes}
+    glyphMap = font.glyphMap
+    allPairs = bracket_pairs(rules, axes)
+    for index, only in touched:
+        if not (isinstance(index, int) and 0 <= index < len(rules or [])):
+            continue
+        rule = rules[index]
+        pairs = [(p, v) for p, v in effective_pairs(rule) if only is None or p == only]
+        if not pairs:
+            continue  # a rule that substitutes nothing yet: its pairs come later
+        label = f"The rule {rule.get('name')!r}" if rule.get("name") else "This rule"
+        sets = rule.get("conditionSets") or []
+        if len(sets) > 1:
+            return (
+                f"{label} has {len(sets)} sets of conditions: GlyphsApp writes a bracket for one range. "
+                "Make one rule per range."
+            )
+        conditions = (sets[0].get("conditions") if sets and isinstance(sets[0], dict) else None) or []
+        seen = set()
+        for c in conditions:
+            axis = c.get("name") if isinstance(c, dict) else None
+            if axis not in extremes:
+                return (
+                    f"{label}: {axis} is not an axis of the font with a range. "
+                    "GlyphsApp writes a bracket as a range on the font's axes."
+                )
+            if axis in seen:
+                return f"{label} has {axis} twice: GlyphsApp writes one range per axis."
+            seen.add(axis)
+            lo, hi = extremes[axis]
+            cmin = lo if c.get("minValue") is None else c["minValue"]
+            cmax = hi if c.get("maxValue") is None else c["maxValue"]
+            if cmin > cmax - EPSILON or cmax < lo + EPSILON or cmin > hi - EPSILON:
+                return f"{label}: the range on {axis} is empty ({_number(cmin)} to {_number(cmax)})."
+        box = rule_box(rule, axes) if sets else {}
+        if not box:
+            return (
+                f"{label} has no range: give it a range narrower than the whole axis first, "
+                "then its pairs (GlyphsApp writes a bracket for a range)."
+            )
+        for parent, target in pairs:
+            if parent not in glyphMap:
+                return f"{label}: the font has no glyph {parent}."
+            if BRACKET_INFIX in parent:
+                return f"{label}: {parent} is a bracket glyph: the brackets are its parent's."
+            if target == parent:
+                return f"{label}: {parent} → {parent} replaces a glyph with itself."
+            parentGlyph = await font.glyph(parent)
+            if target in glyphMap:
+                targetGlyph = await font.glyph(target)
+                info = ((targetGlyph or {}).get("customData") or {}).get(BRACKET)
+                if not is_bracket_of(target, parent, info):
+                    missing = missing_masters(parentGlyph, targetGlyph, font.sources)
+                    if missing:
+                        where = ", ".join(missing)
+                        return (
+                            f"{label}: {target} has no source at {where}, where {parent} has one. "
+                            f"Add a source to {target} at {where} (Fontra's Sources panel), then the pair; "
+                            f"or write the pair to a new name ({parent} → {parent}.alt): Hive then makes the "
+                            f"bracket from {parent}'s masters."
+                        )
+            elif not parent_masters(parentGlyph, font.sources):
+                return f"{label}: {parent} has no layer at a master to copy: no bracket can be made."
+            for (otherParent, other), otherBox in allPairs.items():
+                if otherParent != parent or other == target or otherBox is None or not otherBox:
+                    continue
+                if boxes_overlap(box, otherBox, axes):
+                    return (
+                        f"{label}: {parent} has a bracket over that range already "
+                        f"({other}, {range_words(otherBox, axes)}). The brackets of a glyph do not overlap."
+                    )
+    return None
 
 
 class Plan:
