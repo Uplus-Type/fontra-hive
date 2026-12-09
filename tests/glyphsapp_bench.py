@@ -184,6 +184,15 @@ async ({ font: given, capabilities, file, selected, metrics, update, layer, line
       state.finals.push({ change: JSON.parse(JSON.stringify(change)), rollback: JSON.parse(JSON.stringify(rollback)), label });
     },
     notifyEditListeners: () => {},
+    // The server's remote methods (Fontra's proxy): Make it a bracket
+    // (g3-corr2) recorded in state.madeBrackets, refused with state.refuseMake.
+    font: {
+      hiveMakeItABracket: async (...args) => {
+        if (state.refuseMake) throw new Error(state.refuseMake);
+        (state.madeBrackets ??= []).push(args);
+        return true;
+      },
+    },
     pushUndoRecordForGlyph: (glyphName, change, rollback, info) => state.undo.push({ glyphName, change, rollback, label: info.label }),
     getFontInfo: async () => font.fontInfo || {},
     performEdit: async (label, rootKey, func) => {

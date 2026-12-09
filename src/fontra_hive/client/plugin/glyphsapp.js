@@ -231,6 +231,23 @@ export function bracketsOf(parent, rules, glyphNames, axes) {
   return [...found.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
+// The pairs of ``parent`` in rules made by hand before every pair was a
+// bracket (Jérémie's decision of 9 Dec 2026, point 4): a pair whose
+// replacement is not one of its bracket glyphs. The server does not turn
+// them into brackets of itself: the panel offers "Make it a bracket", and
+// the export says they are not written into the .glyphs.
+// [{index, name, target, box}], in the order of the rules.
+export function handPairsOf(parent, rules, axes) {
+  const found = [];
+  (rules || []).forEach((rule, index) => {
+    const target = rule?.substitutions?.[parent];
+    if (typeof target !== "string" || !target || parentOf(target) === parent) return;
+    const box = rule.conditionSets?.length === 1 ? ruleBox(rule.conditionSets[0].conditions, axes) : null;
+    found.push({ index, name: rule.name || "", target, box });
+  });
+  return found;
+}
+
 // glyphsimport.rule_name: "BRACKET.Weight_600_900".
 export function ruleName(box) {
   return (
@@ -1085,6 +1102,9 @@ const STYLES = `
   .bracket:hover { background: rgba(128,128,128,0.12); }
   .bracket .technical { font-size: 0.8em; color: var(--hive-glyphsapp-muted); }
   .bracket-row { display: grid; grid-template-columns: 1fr auto; gap: 0.4em; align-items: center; }
+  .hand-rule-row { display: grid; grid-template-columns: 1fr auto; gap: 0.2em 0.4em; align-items: center; }
+  .hand-rule-row .note { grid-column: 1; }
+  .hand-rule-row .make-bracket { grid-row: 1 / span 2; grid-column: 2; }
   .new-bracket { display: grid; gap: 0.35em; border-top: 1px solid rgba(128,128,128,0.25); padding-top: 0.45em; }
   .banner { border-radius: 0.4em; padding: 0.5em 0.6em; background: rgba(0, 120, 200, 0.12); display: grid; gap: 0.4em; }
   .range { display: grid; grid-template-columns: auto 1fr 1fr; gap: 0.25em 0.4em; align-items: center; }
@@ -1348,7 +1368,9 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     // Brackets of a parent, and a new one (G3): the designer's (edit).
     const bracketRefusal = glyphRefusal(this.capabilities);
     if (!isReplacement) {
-      const brackets = await this.bracketsWithBoxes(name, rules, axes);
+      const hand = handPairsOf(name, rules, axes);
+      const handTargets = new Set(hand.map((h) => h.target));
+      const brackets = (await this.bracketsWithBoxes(name, rules, axes)).filter((b) => !handTargets.has(b.name));
       const rows = [];
       for (const bracket of brackets) {
         const box = bracket.box;
@@ -1370,6 +1392,28 @@ export class HiveGlyphsAppPanel extends HTMLElement {
                 onclick: () => this.deleteBracket(name, bracket.name),
               },
               ["Delete"]
+            ),
+          ])
+        );
+      }
+      for (const h of hand) {
+        const range = h.box ? bracketRange(h.box, axes) : "";
+        rows.push(
+          el("div", { class: "hand-rule-row", "data-rule": String(h.index) }, [
+            el("span", { class: "label" }, [`${name} → ${h.target}${range ? ` · ${range}` : ""}`]),
+            el("span", { class: "note" }, [
+              `Rule ${h.name ? `“${h.name}”` : "without name"}, made by hand: not written into the .glyphs.`,
+            ]),
+            el(
+              "button",
+              {
+                class: "make-bracket",
+                "data-glyph": h.target,
+                title: `Make ${name} → ${h.target} a bracket of ${name}: ${h.target} stays as it is, the bracket holds a component of it`,
+                disabled: !!bracketRefusal,
+                onclick: () => this.makeItABracket(h.index, name, h.target),
+              },
+              ["Make it a bracket"]
             ),
           ])
         );
@@ -2292,6 +2336,22 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       glyph.customData[BRACKET] = infoWithBox(glyph.customData[BRACKET] || { parent, layers: [], implicit: [] }, box, axes);
       return `range of ${replacement}`;
     });
+    this.scheduleRender();
+    this.editor.canvasController?.requestUpdate();
+  }
+
+  // "Make it a bracket" for a pair of a rule made by hand (point 4): the
+  // server makes the bracket the way a pair written in Font info is made,
+  // with the same guards, in one change it sends to every page.
+  async makeItABracket(index, parent, target) {
+    this.showProblem("");
+    try {
+      await this.fontController.font.hiveMakeItABracket(index, parent, target);
+    } catch (error) {
+      const text = String(error?.message ?? error ?? "");
+      const match = text.match(/ReadOnlyError\((['"])([\s\S]*)\1\)/);
+      this.showProblem(`Not made: ${match ? match[2].replace(/\\(['"\\])/g, "$1") : text}`);
+    }
     this.scheduleRender();
     this.editor.canvasController?.requestUpdate();
   }

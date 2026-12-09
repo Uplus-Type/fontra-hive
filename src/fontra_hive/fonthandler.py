@@ -320,6 +320,36 @@ class HiveFontHandler(FontHandler):
         await self._syncBrackets(finalChange, before, after, connection)
 
     @remoteMethod
+    async def hiveMakeItABracket(self, ruleIndex, parent, target, *, connection) -> bool:
+        """The GlyphsApp panel's *Make it a bracket* for a pair of a rule made
+        by hand before (Jérémie's decision of 9 December 2026, point 4): the
+        same way as a pair written in Font info (the bracket made, the pair
+        moved to the rule of its range), the same guards. The designer's
+        (``edit``), written in the person's name, sent to every page."""
+        self._checkCanEdit(connection, touched={EDIT})
+        rules = (await self._rulesNow()).get("rules") or []
+        if not (
+            isinstance(ruleIndex, int)
+            and 0 <= ruleIndex < len(rules)
+            and bracketsync.substitutions_of(rules[ruleIndex]).get(parent) == target
+            and isinstance(target, str)
+            and target
+        ):
+            raise ReadOnlyError("this rule changed since the page read it: look again")
+        font = await bracketsync.font_of_handler(self)
+        touched = [(ruleIndex, parent)]
+        refusal = await bracketsync.rules_refusal(font, rules, touched)
+        if refusal:
+            raise ReadOnlyError(refusal)
+        derived = await bracketsync.derive(font, set(), rules, rules, touchedRules=touched)
+        if derived is None:
+            return False
+        self._checkShape(derived)
+        await self.updateLocalDataAndWriteToBackend(derived, connection)
+        await self.broadcastChange(derived, None, False, False)
+        return True
+
+    @remoteMethod
     async def putBackgroundImage(self, imageIdentifier, data, *, connection) -> None:
         # A background image belongs to a glyph's layer: "edit".
         self._checkCanEdit(connection)

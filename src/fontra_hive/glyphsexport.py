@@ -1249,6 +1249,34 @@ def braces_back(glyph, original: dict, model: GlyphsModel, problems: list):
 FEATURE_FOR_VARIATIONS = "Feature for Feature Variations"
 
 
+def hand_rules_said(rules, glyphNames) -> list[str]:
+    """The pairs of rules made by hand (before every pair was a bracket,
+    Jérémie's decision of 9 December 2026, point 4): a pair whose
+    replacement is not one of its parent's bracket glyphs is no bracket
+    layer, and GlyphsApp has nothing else for it: not written into the
+    ``.glyphs``. One sentence per rule, with what to do."""
+    said = []
+    for rule in rules or []:
+        pairs = [
+            f"{parent} → {target}"
+            for parent, target in (getattr(rule, "substitutions", None) or {}).items()
+            if isinstance(target, str)
+            and target
+            and not (
+                (match := REPLACEMENT_NAME.fullmatch(target)) is not None
+                and match["parent"] == parent
+                and target in glyphNames
+            )
+        ]
+        if pairs:
+            name = getattr(rule, "name", None) or "a rule without name"
+            said.append(
+                f"rule {name} ({', '.join(pairs)}): made by hand, not written into the .glyphs; "
+                "Make it a bracket in the GlyphsApp panel of its glyph"
+            )
+    return said
+
+
 def write_feature_tags(rawFont: dict, substitutions) -> list[str]:
     """*Feature for Feature Variations* of the file from the rules'
     ``featureTags`` (Font info's *Rule processing*): none for rvrn (GlyphsApp's
@@ -1812,6 +1840,7 @@ async def export(
             ),
         )
         problems += glyphssettings.made_by_the_export(fontCustom, sourceSources)
+        problems += hand_rules_said(model.rules, sourceMap)
         # A replacement is believed only when it is what the pass made and
         # sends its layers to free places of its parent (accept_replacements):
         # a glyph made or duplicated in Hive never writes over another.

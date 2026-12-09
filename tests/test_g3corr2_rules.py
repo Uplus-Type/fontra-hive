@@ -407,3 +407,123 @@ def test_d3_round_trip(tmp_path):
     assert out.read_bytes() == HIVETEST.read_bytes()
     same_rules(subs, subs2)
     assert out2.read_bytes() == out.read_bytes()
+
+
+# --- 4. rules made by hand before -------------------------------------------------------------
+
+
+def with_hand_rule(tmp_path):
+    """HiveTest with A.alt and H.alt, and a rule made by hand before
+    g3-corr2 (Weight from 650, its upper end empty), written into the
+    package as an older Hive would have left it."""
+    package = imported(tmp_path / "p")
+
+    async def go():
+        from fontra.backends import getFileSystemBackend
+        from fontra.core.classes import ConditionalSubstitutions, structure, unstructure
+
+        backend = getFileSystemBackend(package)
+        try:
+            for source, name in (("A", "A.alt"), ("H", "H.alt")):
+                glyph = await backend.getGlyph(source)
+                glyph.name = name
+                await backend.putGlyph(name, glyph, [])
+            subs = unstructure(await backend.getConditionalSubstitutions())
+            subs["rules"].append(rule("testrule", {"A": "A.alt", "H": "H.alt"}, ("Weight", 650, None)))
+            await backend.putConditionalSubstitutions(structure(subs, ConditionalSubstitutions))
+        finally:
+            await backend.aclose()
+
+    run(go())
+    return package
+
+
+def test_d4_a_rule_made_by_hand_is_not_turned_into_brackets_of_itself(tmp_path):
+    package = with_hand_rule(tmp_path)
+
+    async def go():
+        async with Bench(package) as b:
+            hand = by_name((await b.rules())["rules"])["testrule"]
+            name, change, rollback = await b.bracket("n", {"Weight": (300, 400)})
+            await b.edit(change, rollback)  # the panel, another glyph
+            now = await b.rules()  # Font info: dollar's range, another rule
+            changed = copy.deepcopy(now)
+            changed["rules"][0]["conditionSets"][0]["conditions"][0]["minValue"] = 620
+            await b.edit(*rules_change(now, changed))
+            return hand, by_name((await b.rules())["rules"]), await b.glyphMap()
+
+    hand, rules, glyphMap = run(go())
+    assert rules["testrule"] == hand
+    assert A1 not in glyphMap and H1 not in glyphMap
+
+
+def test_d4_make_it_a_bracket(tmp_path):
+    package = with_hand_rule(tmp_path)
+
+    async def go():
+        async with Bench(package) as b:
+            index = [r["name"] for r in (await b.rules())["rules"]].index("testrule")
+            done = await b.handler.hiveMakeItABracket(index, "A", "A.alt", connection=b.designer)
+            await b.handler.finishWriting()
+            return done, by_name((await b.rules())["rules"]), await glyph_json(b, A1)
+
+    done, rules, made = run(go())
+    assert done is True
+    assert rules["testrule"]["substitutions"] == {"H": "H.alt"}  # the other pair: as it was
+    assert rules["BRACKET.Weight_650_900"] == rule("BRACKET.Weight_650_900", {"A": A1}, ("Weight", 650, 900))
+    assert {k: c for k, (c, _, _) in components_of(made).items()} == {LIGHT: ["A.alt"], BOLD: ["A.alt"]}
+
+
+def test_d4_make_it_a_bracket_has_the_same_guards(tmp_path):
+    package = with_hand_rule(tmp_path)
+
+    async def go():
+        async with Bench(package) as b:
+            # H.alt loses its Bold source: Make it a bracket says so.
+            glyph = await glyph_json(b, "H.alt")
+            kept = [s for s in glyph["sources"] if s.get("locationBase") != BOLD]
+            change = {"p": ["glyphs", "H.alt"], "f": "=", "a": ["sources", kept]}
+            back = {"p": ["glyphs", "H.alt"], "f": "=", "a": ["sources", glyph["sources"]]}
+            await b.edit(change, back)
+            rules, glyphMap = await b.rules(), await b.glyphMap()
+            index = [r["name"] for r in rules["rules"]].index("testrule")
+            with pytest.raises(ReadOnlyError, match="H.alt has no source at Bold"):
+                await b.handler.hiveMakeItABracket(index, "H", "H.alt", connection=b.designer)
+            with pytest.raises(ReadOnlyError, match="changed since"):
+                await b.handler.hiveMakeItABracket(index, "H", "H.other", connection=b.designer)
+            assert await b.rules() == rules and await b.glyphMap() == glyphMap
+
+    run(go())
+
+
+def test_d4_the_export_says_a_rule_made_by_hand_is_not_written(tmp_path):
+    package = with_hand_rule(tmp_path)
+    out = tmp_path / "hand.glyphs"
+    report = export_to(package, out)
+    said = [p for p in report.problems if "testrule" in p]
+    assert said and "not written into the .glyphs" in said[0] and "A → A.alt" in said[0], report.problems
+    assert bracket_layers(out, "A") == []
+
+
+def test_d4_round_trip(tmp_path):
+    """Made a bracket, both pairs: exported, imported again, the same; the
+    rule made by hand is gone (its pairs are brackets now)."""
+    package = with_hand_rule(tmp_path)
+
+    async def go():
+        async with Bench(package) as b:
+            for parent, target in (("A", "A.alt"), ("H", "H.alt")):
+                index = [r["name"] for r in (await b.rules())["rules"]].index("testrule")
+                await b.handler.hiveMakeItABracket(index, parent, target, connection=b.designer)
+                await b.handler.finishWriting()
+            return by_name((await b.rules())["rules"])
+
+    rules = run(go())
+    assert "testrule" not in rules
+    assert rules["BRACKET.Weight_650_900"]["substitutions"] == {"A": A1, "H": H1}
+    report, (glyphs, subs, _), (glyphs2, subs2, _), out, out2 = round_trip(tmp_path, package, [A1, H1])
+    assert not [p for p in report.problems if "by hand" in p], report.problems
+    same_rules(subs, subs2)
+    same_bracket(glyphs[A1], glyphs2[A1])
+    same_bracket(glyphs[H1], glyphs2[H1])
+    assert out2.read_bytes() == out.read_bytes()
