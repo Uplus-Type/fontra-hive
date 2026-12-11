@@ -364,6 +364,43 @@ def touched_brackets(change) -> set:
     return found
 
 
+def made_brackets(change) -> set:
+    """The bracket glyphs (``<parent>.BRACKET.varAltNN``) a change makes:
+    the whole glyph set (``glyphs``) and its entry of the glyph map, as
+    *Add bracket layer*, its Redo, or the Undo of a *Delete* send them."""
+    glyphs, mapped = set(), set()
+
+    def walk(c, prefix):
+        if not isinstance(c, dict):
+            return
+        path = prefix + tuple(c.get("p") or [])
+        args = c.get("a") or []
+        if c.get("f") == "=" and args and isinstance(args[0], str) and parent_of(args[0]):
+            if path == ("glyphs",):
+                glyphs.add(args[0])
+            elif path == ("glyphMap",):
+                mapped.add(args[0])
+        for child in c.get("c") or []:
+            walk(child, path)
+
+    walk(change, ())
+    return glyphs & mapped
+
+
+def made_again_refusal(change, glyphMap) -> str | None:
+    """A change that makes a bracket glyph under a name the font has now
+    (audit G3R-6): the Redo of a bracket undone, after someone made another
+    bracket under that name (the first free name), would replace it, its
+    drawing and its range. Refused with a sentence, nothing changed."""
+    again = sorted(n for n in made_brackets(change) if n in glyphMap)
+    if not again:
+        return None
+    return (
+        f"{', '.join(again)} {'was' if len(again) == 1 else 'were'} made again since, "
+        "by another edit: nothing replaced. Reload the page to see it."
+    )
+
+
 # --- what the other side needs -------------------------------------------------------------
 
 
