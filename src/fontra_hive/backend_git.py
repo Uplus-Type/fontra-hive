@@ -564,6 +564,7 @@ class GitFontraBackend(FontraBackend):
                     subset,
                     _before(store, head, subset),
                     _sourcesFontData(store, head, subset),
+                    _templates(store, head, subset),
                 )
                 try:
                     head = store.commit(
@@ -1026,6 +1027,37 @@ def _before(
     return before
 
 
+def _templates(store: GitRepoStore, head: str | None, changes: dict[str, bytes | None]):
+    """The loaders of the Glyphs source (hive/glyphs/) before and after
+    ``changes``, for font-data.json as it goes into the .glyphs (audit
+    G3R-4): listed and read only when asked."""
+    from . import fontdiff
+
+    folder = fontdiff.GLYPHS_SOURCE_FOLDER
+
+    def before():
+        files = store.folder_files(head, folder) if head else {}
+        return fontdiff.template_of_files(fontdiff.template_files(files), store.read_blob)
+
+    def after():
+        files = dict(store.folder_files(head, folder) if head else {})
+        written = {}
+        for path, data in changes.items():
+            if not path.startswith(folder + "/"):
+                continue
+            if data is None:
+                files.pop(path, None)
+            else:
+                blob = fontdiff.blob_id(data)
+                files[path] = blob
+                written[blob] = data
+        return fontdiff.template_of_files(
+            fontdiff.template_files(files), lambda b: written[b] if b in written else store.read_blob(b)
+        )
+
+    return before, after
+
+
 def _sourcesFontData(
     store: GitRepoStore, head: str | None, changes: dict[str, bytes | None]
 ) -> bytes | None:
@@ -1074,6 +1106,7 @@ def _commit_message(
     changes: dict[str, bytes | None],
     before: dict[str, bytes | None] | None = None,
     fontData: bytes | None = None,
+    templates=None,
 ) -> str:
     """The message of a commit: a title in words ("Edit axes, features; Edit
     A, B"), what changed beyond the glyph (one sentence per line,
@@ -1097,7 +1130,10 @@ def _commit_message(
     if before is not None and fontFiles:
         try:
             summary = font_changes(
-                before, {p: changes[p] for p in fontFiles}, fontData=fontData
+                before,
+                {p: changes[p] for p in fontFiles},
+                fontData=fontData,
+                **({"templates": templates} if templates is not None else {}),
             )
         except Exception:  # never lose an edit over its description
             logger.exception("could not describe the change of %s", fontFiles)

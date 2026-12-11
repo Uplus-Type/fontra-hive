@@ -508,6 +508,30 @@ def _kept(entry, where: str, problems: list):
         return None
 
 
+INSTANCE_INTERPOLATIONS = "instanceInterpolations"
+
+
+def without_interpolations(instances):
+    """The instances without GlyphsApp's ``instanceInterpolations``, but in
+    an instance with ``manualInterpolation`` (audit G3R-4): GlyphsApp
+    recomputes them from the instance's axesValues at each save (and the
+    panel takes them out when the axesValues change), so they are not a
+    setting. The export puts the file's back for an instance that did not
+    change (:func:`write_font_level`)."""
+    if not isinstance(instances, list):
+        return instances
+    out = []
+    for instance in instances:
+        if (
+            isinstance(instance, dict)
+            and INSTANCE_INTERPOLATIONS in instance
+            and not number(instance.get("manualInterpolation") or 0)
+        ):
+            instance = {k: v for k, v in instance.items() if k != INSTANCE_INTERPOLATIONS}
+        out.append(instance)
+    return out
+
+
 def read_glyphs(rawFont: dict) -> GlyphsSettings:
     """The settings of a Glyphs file (its font level, as fontra-glyphs loads
     it) that fontra-glyphs does not read, in Fontra's terms."""
@@ -571,9 +595,9 @@ def read_glyphs(rawFont: dict) -> GlyphsSettings:
         if data:
             found.sourceCustomData[masterId] = data
 
-    found.keys[INSTANCES] = [
-        e for e in (_kept(x, "instance", problems) for x in rawFont.get("instances") or []) if e
-    ]
+    found.keys[INSTANCES] = without_interpolations(
+        [e for e in (_kept(x, "instance", problems) for x in rawFont.get("instances") or []) if e]
+    )
     return found
 
 
@@ -620,7 +644,7 @@ def view_of(unitsPerEm, fontInfo, axes, sources, customData) -> dict:
             "axes": axisList,
             "discreteAxes": discrete,
             "masters": masters,
-            "instances": customData.get(INSTANCES),
+            "instances": without_interpolations(customData.get(INSTANCES)),
             "customParameters": customData.get(CUSTOM_PARAMETERS),
             "properties": customData.get(PROPERTIES),
         }
@@ -1191,9 +1215,34 @@ def write_font_level(rawFont: dict, view: dict, parts) -> None:
     if "instances" in parts:
         instances = view.get("instances")
         if instances:
-            _put(rawFont, "instances", [copy.deepcopy(i) for i in instances])
+            _put(rawFont, "instances", with_file_interpolations(instances, rawFont.get("instances")))
         else:
             rawFont.pop("instances", None)
+
+
+def with_file_interpolations(instances: list, current) -> list:
+    """The instances to write: an instance the file has as it is (but its
+    ``instanceInterpolations``) gets the file's back, so that the file stays
+    the same; another is written without (GlyphsApp computes them). An
+    instance with ``manualInterpolation`` keeps its own."""
+    kept = []
+    for raw in current if isinstance(current, list) else []:
+        if isinstance(raw, dict) and INSTANCE_INTERPOLATIONS in raw:
+            kept.append((canonical(without_interpolations([raw])[0]), raw[INSTANCE_INTERPOLATIONS]))
+    out = []
+    for instance in instances:
+        instance = copy.deepcopy(instance)
+        if isinstance(instance, dict) and INSTANCE_INTERPOLATIONS not in instance:
+            key = canonical(instance)
+            for i, (other, interpolations) in enumerate(kept):
+                if other == key:
+                    instance = dict(instance)
+                    # Where GlyphsApp writes it: in the keys' order.
+                    _put(instance, INSTANCE_INTERPOLATIONS, copy.deepcopy(interpolations))
+                    kept.pop(i)
+                    break
+        out.append(instance)
+    return out
 
 
 def _put(data: dict, key: str, value) -> None:

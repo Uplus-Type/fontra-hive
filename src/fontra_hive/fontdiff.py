@@ -35,6 +35,7 @@ Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
 
 from __future__ import annotations
 
+import copy
 import csv
 import dataclasses
 import difflib
@@ -697,10 +698,314 @@ def _conditional_substitutions_changes(old, new) -> list[FontChange]:
     ]
 
 
-def font_data_changes(old: bytes | None, new: bytes | None) -> list[FontChange]:
-    """What changed in ``font-data.json``."""
+# --- what goes into the .glyphs (audit G3R-4) -----------------------------------------
+#
+# A key Hive keeps of a .glyphs (com.fontrahive.glyphs.*), and for a project
+# imported before G2 a setting glyphsLib translates into a field of Fontra
+# (fsType, Use Typo Metrics, the typo metrics…), may be absent: the export
+# then writes what the Glyphs source (hive/glyphs/, the template) has
+# (glyphssettings.view_of_package, glyphsexport.write_font_extras). Two
+# versions are compared as they go into the .glyphs: a value absent on one
+# side and present on the other takes, on the side that lacks it, the value
+# today's import reads from that side's template
+# (glyphssettings.read_glyphs, glyphsimport.font_extras). A re-import of an
+# unchanged file is then no change, in Font history, in a merge's domains,
+# in a selective merge's catalog. GlyphsApp's ``instanceInterpolations``
+# (recomputed from the axesValues at each save) count for nothing, but in an
+# instance with ``manualInterpolation``.
+
+GLYPHS_SOURCE_FOLDER = "hive/glyphs"
+GLYPHS_KEYS = (
+    "com.fontrahive.glyphs.instances",
+    "com.fontrahive.glyphs.customParameters",
+    "com.fontrahive.glyphs.properties",
+)
+# b (g3-s4): absent means "as the template", whatever the import's age.
+GLYPHS_EXTRA_KEYS = ("com.fontrahive.glyphs.userData", "com.fontrahive.glyphs.displayStrings")
+INSTANCES_KEY = GLYPHS_KEYS[0]
+SOURCE_PARAMETERS_KEY = GLYPHS_KEYS[1]
+# The template of a version is not known (a tool, a test with bytes only):
+# a value absent on one side is taken as the other side's.
+UNKNOWN = "unknown"
+
+
+@dataclass
+class GlyphsTemplate:
+    """What today's import reads of a template's font level."""
+
+    info: dict
+    fontCustom: dict
+    sourceCustom: dict  # master id -> dict
+    keys: dict  # GLYPHS_KEYS and GLYPHS_EXTRA_KEYS -> value
+
+
+def template_of_raw(rawFont: dict, displayStrings=None) -> GlyphsTemplate:
+    """The values the import reads from a template's font level
+    (``rawFont``; ``displayStrings``: a ``.glyphspackage``'s UIState.plist)."""
+    from . import glyphsimport, glyphssettings
+
+    settings = glyphssettings.read_glyphs(rawFont)
+    keys = {key: settings.keys.get(key) or [] for key in GLYPHS_KEYS}
+    raw = dict(rawFont)
+    if displayStrings is not None and raw.get("DisplayStrings") is None:
+        raw["DisplayStrings"] = displayStrings
+    keys.update(glyphsimport.font_extras(raw))
+    return GlyphsTemplate(
+        info=dict(settings.info),
+        fontCustom=dict(settings.fontCustomData),
+        sourceCustom={k: dict(v) for k, v in settings.sourceCustomData.items()},
+        keys=keys,
+    )
+
+
+def template_files(folder: Mapping[str, str]) -> tuple:
+    """Of a version's Glyphs source (``{path: blob id}``, paths from the
+    tree's root), the files its font level is read from: ``(path, blob)``,
+    sorted; empty when it has none."""
+    prefix = GLYPHS_SOURCE_FOLDER + "/"
+    found = []
+    for path, blob in folder.items():
+        rest = path[len(prefix):] if path.startswith(prefix) else None
+        if not rest or rest.startswith("."):
+            continue
+        parts = rest.split("/")
+        if len(parts) == 1 and parts[0].lower().endswith(".glyphs"):
+            found.append((path, blob))
+        elif len(parts) == 2 and parts[0].lower().endswith(".glyphspackage") and parts[1] in (
+            "fontinfo.plist",
+            "UIState.plist",
+        ):
+            found.append((path, blob))
+    found.sort()
+    single = [f for f in found if f[0].lower().endswith(".glyphs")]
+    return tuple(single[:1]) if single else tuple(found)
+
+
+
+
+def template_of_files(files: tuple, read) -> GlyphsTemplate | None:
+    """The template of :func:`template_files` (``read(blob)`` gives its
+    bytes), read once per version of its files; None when there is none or
+    it cannot be read."""
+    if not files:
+        return None
+    cached = _templateValues.get(files)
+    if cached is not None:
+        return cached or None
+    import openstep_plist
+
+    value: GlyphsTemplate | bool = False
+    try:
+        if files[0][0].lower().endswith(".glyphs"):
+            raw = openstep_plist.loads(read(files[0][1]).decode("utf-8"), use_numbers=True)
+            value = template_of_raw(raw)
+        else:
+            byName = {path.rsplit("/", 1)[1]: blob for path, blob in files}
+            if "fontinfo.plist" in byName:
+                raw = openstep_plist.loads(read(byName["fontinfo.plist"]).decode("utf-8"), use_numbers=True)
+                strings = None
+                if "UIState.plist" in byName:
+                    state = openstep_plist.loads(read(byName["UIState.plist"]).decode("utf-8"))
+                    strings = state.get("DisplayStrings", state.get("displayStrings"))
+                value = template_of_raw(raw, strings if isinstance(strings, list) and strings else None)
+    except Exception:  # an unreadable template: no completion (strict)
+        value = False
+    _templateValues.put(files, value)
+    return value or None
+
+
+def store_template(store, folder: Mapping[str, str]):
+    """A loader (no argument) of the template of a version of a store, given
+    its Glyphs source (``store.folder_files(sha, "hive/glyphs")``, or the
+    files a merge would give): read only when asked."""
+    files = template_files(folder)
+    return lambda: template_of_files(files, store.read_blob)
+
+
+def package_template(package):
+    """A loader of the template of a ``.fontra`` package on disk."""
+    import pathlib
+
+    def load():
+        root = pathlib.Path(package)
+        folder = {}
+        base = root / GLYPHS_SOURCE_FOLDER
+        if not base.is_dir():
+            return None
+        data = {}
+        for path in base.rglob("*"):
+            if path.is_file():
+                rel = path.relative_to(root).as_posix()
+                content = path.read_bytes()
+                blob = blob_id(content)
+                folder[rel] = blob
+                data[blob] = content
+        return template_of_files(template_files(folder), data.__getitem__)
+
+    return load
+
+
+def without_interpolations(instances):
+    """Instances as compared: GlyphsApp's ``instanceInterpolations`` out of
+    each instance without ``manualInterpolation`` (recomputed from its
+    axesValues at each save)."""
+    from . import glyphssettings
+
+    return glyphssettings.without_interpolations(instances)
+
+
+def _loaded(template):
+    if template is UNKNOWN or template is None:
+        return template
+    return template() if callable(template) else template
+
+
+def _fill(mine: dict, theirs: dict, keys, values) -> None:
+    """Each of ``keys`` that ``theirs`` has and ``mine`` lacks, from
+    ``values()`` (a dict, or None: left absent)."""
+    lacking = [k for k in keys if k not in mine and k in theirs]
+    if not lacking:
+        return
+    found = values()
+    if found is None:
+        return
+    for key in lacking:
+        if key in found:
+            mine[key] = copy.deepcopy(found[key])
+
+
+def _has_settings(font: dict) -> bool:
+    custom = font.get("customData")
+    return isinstance(custom, dict) and INSTANCES_KEY in custom
+
+
+def as_written(font: dict, other: dict, template=UNKNOWN) -> dict:
+    """``font`` (``font-data.json`` as JSON) as it goes into the .glyphs, to
+    compare with ``other``: each value it lacks and ``other`` has takes its
+    template's (``template``: a loader of :class:`GlyphsTemplate`, a
+    template, None for a version without one, or :data:`UNKNOWN`: the other
+    side's value). The font settings of a package imported before G2 (no
+    :data:`INSTANCES_KEY`) are completed as the export completes them
+    (``glyphssettings.view_of_package``); the keys of b at any age."""
+    from . import glyphssettings
+
+    if not isinstance(font, dict) or not isinstance(other, dict):
+        return font
+    font = copy.deepcopy(font)
+    given = template
+    cache: dict = {}
+
+    def loaded():
+        if "t" not in cache:
+            cache["t"] = _loaded(given)
+        return cache["t"]
+
+    def source(kind, key=None):
+        def values():
+            t = loaded()
+            if t is None:
+                return None
+            if t is UNKNOWN:
+                if kind == "info":
+                    return other.get("fontInfo") or {}
+                if kind == "fontCustom":
+                    return ((other.get("fontInfo") or {}).get("customData")) or {}
+                if kind == "source":
+                    s = (other.get("sources") or {}).get(key) or {}
+                    return s.get("customData") or {}
+                return other.get("customData") or {}
+            if kind == "info":
+                return t.info
+            if kind == "fontCustom":
+                return t.fontCustom
+            if kind == "source":
+                return t.sourceCustom.get(key) or {}
+            return t.keys
+
+        return values
+
+    if "customData" in font and not isinstance(font["customData"], dict):
+        return font
+    custom = font.setdefault("customData", {})
+    otherCustom = other.get("customData") if isinstance(other.get("customData"), dict) else {}
+    if not _has_settings(font):
+        info = font.setdefault("fontInfo", {})
+        otherInfo = other.get("fontInfo") if isinstance(other.get("fontInfo"), dict) else {}
+        if isinstance(info, dict):
+            _fill(info, otherInfo, glyphssettings.HIVE_INFO, source("info"))
+            infoCustom = info.setdefault("customData", {})
+            if isinstance(infoCustom, dict):
+                _fill(infoCustom, otherInfo.get("customData") or {}, glyphssettings.FAMILY_KEYS, source("fontCustom"))
+                if not infoCustom:
+                    info.pop("customData")
+            if not info:
+                font.pop("fontInfo")
+        sources = font.get("sources") if isinstance(font.get("sources"), dict) else {}
+        otherSources = other.get("sources") if isinstance(other.get("sources"), dict) else {}
+        for sourceId, data in sources.items():
+            theirs = otherSources.get(sourceId)
+            if not isinstance(data, dict) or not isinstance(theirs, dict) or data.get("isSparse"):
+                continue
+            mine = data.setdefault("customData", {})
+            if isinstance(mine, dict):
+                _fill(
+                    mine,
+                    theirs.get("customData") or {},
+                    (*glyphssettings.SOURCE_KEYS, SOURCE_PARAMETERS_KEY),
+                    source("source", sourceId),
+                )
+                if not mine:
+                    data.pop("customData")
+        _fill(custom, otherCustom, GLYPHS_KEYS, source("keys"))
+    _fill(custom, otherCustom, GLYPHS_EXTRA_KEYS, source("keys"))
+    if INSTANCES_KEY in custom:
+        custom[INSTANCES_KEY] = without_interpolations(custom[INSTANCES_KEY])
+    if not custom:
+        font.pop("customData")
+    return font
+
+
+def _json_of(data: bytes | None):
+    if data is None:
+        return {}
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def font_data_as_written(old: bytes | None, new: bytes | None, templates=(UNKNOWN, UNKNOWN)):
+    """``(old, new)`` as JSON, each :func:`as_written` against the other
+    (``templates``: theirs, in that order); None for a side that is not a
+    JSON object."""
+    a, b = _json_of(old), _json_of(new)
+    if a is None or b is None:
+        return a, b
+    oldTemplate, newTemplate = templates
+    return as_written(a, b, oldTemplate), as_written(b, a, newTemplate)
+
+
+def _font_of_json(value):
+    from fontra.core.classes import Font, structure
+
+    try:
+        return structure(value, Font)
+    except Exception as error:  # Fontra could not read it either
+        raise Unreadable(f"font-data.json: {error}") from error
+
+
+def font_data_changes(
+    old: bytes | None, new: bytes | None, templates=(UNKNOWN, UNKNOWN)
+) -> list[FontChange]:
+    """What changed in ``font-data.json``, as it goes into the .glyphs
+    (:func:`as_written`; ``templates``: the loaders of the two versions'
+    templates, :data:`UNKNOWN` when not known)."""
     try:
         a, b = read_font_data(old), read_font_data(new)
+        oldJSON, newJSON = font_data_as_written(old, new, templates)
+        if oldJSON is not None and newJSON is not None:
+            a, b = _font_of_json(oldJSON), _font_of_json(newJSON)
     except Unreadable as error:
         return [
             FontChange(
@@ -932,13 +1237,15 @@ def file_changes(
     new: bytes | None,
     sourceNames: Mapping[str, str] | None = None,
     detail: bool = False,
+    templates=(UNKNOWN, UNKNOWN),
 ) -> list[FontChange]:
     """What changed in one of :data:`FONT_FILES` (``detail``: with the
-    features' lines, for the detail view)."""
+    features' lines, for the detail view; ``templates``: those of the two
+    versions, for ``font-data.json``, :func:`font_data_changes`)."""
     if old == new:
         return []
     if path == FONT_DATA:
-        return font_data_changes(old, new)
+        return font_data_changes(old, new, templates)
     if path == FEATURES:
         return features_changes(old, new, detail)
     if path == KERNING_FILE:
@@ -953,6 +1260,7 @@ def font_changes(
     new: Mapping[str, bytes | None],
     detail: bool = False,
     fontData: bytes | None = None,
+    templates=(UNKNOWN, UNKNOWN),
 ) -> list[FontChange]:
     """What changed beyond the glyphs between two versions of a package,
     given ``{file name: contents}`` for :data:`FONT_FILES` (a missing key or
@@ -964,15 +1272,18 @@ def font_changes(
     changes: list[FontChange] = []
     for path in FONT_FILES:
         changes += file_changes(
-            path, old.get(path), new.get(path), sourceNames, detail
+            path, old.get(path), new.get(path), sourceNames, detail, templates
         )
     return sort_changes(changes)
 
 
-def _file_domains(path: str, old: bytes | None, new: bytes | None, described) -> set:
+def _file_domains(
+    path: str, old: bytes | None, new: bytes | None, described, templates=(None, None)
+) -> set:
     """The write domains a change of a file beyond the glyph touches. What
     Hive cannot describe counts in the file's domain: nothing closed goes
-    through unseen."""
+    through unseen. ``font-data.json`` is compared as it goes into the
+    .glyphs (``templates``, :func:`as_written`)."""
     if old == new:
         return set()
     if path == KERNING_FILE:
@@ -982,7 +1293,10 @@ def _file_domains(path: str, old: bytes | None, new: bytes | None, described) ->
     domains = {c.domain for c in described} - {EDIT}
     if not domains:
         try:
-            same = json.loads(old or b"{}") == json.loads(new or b"{}")
+            a, b = font_data_as_written(old, new, templates) if path == FONT_DATA else (None, None)
+            if a is None or b is None:
+                a, b = json.loads(old or b"{}"), json.loads(new or b"{}")
+            same = a == b
         except ValueError:
             same = False
         if not same:
@@ -995,6 +1309,7 @@ def domains_written(
     after: Mapping[str, bytes | None],
     reference: Mapping[str, bytes | None] | None = None,
     origins: Iterable[Mapping[str, bytes | None]] | None = None,
+    templates: Mapping[str, Any] | None = None,
 ) -> tuple[list[FontChange], list[str]]:
     """What a write (a recipe's hive-write, a merge) changes beyond the
     glyph, from ``before`` to ``after`` (``{file name: contents}`` for
@@ -1012,10 +1327,18 @@ def domains_written(
     already holds to a branch that never changed that domain itself (a
     branch brought up to date, a recurring recipe), never undo work done on
     the branch, nor write what nobody allowed. Without ``origins``, the
-    reference alone lets nothing through."""
-    sourceNames = source_names(after.get(FONT_DATA) or before.get(FONT_DATA))
+    reference alone lets nothing through.
 
-    def describe(old_files, new_files):
+    ``templates``: ``{"before", "after", "reference"}``, the loaders of the
+    Glyphs source (hive/glyphs/) of each (:func:`store_template`):
+    ``font-data.json`` is compared as it goes into the .glyphs (audit G3R-4,
+    :func:`as_written`). Without, no value is completed: an absent value
+    counts as absent (nothing closed goes through unseen)."""
+    sourceNames = source_names(after.get(FONT_DATA) or before.get(FONT_DATA))
+    templates = templates or {}
+
+    def describe(old_files, new_files, oldKey, newKey):
+        pair = (templates.get(oldKey), templates.get(newKey))
         changes: list[FontChange] = []
         domains: set[str] = set()
         for path in BEYOND_THE_GLYPH_FILES:
@@ -1023,16 +1346,16 @@ def domains_written(
             if old == new:
                 continue
             try:
-                described = file_changes(path, old, new, sourceNames)
+                described = file_changes(path, old, new, sourceNames, templates=pair)
             except Exception:  # undescribable: still in its file's domain
                 described = []
             changes += [c for c in described if c.domain != EDIT]
-            domains |= _file_domains(path, old, new, described)
+            domains |= _file_domains(path, old, new, described, pair)
         return sort_changes(changes), domains
 
-    changes, domains = describe(before, after)
+    changes, domains = describe(before, after, "before", "after")
     if reference is not None and domains and origins is not None:
-        _, fromReference = describe(reference, after)
+        _, fromReference = describe(reference, after, "reference", "after")
         asReference = domains - fromReference
         if asReference:
             domains -= domains_held(before, origins, asReference)
@@ -1080,6 +1403,8 @@ class _Memo:
 
 # font-data.json blob id -> (font settings, plug-in data) fingerprints.
 _fontDataPrints = _Memo(4096)
+# A template's files ((path, blob)…) -> GlyphsTemplate (False: unreadable).
+_templateValues = _Memo(64)
 # commit -> (first parent, blob ids of BEYOND_THE_GLYPH_FILES): about 0.7 kB
 # each, 20 MB at most; a walk of ORIGIN_COMMITS fits six times.
 _commitSteps = _Memo(30_000)

@@ -365,10 +365,52 @@ def feature_glyphs(data: bytes | None, theirs: dict, ours: dict) -> list[str]:
     return sorted(names)
 
 
+def _tree_template(um: UnitMerge, tree: dict):
+    folder = {p: b for p, b in tree.items() if p.startswith(fontdiff.GLYPHS_SOURCE_FOLDER + "/")}
+    files = fontdiff.template_files(folder)
+    return lambda: fontdiff.template_of_files(files, um.read)
+
+
+def same_as_written(um: UnitMerge, changed) -> list:
+    """``changed`` without the units of ``font-data.json`` whose value the
+    branch has goes into the .glyphs as the base's or the target's does
+    (audit G3R-4, fontdiff.as_written): a key Hive keeps of a .glyphs that a
+    re-import writes where the older import left it to the template, GlyphsApp's
+    instanceInterpolations. They are not offered: nothing to merge."""
+    if not any(path == FONT_DATA for _, path, _ in changed):
+        return changed
+    theirsData = um.read_path(um.theirs, FONT_DATA)
+    sides = []
+    theirsTemplate = _tree_template(um, um.theirs)
+    for tree in (um.base, um.ours):
+        a, b = fontdiff.font_data_as_written(
+            um.read_path(tree, FONT_DATA), theirsData, (_tree_template(um, tree), theirsTemplate)
+        )
+        if a is None or b is None:
+            continue
+        sides.append(
+            (
+                mergeunits.font_data_units(json.dumps(a).encode("utf-8")),
+                mergeunits.font_data_units(json.dumps(b).encode("utf-8")),
+            )
+        )
+    kept = []
+    for unit, path, conflict in changed:
+        if path == FONT_DATA and any(
+            mine.get(unit, MISSING) == theirs.get(unit, MISSING) for mine, theirs in sides
+        ):
+            continue
+        kept.append((unit, path, conflict))
+    return kept
+
+
 def build_catalog(store, um: UnitMerge, theirs: str, ours: str, changed=None) -> dict:
     """What the branch would bring, unit by unit, with what the rules read
-    (:mod:`fontra_hive.mergeselect`): the catalog ``merge-preview`` sends."""
+    (:mod:`fontra_hive.mergeselect`): the catalog ``merge-preview`` sends.
+    A unit of ``font-data.json`` that goes into the .glyphs as the base or
+    the target has it is left out (:func:`same_as_written`)."""
     changed = um.changed() if changed is None else changed
+    changed = same_as_written(um, changed)
     theirsInfo = um.read_path(um.theirs, mergeunits.GLYPH_INFO_FILE)
     baseInfo = um.read_path(um.base, mergeunits.GLYPH_INFO_FILE)
     oursInfo = um.read_path(um.ours, mergeunits.GLYPH_INFO_FILE)
@@ -683,10 +725,12 @@ def commit_message(
     after: dict,
     changedGlyphs: list[str],
     resolved: list,
+    templates=(fontdiff.UNKNOWN, fontdiff.UNKNOWN),
 ) -> tuple[str, list]:
-    """The message of a partial merge, and its changes beyond the glyph."""
+    """The message of a partial merge, and its changes beyond the glyph
+    (``templates``: the Glyphs sources before and after, fontdiff.as_written)."""
     try:
-        summary = fontdiff.font_changes(before, after)
+        summary = fontdiff.font_changes(before, after, templates=templates)
     except Exception:  # never lose a merge over its description
         summary = []
     taken = glyphs_of_units(units)

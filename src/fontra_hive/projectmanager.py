@@ -2324,8 +2324,26 @@ class DevHiveProjectManager(CommentRoutesMixin):
         defaultHead = store.head(default)
         reference = self._fontFilesAt(store, defaultHead) if defaultHead else None
         origins = fontdiff.default_branch_origins(store, state["intoHead"], defaultHead)
-        changes, domains = fontdiff.domains_written(before, after, reference, origins)
         ours = store.folder_files(state["intoHead"], GLYPHS_SOURCE)
+        sourceAfter = self._glyphsSourceAfter(ours, result)
+        # font-data.json as it goes into the .glyphs (audit G3R-4).
+        templates = {
+            "before": fontdiff.store_template(store, ours),
+            "after": self._templateAfter(store, sourceAfter, result),
+            "reference": lambda: fontdiff.template_of_files(
+                fontdiff.template_files(store.folder_files(defaultHead, GLYPHS_SOURCE) if defaultHead else {}),
+                store.read_blob,
+            ),
+        }
+        changes, domains = fontdiff.domains_written(before, after, reference, origins, templates)
+        return self._withGlyphsSource(
+            store, state["intoHead"], defaultHead, ours, sourceAfter, changes, domains
+        )
+
+    @staticmethod
+    def _glyphsSourceAfter(ours: dict, result) -> dict:
+        """The Glyphs source (``{path: blob id}``) once ``result`` is
+        written over ``ours``."""
         sourceAfter = dict(ours)
         for path, data in result.changes.items():
             if not path.startswith(GLYPHS_SOURCE + "/"):
@@ -2334,9 +2352,23 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 sourceAfter.pop(path, None)
             else:
                 sourceAfter[path] = Blob.from_string(data).id.decode("ascii")
-        return self._withGlyphsSource(
-            store, state["intoHead"], defaultHead, ours, sourceAfter, changes, domains
-        )
+        return sourceAfter
+
+    @staticmethod
+    def _templateAfter(store, sourceAfter: dict, result):
+        """The loader of the template ``sourceAfter`` names, its files read
+        from ``result`` (not written yet) or the store."""
+        written = {
+            Blob.from_string(data).id.decode("ascii"): data
+            for path, data in result.changes.items()
+            if path.startswith(GLYPHS_SOURCE + "/") and data is not None
+        }
+        files = fontdiff.template_files(sourceAfter)
+
+        def read(blob):
+            return written[blob] if blob in written else store.read_blob(blob)
+
+        return lambda: fontdiff.template_of_files(files, read)
 
     @staticmethod
     def _withGlyphsSource(store, intoHead, defaultHead, ours, after, changes, domains):
@@ -2509,6 +2541,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
             if p.startswith("glyphs/") and p.endswith(".json")
         ]
         plan["changedGlyphs"] = changedGlyphs
+        oursSource = store.folder_files(ours, GLYPHS_SOURCE)
         plan["message"], _ = partialmerge.commit_message(
             source=source,
             target=target,
@@ -2520,6 +2553,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
             after=after,
             changedGlyphs=changedGlyphs,
             resolved=result.resolved,
+            templates=(
+                fontdiff.store_template(store, oursSource),
+                self._templateAfter(store, self._glyphsSourceAfter(oursSource, result), result),
+            ),
         )
         paths: dict[str, list] = {}
         for unit in units:
@@ -3395,6 +3432,16 @@ class DevHiveProjectManager(CommentRoutesMixin):
         cache = self._sourcesCache()
         changes = []
         fontData = store.file_sha(new, fontdiff.FONT_DATA)
+        # font-data.json as it goes into the .glyphs (audit G3R-4): each
+        # version with its Glyphs source, listed and read only if needed.
+        def template(sha):
+            def load():
+                folder = store.folder_files(sha, GLYPHS_SOURCE) if sha else {}
+                return fontdiff.template_of_files(fontdiff.template_files(folder), store.read_blob)
+
+            return load
+
+        templates = (template(old), template(new))
         for path in fontdiff.FONT_FILES:
             before = store.file_sha(old, path) if old else None
             after = store.file_sha(new, path)
@@ -3403,7 +3450,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
             # The kerning names its sources: from the font data of "new".
             names = fontData if path == fontdiff.KERNING_FILE else None
             withLines = detail and path == fontdiff.FEATURES
-            key = ("fontdiff", path, before, after, names, withLines)
+            sources = (
+                (store.file_sha(old, GLYPHS_SOURCE) if old else None, store.file_sha(new, GLYPHS_SOURCE))
+                if path == fontdiff.FONT_DATA
+                else None
+            )
+            key = ("fontdiff", path, before, after, names, withLines, sources)
             described = cache.get(key)
             if described is None:
                 sourceNames = None
@@ -3419,6 +3471,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                         store.read_blob(after) if after else None,
                         sourceNames,
                         withLines,
+                        templates,
                     )
                 except Exception:  # one change we cannot describe: not the history
                     logger.exception("could not describe the change of %s", path)

@@ -680,7 +680,17 @@ class HiveWrite:
         default = store.head(hiveProject.defaultBranch)
         reference = _fontFilesAt(store, default) if default else None
         origins = fontdiff.default_branch_origins(store, base, default)
-        _, domains = fontdiff.domains_written(before, after, reference, origins)
+        # font-data.json as it goes into the .glyphs (audit G3R-4); a recipe
+        # does not write the Glyphs source: the base's before and after.
+        def template(sha):
+            def load():
+                files = store.folder_files(sha, fontdiff.GLYPHS_SOURCE_FOLDER) if sha else {}
+                return fontdiff.template_of_files(fontdiff.template_files(files), store.read_blob)
+
+            return load
+
+        templates = {"before": template(base), "after": template(base), "reference": template(default)}
+        _, domains = fontdiff.domains_written(before, after, reference, origins, templates)
         closed = [d for d in domains if not hiveProject.can(d)]
         if closed:
             if origins.cut and closed[0] in fontdiff.copies_reference(after, reference):
