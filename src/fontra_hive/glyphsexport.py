@@ -1130,7 +1130,12 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
     # What a layer of the file has that Fontra's has no place for (b, d, f):
     # out of the layers fontra-glyphs reads, by Glyphs layer id, for
     # write_properties.
-    layers, layerExtras = layer_extras_out(layers)
+    said: list = []
+    layers, layerExtras = layer_extras_out(layers, said)
+    if said:
+        problems.append(
+            f"{glyph.name}: not written, not of the type GlyphsApp reads: {', '.join(sorted(set(said)))}"
+        )
     # e: the components whose alignment Hive sets (automatic too): the
     # export does not freeze them (freeze_components, align_like_masters).
     alignmentSet = alignment_set(layers)
@@ -1188,7 +1193,39 @@ def alignment_set(layers: dict) -> dict:
     return out
 
 
-def layer_extras_out(layers: dict) -> tuple[dict, dict]:
+COMPONENT_ANCHOR = "com.glyphsapp.component.anchor"
+# GlyphsApp 3's alignment of a component: -1 off, 0 automatic, 1 forced.
+COMPONENT_ALIGNMENTS = (-1, 0, 1)
+
+
+def components_checked(layer, said: list | None = None):
+    """The layer with each component's alignment and anchor (e) as
+    GlyphsApp reads them (audit G3R-12): an alignment that is not -1, 0 or
+    1, an anchor that is not a text, left out (fontra-glyphs would write
+    them as they are) and said."""
+    components, changed = [], False
+    for component in layer.glyph.components:
+        data = component.customData or {}
+        bad = []
+        alignment = data.get(COMPONENT_ALIGNMENT)
+        if COMPONENT_ALIGNMENT in data and (
+            isinstance(alignment, bool) or alignment not in COMPONENT_ALIGNMENTS
+        ):
+            bad.append(COMPONENT_ALIGNMENT)
+        if COMPONENT_ANCHOR in data and not isinstance(data[COMPONENT_ANCHOR], str):
+            bad.append(COMPONENT_ANCHOR)
+        if bad:
+            if said is not None:
+                said.extend(f"{component.name}: {'alignment' if k == COMPONENT_ALIGNMENT else 'anchor'}" for k in bad)
+            component = replace(component, customData={k: v for k, v in data.items() if k not in bad})
+            changed = True
+        components.append(component)
+    if not changed:
+        return layer
+    return replace(layer, glyph=replace(layer.glyph, components=components))
+
+
+def layer_extras_out(layers: dict, said: list | None = None) -> tuple[dict, dict]:
     """``(layers without the extra keys, {Glyphs layer id: extras})``: what
     Hive keeps of a layer of the file that fontra-glyphs does not write
     (:data:`LAYER_EXTRA_KEYS`), taken out of the layers so that fontra-glyphs
@@ -1198,6 +1235,7 @@ def layer_extras_out(layers: dict) -> tuple[dict, dict]:
 
     out, extras = {}, {}
     for layerName, layer in layers.items():
+        layer = components_checked(layer, said)
         custom = layer.customData or {}
         mine = {k: copy.deepcopy(v) for k, v in custom.items() if k in LAYER_EXTRA_KEYS}
         if mine:
@@ -1309,11 +1347,35 @@ def _write_user_data(raw: dict, want, said: list | None = None) -> bool:
     return True
 
 
-def write_glyph_properties(raw: dict, properties: dict) -> None:
+# The values GlyphsApp 3 writes for a glyph's case and direction
+# (GlyphsFileFormatv3.md; the panel's choices).
+GLYPH_CASES = ("noCase", "upper", "lower", "smallCaps", "minor", "other")
+GLYPH_DIRECTIONS = ("LTR", "RTL", "BIDI", "VTR", "VTL")
+GLYPH_TEXT_KEYS = ("category", "subCategory", "script", "production", "note")
+
+
+def glyph_property_ok(key: str, value) -> bool:
+    """A glyph's property (c) of the type GlyphsApp reads (audit G3R-12):
+    a text for the category, sub-category, script, production name and
+    note; a list of texts for the tags; one of GlyphsApp 3's values for the
+    case and the direction."""
+    if key in GLYPH_TEXT_KEYS:
+        return isinstance(value, str)
+    if key == "tags":
+        return isinstance(value, list) and all(isinstance(t, str) for t in value)
+    if key == "case":
+        return value in GLYPH_CASES
+    if key == "direction":
+        return value in GLYPH_DIRECTIONS
+    return False
+
+
+def write_glyph_properties(raw: dict, properties: dict, said: list | None = None) -> None:
     """A glyph's properties (c) into the file's glyph: each one Hive has is
     written, each one Hive took off (None) taken off, the others as the
     file has them; ``locked = 1`` from Fontra's lock when Hive knows the
-    file's (:func:`to_glyphs_glyph`)."""
+    file's (:func:`to_glyphs_glyph`). A value not of the type GlyphsApp
+    reads is not written (the file's stays) and is said (``said``)."""
     from . import glyphsimport as gi
 
     want = properties.get("glyph")
@@ -1324,6 +1386,9 @@ def write_glyph_properties(raw: dict, properties: dict) -> None:
             value = want[key]
             if value is None or value == "" or value == []:
                 raw.pop(key, None)
+            elif not glyph_property_ok(key, value):
+                if said is not None:
+                    said.append(key)
             elif raw.get(key) != value:
                 _put(raw, key, copy.deepcopy(value))
     if properties.get("locked"):
@@ -1805,7 +1870,12 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
 
     _set_keys(raw, properties["keys"], version)
     # c: the glyph's properties and its lock.
-    write_glyph_properties(raw, properties)
+    said: list = []
+    write_glyph_properties(raw, properties, said)
+    if said:
+        problems.append(
+            f"{name}: not written, not of the type GlyphsApp reads: {', '.join(said)} (the file's kept)"
+        )
     # b: the glyph's userData; a layer's extras (b, d, f).
     if properties.get("userData") is not None:
         said: list = []
