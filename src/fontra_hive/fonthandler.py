@@ -53,6 +53,7 @@ and ``scheduleDataWrite`` stops being overridden.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 from dataclasses import dataclass
@@ -122,6 +123,22 @@ class HiveFontHandler(FontHandler):
     # the default branch without "editdefault", a branch kept to some people
     # (fontra_hive.branchaccess). Called at each edit: must be cheap.
     branchRefusalFor: Callable[[Access], str | None] | None = None
+
+    def _editSection(self) -> asyncio.Lock:
+        """One critical section per font (audit G3R-3): a final edit is
+        read (its domains, the rules before and after), guarded, applied and
+        its brackets brought in line with nobody else's final edit in
+        between. Without it, a guard that reads a glyph from the disk lets
+        the loop run another person's edit: the rules read before were no
+        longer those the change applied to, and ``derive`` looked for the
+        rule touched at an index that named nothing (or another rule); the
+        refusal of a pair whose bracket another glyph uses could miss a
+        component added at the same moment (§ 2.6). Live edits
+        (``editIncremental``) are not held: they write nothing."""
+        lock = self.__dict__.get("_hiveEditLock")
+        if lock is None:
+            lock = self.__dict__["_hiveEditLock"] = asyncio.Lock()
+        return lock
 
     def branchRefusal(self, access: Access | None) -> str | None:
         if access is None or self.branchRefusalFor is None:
@@ -328,6 +345,11 @@ class HiveFontHandler(FontHandler):
         # The rollback is checked too: the client sends it back as an edit
         # to undo.
         self._checkShape(finalChange, rollbackChange)
+        async with self._editSection():
+            await self._editFinalHeld(finalChange, rollbackChange, editLabel, broadcast, connection)
+
+    async def _editFinalHeld(self, finalChange, rollbackChange, editLabel, broadcast, connection) -> None:
+        """:meth:`editFinal` inside the font's critical section."""
         domains, before, after = await self._domainsOf(finalChange)
         if after is not None and rollbackChange is not None:
             undoDomains, _, _ = await self._domainsOf(rollbackChange, after)
@@ -351,6 +373,10 @@ class HiveFontHandler(FontHandler):
         moved to the rule of its range), the same guards. The designer's
         (``edit``), written in the person's name, sent to every page."""
         self._checkCanEdit(connection, touched={EDIT})
+        async with self._editSection():
+            return await self._makeItABracketHeld(ruleIndex, parent, target, connection)
+
+    async def _makeItABracketHeld(self, ruleIndex, parent, target, connection) -> bool:
         rules = (await self._rulesNow()).get("rules") or []
         if not (
             isinstance(ruleIndex, int)
