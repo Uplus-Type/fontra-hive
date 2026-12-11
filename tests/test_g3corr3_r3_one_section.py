@@ -154,3 +154,22 @@ def test_the_section_is_one_per_font(tmp_path):
             assert b.handler._editSection() is b.handler._editSection()
 
     run(go())
+
+
+def test_the_bench_watches_no_file(tmp_path):
+    """g3-corr3, after the Mac run (13 h 08): the bench's .fontra backend
+    does not watch its folder. On macOS, Fontra's watcher took the package
+    written just before by with_hand_rule as an external change, read
+    font-data.json again from the disk over the edit waiting in its 0.2 s
+    write scheduler, and the manager's reordering of the rules was lost
+    (the re-check's test_rf_a_pair_written_while_someone_deletes_a_rule_…
+    then deleted dollar's rule at index 0). The server's backend polls its
+    branch instead and keeps its pending edits."""
+    package = with_hand_rule(tmp_path)
+
+    async def go():
+        async with Bench(package) as b:
+            assert getattr(b.handler.backend, "fileWatcher", None) is None
+            assert hasattr(b.designer.proxy, "reloadData")
+
+    run(go())

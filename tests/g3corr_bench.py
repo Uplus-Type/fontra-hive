@@ -29,13 +29,18 @@ class _Connection(SimpleNamespace):
 
 def connection(user: str):
     sent = []
+    reloaded = []
 
     async def externalChange(change, isLiveChange):
         sent.append(change)
 
+    async def reloadData(pattern):
+        reloaded.append(pattern)
+
     return _Connection(
         authorizationToken=f"token-{user}", clientUUID=f"c-{user}",
-        proxy=SimpleNamespace(externalChange=externalChange), sent=sent,
+        proxy=SimpleNamespace(externalChange=externalChange, reloadData=reloadData),
+        sent=sent, reloaded=reloaded,
     )
 
 
@@ -55,8 +60,22 @@ class Bench:
             "token-mei": Access(HiveUser("mei", "Mei", "mei@example.com"), "designer", EDIT_ONLY),
             "token-zoe": Access(HiveUser("zoe", "Zoé", "zoe@example.com"), "manager", MANAGER),
         }
+        backend = getFileSystemBackend(self.package)
+        # No file watcher (g3-corr3, after the Mac run of 11 December 2026):
+        # the server's backend (GitFontraBackend) polls the branch's head and
+        # keeps its pending edits on top; Fontra's .fontra backend watches
+        # the folder, and on macOS reports the package written just before
+        # the bench opened it (by another backend: with_hand_rule) as an
+        # external change, which it reads again from the disk over what
+        # waits in its own 0.2 s write scheduler: an edit just made was lost
+        # under the test (the sandbox's watchfiles never reports anything).
+
+        async def watchExternalChanges(callback):
+            return None
+
+        backend.watchExternalChanges = watchExternalChanges
         self.handler = HiveFontHandler(
-            backend=getFileSystemBackend(self.package),
+            backend=backend,
             projectIdentifier="HiveTest",
             metaInfoProvider=None,
             accessForToken=accesses.get,
