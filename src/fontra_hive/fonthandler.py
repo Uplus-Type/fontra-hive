@@ -270,6 +270,18 @@ class HiveFontHandler(FontHandler):
                     "its pair stays in the rule"
                 )
 
+    async def _checkInfos(self, change, rulesAfter) -> None:
+        """The range written into a bracket's info does not overlap another
+        bracket of the glyph (audit G3R-9), against the rules as the change
+        leaves them."""
+        if not bracketsync.written_infos(change):
+            return
+        rules = (rulesAfter if rulesAfter is not None else await self._rulesNow()).get("rules") or []
+        axes = bracketsync.design_axes(getattr(await self.getData("axes"), "axes", []))
+        refusal = bracketsync.info_refusal(change, rules, axes)
+        if refusal:
+            raise ReadOnlyError(refusal)
+
     async def _checkDeletionsKept(self, change) -> None:
         """A glyph a bracket needs is not deleted silently (audit G3R-8): a
         bracket glyph another glyph uses as a component (as taking its pair
@@ -387,6 +399,7 @@ class HiveFontHandler(FontHandler):
         if again:
             raise ReadOnlyError(again)
         await self._checkDeletionsKept(finalChange)
+        await self._checkInfos(finalChange, after)
         await self._checkBracketsKept(before, after)
         await self._checkRules(before, after)
         await super().editFinal(

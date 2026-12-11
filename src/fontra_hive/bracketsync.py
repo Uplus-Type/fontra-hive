@@ -405,6 +405,67 @@ def deleted_glyphs(change) -> set:
     return found
 
 
+def written_infos(change) -> dict:
+    """``{bracket glyph: info}``: the infos a change writes (a bracket glyph
+    made whole, or its ``customData`` key :data:`BRACKET`)."""
+    found = {}
+
+    def walk(c, prefix):
+        if not isinstance(c, dict):
+            return
+        path = prefix + tuple(c.get("p") or [])
+        args = c.get("a") or []
+        if c.get("f") == "=" and len(args) >= 2:
+            if path == ("glyphs",) and isinstance(args[0], str) and parent_of(args[0]):
+                glyph = args[1] if isinstance(args[1], dict) else {}
+                info = (glyph.get("customData") or {}).get(BRACKET) if isinstance(glyph.get("customData"), dict) else None
+                if info is not None:
+                    found[args[0]] = info
+            elif (
+                len(path) == 3
+                and path[0] == "glyphs"
+                and path[2] == "customData"
+                and args[0] == BRACKET
+                and parent_of(path[1])
+            ):
+                found[path[1]] = args[1]
+            elif len(path) == 2 and path[0] == "glyphs" and args[0] == "customData" and parent_of(path[1]):
+                data = args[1] if isinstance(args[1], dict) else {}
+                if BRACKET in data:
+                    found[path[1]] = data[BRACKET]
+        for child in c.get("c") or []:
+            walk(child, path)
+
+    walk(change, ())
+    return found
+
+
+def info_refusal(change, rules, axes) -> str | None:
+    """A range written into a bracket's info (*Change the range*, a page
+    forced) that overlaps another bracket of the glyph (audit G3R-9): the
+    same guard and sentence as a range written in a rule (:func:`rules_refusal`)."""
+    infos = written_infos(change)
+    if not infos:
+        return None
+    pairs = bracket_pairs(rules, axes)
+    for name, info in sorted(infos.items()):
+        parent = parent_of(name)
+        if not isinstance(info, dict) or info.get("parent") != parent:
+            continue
+        box = info_box(info, axes)
+        if not box:
+            continue
+        for (otherParent, other), otherBox in pairs.items():
+            if otherParent != parent or other == name or not otherBox:
+                continue
+            if boxes_overlap(box, otherBox, axes):
+                return (
+                    f"{name}: {parent} has a bracket over that range already "
+                    f"({other}, {range_words(otherBox, axes)}). The brackets of a glyph do not overlap."
+                )
+    return None
+
+
 def made_again_refusal(change, glyphMap) -> str | None:
     """A change that makes a bracket glyph under a name the font has now
     (audit G3R-6): the Redo of a bracket undone, after someone made another
