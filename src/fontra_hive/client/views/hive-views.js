@@ -2719,7 +2719,54 @@ export function showRefusal(text) {
 
 // Install the net on a view controller (editor, font overview, font info).
 // Returns false when there is nothing to guard or it is already there.
-export function installEditGuard(controller, { say = showRefusal, incrementalGraceMs = 2000 } = {}) {
+// A rule processing other than the brackets' one, written into a font with
+// brackets (g3-corr4, point 2): the server refuses it with a warning that
+// begins "Rule processing to confirm [tags]: "; the page asks in a dialog
+// of Hive's own (Fontra's Font info is not changed) and, confirmed, sends
+// the same change again with the rule processing confirmed
+// (hiveEditFinalConfirmed). null for any other refusal.
+export const RULE_PROCESSING_CONFIRM = "Rule processing to confirm";
+
+export function ruleProcessingQuestion(reason) {
+  const match = String(reason ?? "").match(/^Rule processing to confirm \[([^\]]*)\]: ([\s\S]*)$/);
+  if (!match) return null;
+  const words = match[1].trim();
+  return { tags: words === "none" || !words ? [] : words.split(/\s+/), text: match[2] };
+}
+
+// The dialog: the warning, "Change it" or "Keep it". Resolves true when
+// the person confirms; Escape, the backdrop and "Keep it" resolve false.
+export function askRuleProcessing(text) {
+  ensureStyle();
+  return new Promise((resolve) => {
+    const backdrop = el("div", { class: "hive-backdrop", onclick: () => close(false) });
+    const dialog = el("div", { class: "hive-dialog hive-rule-processing", role: "alertdialog" });
+    isolateKeys(dialog);
+    const onKey = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        close(false);
+      }
+    };
+    const close = (answer) => {
+      backdrop.remove();
+      dialog.remove();
+      document.removeEventListener("keydown", onKey, true);
+      resolve(answer);
+    };
+    const keep = el("button", { class: "pill plain keep", onclick: () => close(false) }, ["Keep it"]);
+    dialog.append(
+      el("h3", {}, ["Change the Rule processing?"]),
+      el("p", { class: "question" }, [text]),
+      el("div", { class: "footer" }, [keep, el("button", { class: "pill red change", onclick: () => close(true) }, ["Change it"])])
+    );
+    document.addEventListener("keydown", onKey, true);
+    document.body.append(backdrop, dialog);
+    keep.focus?.();
+  });
+}
+
+export function installEditGuard(controller, { say = showRefusal, incrementalGraceMs = 2000, ask = askRuleProcessing } = {}) {
   const fontController = controller?.fontController;
   if (!fontController?.editFinal || fontController.__hiveEditGuard) return false;
   fontController.__hiveEditGuard = true;
@@ -2748,12 +2795,39 @@ export function installEditGuard(controller, { say = showRefusal, incrementalGra
     await reload();
   };
   const editFinal = fontController.editFinal.bind(fontController);
+  // The warning confirmed: the same change, with the rule processing the
+  // person confirmed; the page keeps it as it made it. Refused again (the
+  // font changed meanwhile): said and taken back, as any refusal.
+  const confirmed = async (question, finalChange, rollbackChange, rest) => {
+    try {
+      const result = await fontController.font.hiveEditFinalConfirmed(
+        finalChange,
+        rollbackChange,
+        rest[0],
+        rest[1] ?? false,
+        question.tags
+      );
+      fontController.notifyChangeListeners?.(finalChange, false);
+      return result;
+    } catch (error) {
+      const reason = readOnlyReason(error);
+      say(refusalText(reason ?? String(error?.message ?? error)));
+      takeBack(rollbackChange);
+      return error;
+    }
+  };
   fontController.editFinal = async (finalChange, rollbackChange, ...rest) => {
     try {
       return await editFinal(finalChange, rollbackChange, ...rest);
     } catch (error) {
       const reason = readOnlyReason(error);
       if (reason === null) throw error;
+      const question = ruleProcessingQuestion(reason);
+      if (question) {
+        if (await ask(question.text)) return await confirmed(question, finalChange, rollbackChange, rest);
+        takeBack(rollbackChange); // kept as it was
+        return error;
+      }
       say(refusalText(reason));
       takeBack(rollbackChange); // once the caller is done
       return error;

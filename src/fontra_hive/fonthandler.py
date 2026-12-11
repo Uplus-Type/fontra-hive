@@ -31,6 +31,9 @@ changing Fontra:
   a font whose rule processing is another, it sets rvrn with it for
   someone with *Font settings* (and says so), and is refused for anyone
   else: the server never writes the rule processing in their name (G3R-5);
+  a rule processing other than rvrn written into a font with brackets is
+  refused with a warning (how many brackets, what changes) until the
+  person confirms it (``hiveEditFinalConfirmed``: Hive's page asks);
 - **names**: a name with a control character or a line break (a glyph, a
   source, an axis, a kerning group, a key of the custom data) is refused
   there too (:func:`fontra_hive.writedomains.nameWithControlCharacter`);
@@ -463,7 +466,27 @@ class HiveFontHandler(FontHandler):
         async with self._editSection():
             await self._editFinalHeld(finalChange, rollbackChange, editLabel, broadcast, connection)
 
-    async def _editFinalHeld(self, finalChange, rollbackChange, editLabel, broadcast, connection) -> None:
+    @remoteMethod
+    async def hiveEditFinalConfirmed(
+        self, finalChange, rollbackChange, editLabel, broadcast=False, confirmedTags=None, *, connection
+    ) -> None:
+        """``editFinal`` again, once the person confirmed the warning of a
+        rule processing other than the brackets' one (g3-corr4, point 2):
+        Hive's page shows it in a dialog of its own (Fontra's Font info is
+        not changed) and sends the same change with the rule processing it
+        confirmed. Every check is made again; only the warning passes, and
+        only for that rule processing."""
+        self._checkShape(finalChange, rollbackChange)
+        if not (isinstance(confirmedTags, list) and all(isinstance(t, str) for t in confirmedTags)):
+            raise ReadOnlyError("The rule processing confirmed is not a list of feature tags: nothing changed.")
+        async with self._editSection():
+            await self._editFinalHeld(
+                finalChange, rollbackChange, editLabel, broadcast, connection, confirmed=confirmedTags
+            )
+
+    async def _editFinalHeld(
+        self, finalChange, rollbackChange, editLabel, broadcast, connection, confirmed=None
+    ) -> None:
         """:meth:`editFinal` inside the font's critical section."""
         domains, before, after = await self._domainsOf(finalChange)
         if after is not None and rollbackChange is not None:
@@ -485,21 +508,36 @@ class HiveFontHandler(FontHandler):
         await self._checkInfos(finalChange, after)
         await self._checkBracketsKept(before, after)
         await self._checkRules(before, after)
-        ruleProcessing = await self._ruleProcessingOf(connection, finalChange, before, after)
+        ruleProcessing = await self._ruleProcessingOf(connection, finalChange, before, after, confirmed)
         await super().editFinal(
             finalChange, rollbackChange, editLabel, broadcast, connection=connection
         )
         await self._syncBrackets(finalChange, before, after, connection, ruleProcessing)
 
-    async def _ruleProcessingOf(self, connection, change, before, after) -> list | None:
+    async def _ruleProcessingOf(self, connection, change, before, after, confirmed=None) -> list | None:
         """The rule processing the brackets ``change`` places need, written
-        with them (:meth:`_bracketsRuleProcessing`), or None."""
-        tags = (after if after is not None else await self._rulesNow()).get("featureTags") or []
+        with them (:meth:`_bracketsRuleProcessing`), or None. A change that
+        writes the rule processing itself, to another than the brackets'
+        one, in a font with brackets (as the change leaves them, those it
+        places comprised): refused with the warning to confirm (g3-corr4,
+        point 2), unless ``confirmed`` is the rule processing it writes."""
         axes = bracketsync.design_axes(getattr(await self.getData("axes"), "axes", []))
         skip = (await self.getData("customData") or {}).get(bracketsync.SKIP_EXPORT) or []
         placed = bracketsync.placed_brackets(
             change, (before or {}).get("rules"), (after or {}).get("rules") if after is not None else None, axes, skip
         )
+        if before is not None and after is not None and list(before.get("featureTags") or []) != list(
+            after.get("featureTags") or []
+        ):
+            tags = list(after.get("featureTags") or [])
+            want = bracketsync.bracket_feature_tags(dict(await self.getData("customData") or {}))
+            brackets = bracketsync.brackets_in_rules(after.get("rules")) + [
+                tuple(pair.split(" → ", 1)) for pair in placed
+            ]
+            if brackets and tags != want and (confirmed is None or list(confirmed) != tags):
+                raise ReadOnlyError(bracketsync.rule_processing_question(tags, want, brackets))
+            return None  # the person's own choice: the brackets do not set it again
+        tags = (after if after is not None else await self._rulesNow()).get("featureTags") or []
         return await self._bracketsRuleProcessing(connection, placed, tags)
 
     @remoteMethod

@@ -128,6 +128,14 @@ class Bench:
         await self.handler.editFinal(change, rollback, label, True, connection=who or self.designer)
         await self.handler.finishWriting()
 
+    async def confirmed(self, change, rollback, tags, who=None, label="edit"):
+        """The same change sent again once the person confirmed the warning
+        of a rule processing (g3-corr4, point 2): what Hive's page sends."""
+        await self.handler.hiveEditFinalConfirmed(
+            change, rollback, label, True, tags, connection=who or self.manager
+        )
+        await self.handler.finishWriting()
+
     async def rules(self):
         from fontra.core.classes import unstructure
 

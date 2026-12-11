@@ -209,7 +209,11 @@ def test_d1_every_rule_is_the_designers_the_rule_processing_stays_font_settings(
             with pytest.raises(ReadOnlyError, match="Font settings"):
                 await b.edit(mixedChange, mixedBack)
             assert await b.rules() == now
-            await b.edit(tags, back, who=b.manager)  # Zoé, Font settings
+            # Zoé, Font settings: in a font with brackets, rclt asks her to
+            # confirm (g3-corr4, point 2), then passes.
+            with pytest.raises(ReadOnlyError, match="Rule processing to confirm"):
+                await b.edit(tags, back, who=b.manager)
+            await b.confirmed(tags, back, ["rclt"])
             assert (await b.rules())["featureTags"] == ["rclt"]
             await b.edit(back, tags, who=b.manager)
 

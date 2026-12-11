@@ -661,6 +661,33 @@ def placed_brackets(change, rulesBefore, rulesAfter, axes, skip=()) -> list:
     return found
 
 
+def rule_processing_effect(tags) -> str:
+    """What a rule processing does to the brackets in Hive's fonts."""
+    tags = [t for t in tags or [] if isinstance(t, str)]
+    if not tags:
+        return "Hive's fonts will not apply them (no feature)"
+    if tags == ["rclt"]:
+        return "in Hive's fonts, they will apply after the other features (rvrn applies them first)"
+    if tags == ["rvrn"]:
+        return "in Hive's fonts, they will apply before the other features"
+    return f"in Hive's fonts, they will apply in {tags_words(tags)}, not first as with rvrn"
+
+
+def rule_processing_question(tags, want, brackets) -> str:
+    """The warning a change of the rule processing of a font with brackets
+    asks to confirm (g3-corr4, point 2): how many brackets, what changes.
+    It begins with :data:`CONFIRM_PREFIX` and the tags in brackets, which
+    Hive's page reads (``ruleProcessingQuestion`` of ``hive-views.js``)."""
+    count = len(brackets)
+    names = sorted({parent for parent, _ in brackets})
+    shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+    return (
+        f"{CONFIRM_PREFIX} [{tags_words(tags)}]: the font has {count} bracket{'s' if count != 1 else ''} "
+        f"({shown}). With {tags_words(tags)}, {rule_processing_effect(tags)}; the .glyphs keeps "
+        f"{tags_words(want)}, as GlyphsApp does for bracket layers. Change the Rule processing anyway?"
+    )
+
+
 def brackets_in_rules(rules) -> list:
     """The pairs of the rules ``BRACKET.*`` that are brackets (``parent →
     parent.BRACKET.varAltNN``): those the rule processing applies."""

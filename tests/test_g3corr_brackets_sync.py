@@ -251,8 +251,11 @@ def test_font_settings_stay_font_settings(tmp_path):
             ahead["rules"] = [ahead["rules"][1], ahead["rules"][0]]
             await b.edit(*rules_change(now, ahead))
             assert [r["name"] for r in (await b.rules())["rules"]] == ["BRACKET.Weight_300_400", "BRACKET.Weight_600_900"]
-            # The manager may change the rule processing.
-            await b.edit(tags, back, who=b.manager)
+            # The manager may change the rule processing: in a font with
+            # brackets, once she confirms it (g3-corr4, point 2).
+            with pytest.raises(ReadOnlyError, match="Rule processing to confirm"):
+                await b.edit(tags, back, who=b.manager)
+            await b.confirmed(tags, back, ["rclt"])
             assert (await b.rules())["featureTags"] == ["rclt"]
 
     run(go())
