@@ -263,6 +263,10 @@ class HiveFontHandler(FontHandler):
         for parent, name in sorted(gone):
             if name not in glyphMap or bracketsync.parent_of(name) != parent:
                 continue
+            glyph = await self.getGlyph(name)
+            if glyph is not None and (glyph.customData or {}).get(bracketsync.LOCKED):
+                # The panel's refusal of Delete (audit G3R-10).
+                raise ReadOnlyError(f"{name} is locked (Fontra's lock): its pair stays in the rule. Unlock it first.")
             users = await self._glyphsUsing(name, glyphMap)
             if users:
                 raise ReadOnlyError(

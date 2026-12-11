@@ -55,6 +55,7 @@ import re
 import uuid
 
 BRACKET = "com.fontrahive.bracket"
+LOCKED = "fontra.glyph.locked"
 SKIP_EXPORT = "public.skipExportGlyphs"
 STATUS = "fontra.development.status"
 GLYPHS_LAYER_ID = "com.glyphsapp.layer.layerId"
@@ -682,6 +683,11 @@ async def uses_any(font: "Font", start: str, glyphJSON, names) -> str | None:
     return None
 
 
+def is_locked(glyph: dict | None) -> bool:
+    """Fontra's lock of a glyph (JSON), which the panel respects."""
+    return bool(((glyph or {}).get("customData") or {}).get(LOCKED))
+
+
 def is_bracket_of(name, parent, info) -> bool:
     return isinstance(info, dict) and info.get("parent") == parent and parent_of(name) == parent
 
@@ -750,6 +756,9 @@ async def rules_refusal(font: "Font", rules, touched) -> str | None:
             if target == parent:
                 return f"{label}: {parent} → {parent} replaces a glyph with itself."
             parentGlyph = await font.glyph(parent)
+            if is_locked(parentGlyph):
+                # The panel's refusal of Add bracket layer (audit G3R-10).
+                return f"{label}: {parent} is locked (Fontra's lock): no bracket made. Unlock it first."
 
             def ownBracket(name, parent=parent):
                 return name == parent or parent_of(name) == parent
@@ -757,6 +766,8 @@ async def rules_refusal(font: "Font", rules, touched) -> str | None:
             if target in glyphMap:
                 targetGlyph = await font.glyph(target)
                 info = ((targetGlyph or {}).get("customData") or {}).get(BRACKET)
+                if is_bracket_of(target, parent, info) and is_locked(targetGlyph):
+                    return f"{label}: {target} is locked (Fontra's lock): its range stays. Unlock it first."
                 if not is_bracket_of(target, parent, info):
                     # Audit G3R-7: the bracket holds a component of the target;
                     # in GlyphsApp a bracket is a layer of its parent.
