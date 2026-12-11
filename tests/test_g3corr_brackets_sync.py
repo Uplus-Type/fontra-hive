@@ -352,9 +352,11 @@ def test_a_pair_whose_bracket_is_a_component_stays_whatever_the_backend_knows(tm
 
 
 def test_the_first_rule_of_a_font_keeps_its_rule_processing(tmp_path):
-    """The rule processing is Font settings: the server sets it (rvrn, as
-    the import) only where the font has none, never over one written (audit
-    G3R-5, g3-corr3; before, the first rule of a font went to rvrn)."""
+    """The rule processing is Font settings: the server never writes it in
+    a designer's name (audit G3R-5). A bracket goes with rvrn (g3-corr4,
+    Jérémie's decision of 11 December 2026): where the rule processing is
+    another, a designer's bracket is refused, nothing changed, and a
+    manager's sets rvrn with it."""
     package = imported(tmp_path / "p")
 
     async def go():
@@ -364,13 +366,14 @@ def test_the_first_rule_of_a_font_keeps_its_rule_processing(tmp_path):
             await b.edit(tags, tags, who=b.manager)
             assert (await b.rules()) == {"featureTags": ["rclt"], "rules": []}
             name, change, rollback = await b.bracket("A", {"Weight": (600, 900)})
-            await b.edit(change, rollback)  # Mei
-            assert (await b.rules())["featureTags"] == ["rclt"]
-            await b.edit(*await b.unbracket(name))
+            with pytest.raises(ReadOnlyError, match="Rule processing is rclt"):
+                await b.edit(change, rollback)  # Mei
+            assert (await b.rules()) == {"featureTags": ["rclt"], "rules": []}
+            assert name not in await b.glyphMap()
             none = {"p": ["conditionalSubstitutions"], "f": "=", "a": ["featureTags", []]}
             await b.edit(none, tags, who=b.manager)
-            name, change, rollback = await b.bracket("A", {"Weight": (600, 900)})
-            await b.edit(change, rollback)  # Mei
+            with pytest.raises(ReadOnlyError, match="Rule processing is none"):
+                await b.edit(change, rollback)  # Mei
+            assert (await b.rules())["featureTags"] == []
+            await b.edit(change, rollback, who=b.manager)  # Zoé
             assert (await b.rules())["featureTags"] == ["rvrn"]
-
-    run(go())

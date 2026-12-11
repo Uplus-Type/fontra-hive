@@ -26,7 +26,11 @@ changing Fontra:
   after each change accepted, the other side of the brackets is brought in
   line (:func:`fontra_hive.bracketsync.derive`): written in the person's
   name, in the same commit, sent to every page (the sender's too), never
-  counted against the person's domains;
+  counted against the person's domains; a bracket goes with rvrn, as in
+  GlyphsApp (Jérémie's decision of 11 December 2026, g3-corr4): placed in
+  a font whose rule processing is another, it sets rvrn with it for
+  someone with *Font settings* (and says so), and is refused for anyone
+  else: the server never writes the rule processing in their name (G3R-5);
 - **names**: a name with a control character or a line break (a glyph, a
   source, an axis, a kerning group, a key of the custom data) is refused
   there too (:func:`fontra_hive.writedomains.nameWithControlCharacter`);
@@ -353,23 +357,93 @@ class HiveFontHandler(FontHandler):
         if refusal:
             raise ReadOnlyError(refusal)
 
-    async def _syncBrackets(self, change, before, after, connection) -> None:
+    def _mayWriteSettings(self, connection) -> bool:
+        """Whether the person on ``connection`` has *Font settings* (no
+        directory: everyone, the development default)."""
+        if self.accessForToken is None:
+            return True
+        access = self.accessFor(connection)
+        return access is not None and access.can(FONTSETTINGS)
+
+    async def _bracketsRuleProcessing(self, connection, placed, tags) -> list | None:
+        """A bracket goes with rvrn, as in GlyphsApp (Jérémie's decision of
+        11 December 2026, 13 h 19, g3-corr4). ``placed``: the brackets a
+        change places (:func:`fontra_hive.bracketsync.placed_brackets`);
+        ``tags``: the rule processing as the change leaves it. When they are
+        not the brackets' (rvrn, or the parameter a ``.glyphs`` imported
+        with *Feature for Feature Variations* chose): for someone with *Font
+        settings*, the rule processing to write with the bracket, in the
+        same commit; for anyone else, refused with a sentence, nothing
+        changed (G3R-5: the server never writes it in their name). None:
+        nothing to write."""
+        if not placed:
+            return None
+        want = bracketsync.bracket_feature_tags(dict(await self.getData("customData") or {}))
+        if list(tags or []) == want:
+            return None
+        if not self._mayWriteSettings(connection):
+            raise ReadOnlyError(bracketsync.rule_processing_refusal(", ".join(placed), tags, want))
+        return want
+
+    def _tell(self, connection, headline, message) -> None:
+        """An information to the person on ``connection`` (Fontra's
+        ``messageFromServer``: a dialog on their page), sent beside the edit,
+        not awaited inside the font's section."""
+        send = getattr(getattr(connection, "proxy", None), "messageFromServer", None)
+        if send is None:
+            return
+
+        async def go():
+            try:
+                await send(headline, message)
+            except Exception:
+                logger.exception("could not tell the page: %s", headline)
+
+        tasks = self.__dict__.setdefault("_hiveTellTasks", set())
+        task = asyncio.get_running_loop().create_task(go())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _writeDerived(self, derived, connection, ruleProcessing=None, tagsBefore=None) -> None:
+        """Write and send a change the server derived, and tell the person
+        when it set the rule processing (g3-corr4)."""
+        await self.updateLocalDataAndWriteToBackend(derived, connection)
+        await self.broadcastChange(derived, None, False, False)
+        if ruleProcessing is not None and any(
+            c.get("p") == ["conditionalSubstitutions"] and (c.get("a") or [None])[0] == "featureTags"
+            for c in derived.get("c") or []
+        ):
+            self._tell(
+                connection,
+                bracketsync.rule_processing_set(ruleProcessing),
+                f"The font's Rule processing was {bracketsync.tags_words(tagsBefore)}: its brackets now "
+                f"go with {bracketsync.tags_words(ruleProcessing)}, as bracket layers do in GlyphsApp "
+                "(Font info › Rules).",
+            )
+
+    async def _syncBrackets(self, change, before, after, connection, ruleProcessing=None) -> None:
         """The other side of the brackets, after ``change`` was accepted and
         applied: written as the person's edit (same author, same commit),
-        sent to every page, the sender's too (it did not make it)."""
+        sent to every page, the sender's too (it did not make it).
+        ``ruleProcessing``: written with it (:meth:`_bracketsRuleProcessing`)."""
         touched = bracketsync.touched_brackets(change)
         if not touched and after is None:
             return
         try:
             font = await bracketsync.font_of_handler(self)
-            derived = await bracketsync.derive(font, touched, (before or {}).get("rules"), (after or {}).get("rules") if after is not None else None)
+            derived = await bracketsync.derive(
+                font,
+                touched,
+                (before or {}).get("rules"),
+                (after or {}).get("rules") if after is not None else None,
+                ruleProcessing=ruleProcessing,
+            )
         except Exception:
             logger.exception("brackets: could not bring the rules in line")
             return
         if derived is None:
             return
-        await self.updateLocalDataAndWriteToBackend(derived, connection)
-        await self.broadcastChange(derived, None, False, False)
+        await self._writeDerived(derived, connection, ruleProcessing, font.featureTags)
 
     @remoteMethod
     async def editIncremental(self, liveChange, *, connection) -> None:
@@ -411,10 +485,22 @@ class HiveFontHandler(FontHandler):
         await self._checkInfos(finalChange, after)
         await self._checkBracketsKept(before, after)
         await self._checkRules(before, after)
+        ruleProcessing = await self._ruleProcessingOf(connection, finalChange, before, after)
         await super().editFinal(
             finalChange, rollbackChange, editLabel, broadcast, connection=connection
         )
-        await self._syncBrackets(finalChange, before, after, connection)
+        await self._syncBrackets(finalChange, before, after, connection, ruleProcessing)
+
+    async def _ruleProcessingOf(self, connection, change, before, after) -> list | None:
+        """The rule processing the brackets ``change`` places need, written
+        with them (:meth:`_bracketsRuleProcessing`), or None."""
+        tags = (after if after is not None else await self._rulesNow()).get("featureTags") or []
+        axes = bracketsync.design_axes(getattr(await self.getData("axes"), "axes", []))
+        skip = (await self.getData("customData") or {}).get(bracketsync.SKIP_EXPORT) or []
+        placed = bracketsync.placed_brackets(
+            change, (before or {}).get("rules"), (after or {}).get("rules") if after is not None else None, axes, skip
+        )
+        return await self._bracketsRuleProcessing(connection, placed, tags)
 
     @remoteMethod
     async def hiveMakeItABracket(self, ruleIndex, parent, target, *, connection) -> bool:
@@ -442,12 +528,16 @@ class HiveFontHandler(FontHandler):
         refusal = await bracketsync.rules_refusal(font, rules, touched)
         if refusal:
             raise ReadOnlyError(refusal)
-        derived = await bracketsync.derive(font, set(), rules, rules, touchedRules=touched)
+        ruleProcessing = None
+        if parent not in (font.customData.get(bracketsync.SKIP_EXPORT) or []):
+            ruleProcessing = await self._bracketsRuleProcessing(connection, [f"{parent} → {target}"], font.featureTags)
+        derived = await bracketsync.derive(
+            font, set(), rules, rules, touchedRules=touched, ruleProcessing=ruleProcessing
+        )
         if derived is None:
             return False
         self._checkShape(derived)
-        await self.updateLocalDataAndWriteToBackend(derived, connection)
-        await self.broadcastChange(derived, None, False, False)
+        await self._writeDerived(derived, connection, ruleProcessing, font.featureTags)
         return True
 
     async def processExternalChanges(self, reloadPattern) -> None:

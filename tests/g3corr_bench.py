@@ -30,6 +30,7 @@ class _Connection(SimpleNamespace):
 def connection(user: str):
     sent = []
     reloaded = []
+    told = []  # (headline, message): Fontra's messageFromServer (g3-corr4)
 
     async def externalChange(change, isLiveChange):
         sent.append(change)
@@ -37,10 +38,13 @@ def connection(user: str):
     async def reloadData(pattern):
         reloaded.append(pattern)
 
+    async def messageFromServer(headline, message):
+        told.append((headline, message))
+
     return _Connection(
         authorizationToken=f"token-{user}", clientUUID=f"c-{user}",
-        proxy=SimpleNamespace(externalChange=externalChange, reloadData=reloadData),
-        sent=sent, reloaded=reloaded,
+        proxy=SimpleNamespace(externalChange=externalChange, reloadData=reloadData, messageFromServer=messageFromServer),
+        sent=sent, reloaded=reloaded, told=told,
     )
 
 

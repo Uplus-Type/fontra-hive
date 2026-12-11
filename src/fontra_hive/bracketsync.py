@@ -38,6 +38,12 @@ the person's name, in the same commit:
 
 A change of the rules is the designer's (``edit``); the rule processing
 (``featureTags``) stays *Font settings*: :func:`substitutions_domains`. A
+bracket goes with rvrn, as in GlyphsApp (Jérémie's decision of 11 December
+2026, 13 h 19, g3-corr4): a bracket placed in a font whose rule processing
+is another sets it to rvrn in the same commit for someone with *Font
+settings*, and is refused for anyone else (:func:`placed_brackets`,
+:func:`rule_processing_refusal`); the server never writes the rule
+processing in the name of someone without it (audit G3R-5). A
 rule GlyphsApp cannot write as one bracket, a pair to a glyph without a
 source at one of the parent's masters, a range over another bracket of the
 glyph are refused with a sentence, nothing changed: :func:`rules_refusal`.
@@ -564,8 +570,10 @@ class Font:
 
 
 def first_feature_tags(customData) -> list:
-    """The feature of a font's first rule: rvrn, or what the kept parameter
-    *Feature for Feature Variations* says (glyphsimport.feature_tags)."""
+    """The feature of a font's brackets: rvrn, or what the kept parameter
+    *Feature for Feature Variations* says (glyphsimport.feature_tags): the
+    one a ``.glyphs`` imported with that parameter chose, which its export
+    keeps (g3-corr4, point 3). Hive's panel never adds that parameter."""
     for parameter in customData.get(CUSTOM_PARAMETERS) or []:
         if (
             isinstance(parameter, dict)
@@ -576,6 +584,93 @@ def first_feature_tags(customData) -> list:
             if value:
                 return [value]
     return ["rvrn"]
+
+
+bracket_feature_tags = first_feature_tags
+
+# The rule processing of brackets (Jérémie's decision of 11 December 2026,
+# 13 h 19, g3-corr4): a bracket goes with rvrn, as in GlyphsApp.
+RULE_PROCESSING_SET = "Rule processing set to {tags}, as GlyphsApp does for bracket layers"
+CONFIRM_PREFIX = "Rule processing to confirm"
+
+
+def tags_words(tags) -> str:
+    """``rvrn``, ``calt rclt``, or ``none`` for a rule processing without feature."""
+    tags = [t for t in tags or [] if isinstance(t, str)]
+    return " ".join(tags) if tags else "none"
+
+
+def rule_processing_set(tags) -> str:
+    """The information said to the person whose bracket set the rule
+    processing: « Rule processing set to rvrn, as GlyphsApp does for bracket
+    layers »."""
+    return RULE_PROCESSING_SET.format(tags=tags_words(tags)) + "."
+
+
+def rule_processing_refusal(what, tags, want) -> str:
+    """Why a bracket is not made for someone without *Font settings*: the
+    font's rule processing is not the brackets' one (G3R-5: the server never
+    writes it in their name)."""
+    return (
+        f"{what}: the font's Rule processing is {tags_words(tags)}, and a bracket goes with "
+        f"{tags_words(want)}, as in GlyphsApp: nothing changed. Ask an admin or a manager to set "
+        f"the font's Rule processing to {tags_words(want)} (Font info › Rules)."
+    )
+
+
+def placed_brackets(change, rulesBefore, rulesAfter, axes, skip=()) -> list:
+    """The brackets ``change`` places in the rules, as ``"parent → name"``:
+    a bracket glyph made whole with its info and a range (*Add bracket
+    layer*, its Redo, the Undo of a *Delete*), a pair written in a rule that
+    no rule had before (Font info). A pair moved to another range, a range
+    changed, a pair taken out place none; a parent not exported has no
+    rule (the bracket joins the glyphs not exported)."""
+    skip = set(skip or ())
+    found = []
+    glyphs = {}
+
+    def walk(c, prefix):
+        if not isinstance(c, dict):
+            return
+        path = prefix + tuple(c.get("p") or [])
+        args = c.get("a") or []
+        if c.get("f") == "=" and path == ("glyphs",) and len(args) >= 2 and isinstance(args[0], str):
+            glyphs[args[0]] = args[1]
+        for child in c.get("c") or []:
+            walk(child, path)
+
+    walk(change, ())
+    for name in sorted(made_brackets(change)):
+        parent = parent_of(name)
+        glyph = glyphs.get(name)
+        info = ((glyph or {}).get("customData") or {}).get(BRACKET) if isinstance(glyph, dict) else None
+        if not isinstance(info, dict) or info.get("parent") != parent or parent in skip:
+            continue
+        if info_box(info, axes):
+            found.append(f"{parent} → {name}")
+    if rulesBefore is not None and rulesAfter is not None:
+        had = {pair for rule in rulesBefore or [] for pair in effective_pairs(rule)}
+        for index in touched_rules(rulesBefore, rulesAfter):
+            rule = rulesAfter[index]
+            if not rule_box(rule, axes):
+                continue
+            for parent, target in effective_pairs(rule):
+                if (parent, target) in had or parent in skip or BRACKET_INFIX in str(parent):
+                    continue
+                found.append(f"{parent} → {target}")
+    return found
+
+
+def brackets_in_rules(rules) -> list:
+    """The pairs of the rules ``BRACKET.*`` that are brackets (``parent →
+    parent.BRACKET.varAltNN``): those the rule processing applies."""
+    return [
+        (parent, target)
+        for rule in rules or []
+        if is_bracket_rule(rule)
+        for parent, target in substitutions_of(rule).items()
+        if isinstance(target, str) and parent_of(target) == parent
+    ]
 
 
 def new_layer_id() -> str:
@@ -916,11 +1011,8 @@ class Plan:
                 if parent not in subs:
                     rule["substitutions"] = dict(subs, **{parent: replacement})
                     return
-        if not self.rules and not self.featureTags:
-            # The rule processing is Font settings: set only where the font
-            # has none (as the import does); one written stays, whoever
-            # makes the first bracket again (audit G3R-5).
-            self.featureTags = first_feature_tags(self.font.customData)
+        # The rule processing is not this plan's to write: derive is told it
+        # (g3-corr4: by the server, for someone with Font settings; G3R-5).
         self.rules.append(new_rule(box, self.font.axes, {parent: replacement}))
 
     def to_skip(self, name, skipped):
@@ -950,7 +1042,9 @@ class Plan:
         return {"c": changes} if changes else None
 
 
-async def derive(font: Font, touched, rulesBefore=None, rulesAfter=None, touchedRules=None) -> dict | None:
+async def derive(
+    font: Font, touched, rulesBefore=None, rulesAfter=None, touchedRules=None, ruleProcessing=None
+) -> dict | None:
     """The change that brings the other side of the brackets in line, after
     a change accepted: ``touched`` (:func:`touched_brackets`, the glyphs
     made, deleted or whose info changed; None in it: all of them), and,
@@ -958,8 +1052,12 @@ async def derive(font: Font, touched, rulesBefore=None, rulesAfter=None, touched
     font is read after the change. ``touchedRules``: ``[(index, parent or
     None)]``, the rules whose pairs become brackets (default: the rules the
     change wrote, :func:`touched_rules`; *Make it a bracket*: one pair).
-    None: nothing to do."""
+    ``ruleProcessing``: the rule processing to write with it (g3-corr4: a
+    bracket goes with rvrn; the server passes it for someone with *Font
+    settings* only). None: nothing to do."""
     plan = Plan(font)
+    if ruleProcessing is not None:
+        plan.featureTags = list(ruleProcessing)
     axes = font.axes
     glyphMap = font.glyphMap
 
@@ -1199,6 +1297,20 @@ async def apply_to_backend(backend, change) -> None:
 async def sync_backend(backend, touched, rulesBefore=None, rulesAfter=None) -> dict | None:
     """:func:`derive` and :func:`apply_to_backend` on a backend: what the
     server does after an edit, for a package written without it."""
-    change = await derive(await font_of_backend(backend), touched, rulesBefore, rulesAfter)
+    font = await font_of_backend(backend)
+    change = await derive(font, touched, rulesBefore, rulesAfter)
+    want = bracket_feature_tags(font.customData)
+    rules = next(
+        (
+            c["a"][1]
+            for c in (change or {}).get("c") or []
+            if c.get("p") == ["conditionalSubstitutions"] and c["a"][0] == "rules"
+        ),
+        None,
+    )
+    if rules is not None and brackets_in_rules(rules) and font.featureTags != want:
+        # A tool has every right: its brackets go with rvrn, as the
+        # server's for someone with Font settings (g3-corr4).
+        change = await derive(font, touched, rulesBefore, rulesAfter, ruleProcessing=want)
     await apply_to_backend(backend, change)
     return change
