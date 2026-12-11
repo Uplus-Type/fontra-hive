@@ -571,6 +571,38 @@ def component_glyph(name, parent, parentGlyph, target, targetGlyph, sources, box
     }
 
 
+def components_in(glyph: dict | None) -> set:
+    """The names of the components of every layer of ``glyph`` (JSON)."""
+    found = set()
+    for layer in ((glyph or {}).get("layers") or {}).values():
+        drawn = layer.get("glyph") if isinstance(layer, dict) else None
+        for component in (drawn or {}).get("components") or []:
+            name = component.get("name") if isinstance(component, dict) else None
+            if isinstance(name, str):
+                found.add(name)
+    return found
+
+
+# How many glyphs a closure of components reads at most.
+MAX_CLOSURE = 10_000
+
+
+async def uses_any(font: "Font", start: str, glyphJSON, names) -> str | None:
+    """The first of ``names`` that ``start`` (its JSON ``glyphJSON``) uses as
+    a component, at any depth, or None."""
+    seen, todo = {start}, [glyphJSON]
+    while todo and len(seen) < MAX_CLOSURE:
+        glyph = todo.pop()
+        for name in sorted(components_in(glyph)):
+            if names(name):
+                return name
+            if name in seen or name not in font.glyphMap:
+                continue
+            seen.add(name)
+            todo.append(await font.glyph(name))
+    return None
+
+
 def is_bracket_of(name, parent, info) -> bool:
     return isinstance(info, dict) and info.get("parent") == parent and parent_of(name) == parent
 
@@ -639,10 +671,22 @@ async def rules_refusal(font: "Font", rules, touched) -> str | None:
             if target == parent:
                 return f"{label}: {parent} → {parent} replaces a glyph with itself."
             parentGlyph = await font.glyph(parent)
+
+            def ownBracket(name, parent=parent):
+                return name == parent or parent_of(name) == parent
+
             if target in glyphMap:
                 targetGlyph = await font.glyph(target)
                 info = ((targetGlyph or {}).get("customData") or {}).get(BRACKET)
                 if not is_bracket_of(target, parent, info):
+                    # Audit G3R-7: the bracket holds a component of the target;
+                    # in GlyphsApp a bracket is a layer of its parent.
+                    used = await uses_any(font, target, targetGlyph, ownBracket)
+                    if used is not None:
+                        return (
+                            f"{label}: {target} uses {used} as a component: a bracket of {parent} made "
+                            f"of {target} would hold {parent} itself (a cycle of components)."
+                        )
                     missing = missing_masters(parentGlyph, targetGlyph, font.sources)
                     if missing:
                         where = ", ".join(missing)
@@ -654,6 +698,15 @@ async def rules_refusal(font: "Font", rules, touched) -> str | None:
                         )
             elif not parent_masters(parentGlyph, font.sources):
                 return f"{label}: {parent} has no layer at a master to copy: no bracket can be made."
+            else:
+                # A copy of the parent's masters: one that uses a bracket of
+                # its own to be made would hold itself.
+                used = await uses_any(font, parent, parentGlyph, lambda n, p=parent: parent_of(n) == p and n not in glyphMap)
+                if used is not None:
+                    return (
+                        f"{label}: {parent} uses {used} as a component: its bracket, a copy of "
+                        f"{parent}, would hold itself (a cycle of components)."
+                    )
             for (otherParent, other), otherBox in allPairs.items():
                 if otherParent != parent or other == target or otherBox is None or not otherBox:
                     continue
