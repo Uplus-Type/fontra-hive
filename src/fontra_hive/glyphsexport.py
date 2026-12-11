@@ -1307,8 +1307,10 @@ def write_glyph_properties(raw: dict, properties: dict) -> None:
         raw.pop("locked", None)
 
 
-def write_layer_extras(rawLayer: dict, extras: dict) -> None:
-    """The extras of a layer (b, d, f) into the file's layer."""
+def write_layer_extras(rawLayer: dict, extras: dict, said: list | None = None) -> None:
+    """The extras of a layer (b, d, f) into the file's layer. ``said``: the
+    keys Hive keeps that are never written from there (a bracket's or a
+    brace's ``attr``, G3R-1), for the export's problems."""
     from . import glyphsimport as gi
 
     if gi.USER_DATA in extras:
@@ -1317,15 +1319,49 @@ def write_layer_extras(rawLayer: dict, extras: dict) -> None:
         if rawLayer.get("annotations") != extras[gi.ANNOTATIONS]:
             _put(rawLayer, "annotations", copy.deepcopy(extras[gi.ANNOTATIONS]))
     if gi.LAYER_ATTRIBUTES in extras:
-        write_layer_attributes(rawLayer, extras[gi.LAYER_ATTRIBUTES] or {})
+        write_layer_attributes(rawLayer, extras[gi.LAYER_ATTRIBUTES] or {}, said)
 
 
-def write_layer_attributes(rawLayer: dict, want: dict) -> None:
-    """A layer's attributes and vertical metrics (d), as Hive keeps them;
-    what a bracket or a brace layer has in ``attr`` (written by Hive and
-    fontra-glyphs) stays."""
+def kept_attributes(want, said: list | None = None) -> dict:
+    """What Hive keeps of a layer's attributes (d), as it may be written:
+    never ``axisRules`` nor ``coordinates`` (:data:`fontra_hive.glyphsimport.
+    MANAGED_ATTR`, which make a bracket or a brace layer: the export and
+    fontra-glyphs write them, from the bracket's info and the source's
+    place). A key that is not a name, an ``attr`` that is not a dict: left
+    out. Audit G3R-1: a forged ``attr`` made a master a bracket layer."""
     from . import glyphsimport as gi
 
+    if not isinstance(want, dict):
+        if want is not None and said is not None:
+            said.append("layer attributes not of their form")
+        return {}
+    out = {k: v for k, v in want.items() if k in ("attr", *gi.VERTICAL_KEYS)}
+    attr = want.get("attr")
+    if attr is not None:
+        if not isinstance(attr, dict):
+            out.pop("attr")
+            if said is not None:
+                said.append("attr not of its form")
+        else:
+            dropped = sorted(str(k) for k in attr if k in gi.MANAGED_ATTR or not isinstance(k, str))
+            if dropped and said is not None:
+                said.extend(f"attr.{k}" for k in dropped)
+            kept = {k: v for k, v in attr.items() if isinstance(k, str) and k not in gi.MANAGED_ATTR}
+            if kept:
+                out["attr"] = kept
+            else:
+                out.pop("attr")
+    return out
+
+
+def write_layer_attributes(rawLayer: dict, want: dict, said: list | None = None) -> None:
+    """A layer's attributes and vertical metrics (d), as Hive keeps them;
+    what a bracket or a brace layer has in ``attr`` (written by Hive and
+    fontra-glyphs) stays, and is never written from what Hive keeps
+    (:func:`kept_attributes`)."""
+    from . import glyphsimport as gi
+
+    want = kept_attributes(want, said)
     if gi.layer_attributes(rawLayer) == want:
         return
     attr = rawLayer.get("attr") if isinstance(rawLayer.get("attr"), dict) else {}
@@ -1747,7 +1783,13 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
         _write_user_data(raw, properties["userData"])
     for layerId, extras in (properties.get("layerExtras") or {}).items():
         if layerId in rawLayers:
-            write_layer_extras(rawLayers[layerId], extras)
+            said: list = []
+            write_layer_extras(rawLayers[layerId], extras, said)
+            if said:
+                problems.append(
+                    f"{name}: layer {layerId}: not written from what Hive keeps of the file's layer: "
+                    f"{', '.join(sorted(set(said)))} (Hive and GlyphsApp write these themselves)"
+                )
     # f: the orientations of the anchors, Hive's or the file's.
     originals = properties.get("originalLayers") or {}
     for layerId, rawLayer in rawLayers.items():
