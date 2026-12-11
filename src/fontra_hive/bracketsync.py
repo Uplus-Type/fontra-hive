@@ -250,6 +250,69 @@ def bracket_pairs(rules, axes) -> dict:
     return found
 
 
+# --- the shape of the rules (audit G3R-11) -----------------------------------------------
+
+
+def _is_number(value) -> bool:
+    import math
+
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def shape_refusal(substitutions) -> str | None:
+    """Why ``substitutions`` (the conditional substitutions as a change
+    leaves them, JSON) do not have the shape of Fontra's rules, or None:
+    ``rules`` a list of objects; a rule's ``name`` a string;
+    ``conditionSets`` a list of ``{"conditions": [{"name": string,
+    "minValue"/"maxValue": number or null}]}``; ``substitutions`` from a
+    name to a name; ``featureTags`` a list of strings. The rules are
+    drawing now (a designer writes them): what is not their shape is refused
+    with a sentence before the guards, nothing changed, instead of an error
+    of Fontra's reader or a target Fontra turns into a string after them."""
+    if not isinstance(substitutions, dict):
+        return "The rules are not of their form: nothing changed."
+    tags = substitutions.get("featureTags", [])
+    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+        return "The rule processing is not a list of feature tags: nothing changed."
+    rules = substitutions.get("rules", [])
+    if not isinstance(rules, list):
+        return "The rules are not a list: nothing changed."
+    for index, rule in enumerate(rules, start=1):
+        where = f"Rule {index}"
+        if not isinstance(rule, dict):
+            return f"{where} is not a rule: nothing changed."
+        unknown = set(rule) - {"name", "conditionSets", "substitutions"}
+        if unknown:
+            return f"{where} has {', '.join(sorted(map(str, unknown)))}, which a rule has not: nothing changed."
+        if rule.get("name") is not None and not isinstance(rule["name"], str):
+            return f"{where}: its name is not a text: nothing changed."
+        sets = rule.get("conditionSets", [])
+        if not isinstance(sets, list):
+            return f"{where}: its conditions are not a list: nothing changed."
+        for conditionSet in sets:
+            if not isinstance(conditionSet, dict) or set(conditionSet) - {"conditions"}:
+                return f"{where}: a set of conditions is not of its form: nothing changed."
+            conditions = conditionSet.get("conditions", [])
+            if not isinstance(conditions, list):
+                return f"{where}: its conditions are not a list: nothing changed."
+            for condition in conditions:
+                if not isinstance(condition, dict) or set(condition) - {"name", "minValue", "maxValue"}:
+                    return f"{where}: a condition is not of its form: nothing changed."
+                if not isinstance(condition.get("name"), str):
+                    return f"{where}: a condition names no axis: nothing changed."
+                for end in ("minValue", "maxValue"):
+                    value = condition.get(end)
+                    if value is not None and not _is_number(value):
+                        return f"{where}: {condition['name']} {end} {value!r} is not a number: nothing changed."
+        subs = rule.get("substitutions", {})
+        if not isinstance(subs, dict):
+            return f"{where}: its substitutions are not pairs of glyph names: nothing changed."
+        for parent, target in subs.items():
+            if not isinstance(parent, str) or not isinstance(target, str):
+                return f"{where}: {parent!r} → {target!r} is not a pair of glyph names: nothing changed."
+    return None
+
+
 # --- the domain of a change in Font info -------------------------------------------------
 
 

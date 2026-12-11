@@ -399,6 +399,11 @@ class HiveFontHandler(FontHandler):
         self._checkCanEdit(connection, finalChange, rollbackChange, touched=domains | undoDomains)
         # The new names only: the rollback may hold an old name being fixed.
         self._checkNames(finalChange)
+        if after is not None:
+            # The rules are drawing: their shape first (audit G3R-11).
+            shape = bracketsync.shape_refusal(after)
+            if shape:
+                raise ReadOnlyError(shape)
         again = bracketsync.made_again_refusal(finalChange, await self.getData("glyphMap"))
         if again:
             raise ReadOnlyError(again)
