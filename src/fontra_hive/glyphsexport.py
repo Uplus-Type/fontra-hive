@@ -1261,12 +1261,38 @@ def write_orientations(rawLayer: dict, orientations, original: dict | None) -> N
             rawAnchor.pop("orientation", None)
 
 
-def _write_user_data(raw: dict, want) -> bool:
-    """The userData of the file's object ``raw`` (font, glyph or layer) as
-    Hive keeps it (``want``), the keys fontra-glyphs manages and the mark of
-    an interpolated layer as the file has them. Nothing when the same."""
+def kept_user_data(want, said: list | None = None) -> dict:
+    """What Hive keeps of a userData (b), as it may be written: never the
+    mark of a layer Hive interpolated (:data:`fontra_hive.glyphsimport.
+    INTERPOLATED`, only :func:`mark_interpolated` writes it) nor a key of
+    fontra-glyphs (``xyz.fontra.*``: the Fontra names of a source and of
+    its layer, read again at the import). Audit G3R-2: a forged mark took a
+    master layer away at the next import. A userData that is not a dict, a
+    key that is not a name: left out. ``said``: what was left out."""
     from . import glyphsimport as gi
 
+    if not isinstance(want, dict):
+        if want is not None and said is not None:
+            said.append("userData not of its form")
+        return {}
+    out = {}
+    for key, value in want.items():
+        if not isinstance(key, str) or key == gi.INTERPOLATED or key.startswith(gi.USER_DATA_OF_FONTRA_GLYPHS):
+            if said is not None:
+                said.append(f"userData.{key}")
+            continue
+        out[key] = value
+    return out
+
+
+def _write_user_data(raw: dict, want, said: list | None = None) -> bool:
+    """The userData of the file's object ``raw`` (font, glyph or layer) as
+    Hive keeps it (``want``, through :func:`kept_user_data`), the keys
+    fontra-glyphs manages and the mark of an interpolated layer as the file
+    has them. Nothing when the same."""
+    from . import glyphsimport as gi
+
+    want = kept_user_data(want, said)
     current = raw.get("userData") if isinstance(raw.get("userData"), dict) else {}
     if gi.kept_user_data(current, drop=(gi.INTERPOLATED,)) == (want or {}):
         return False
@@ -1314,7 +1340,7 @@ def write_layer_extras(rawLayer: dict, extras: dict, said: list | None = None) -
     from . import glyphsimport as gi
 
     if gi.USER_DATA in extras:
-        _write_user_data(rawLayer, extras[gi.USER_DATA])
+        _write_user_data(rawLayer, extras[gi.USER_DATA], said)
     if gi.ANNOTATIONS in extras:
         if rawLayer.get("annotations") != extras[gi.ANNOTATIONS]:
             _put(rawLayer, "annotations", copy.deepcopy(extras[gi.ANNOTATIONS]))
@@ -1378,7 +1404,9 @@ def write_layer_attributes(rawLayer: dict, want: dict, said: list | None = None)
             rawLayer.pop(key, None)
 
 
-def write_font_extras(rawFont: dict, fontCustom: dict, *, package: bool, original: dict) -> bool:
+def write_font_extras(
+    rawFont: dict, fontCustom: dict, *, package: bool, original: dict, said: list | None = None
+) -> bool:
     """The font's userData and DisplayStrings (b) into the file's font
     level, when Hive has them (an absent key: as the file has it). A
     ``.glyphspackage`` keeps its DisplayStrings in ``UIState.plist``, which
@@ -1387,7 +1415,7 @@ def write_font_extras(rawFont: dict, fontCustom: dict, *, package: bool, origina
 
     changed = False
     if gi.USER_DATA in fontCustom:
-        changed |= _write_user_data(rawFont, fontCustom[gi.USER_DATA])
+        changed |= _write_user_data(rawFont, fontCustom[gi.USER_DATA], said)
     strings = fontCustom.get(gi.DISPLAY_STRINGS)
     if strings is not None and (not package or "DisplayStrings" in original):
         if rawFont.get("DisplayStrings") != strings:
@@ -1780,7 +1808,13 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
     write_glyph_properties(raw, properties)
     # b: the glyph's userData; a layer's extras (b, d, f).
     if properties.get("userData") is not None:
-        _write_user_data(raw, properties["userData"])
+        said: list = []
+        _write_user_data(raw, properties["userData"], said)
+        if said:
+            problems.append(
+                f"{name}: not written from what Hive keeps of the glyph's userData: "
+                f"{', '.join(sorted(set(said)))} (Hive and fontra-glyphs write these themselves)"
+            )
     for layerId, extras in (properties.get("layerExtras") or {}).items():
         if layerId in rawLayers:
             said: list = []
@@ -2492,7 +2526,13 @@ async def export(
             ]
 
         # b: the font's userData and DisplayStrings, as Hive keeps them.
-        write_font_extras(rawFont, fontCustom, package=isPackage, original=originalFont)
+        said: list = []
+        write_font_extras(rawFont, fontCustom, package=isPackage, original=originalFont, said=said)
+        if said:
+            problems.append(
+                "not written from what Hive keeps of the font's userData: "
+                f"{', '.join(sorted(set(said)))} (fontra-glyphs writes these itself)"
+            )
         # The rule processing (Fontra's featureTags) is the parameter Feature
         # for Feature Variations of the file (audit G3-10): one source, the
         # rules' own, whenever the font has rules.

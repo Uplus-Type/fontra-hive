@@ -198,6 +198,9 @@ class ImportReport:
     # or kept as a source of the glyph: changed in GlyphsApp since.
     interpolatedOut: list[str] = field(default_factory=list)
     interpolatedKept: list[str] = field(default_factory=list)
+    # Layers with the mark whose glyph has other traces of a source at that
+    # master (G3R-2): the mark is not trusted, the layer is kept.
+    interpolatedDoubtful: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -212,6 +215,7 @@ class ImportReport:
             "braces": self.braces,
             "interpolatedOut": self.interpolatedOut,
             "interpolatedKept": self.interpolatedKept,
+            "interpolatedDoubtful": self.interpolatedDoubtful,
             "settings": self.settings,
             "problems": self.problems,
         }
@@ -492,6 +496,47 @@ def drawing_print(rawLayer: dict) -> str:
     data = {"shapes": shapes, "anchors": anchors, "width": _print_number(rawLayer.get("width", 0))}
     text = json.dumps(data, separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _marked(rawLayer) -> bool:
+    data = rawLayer.get("userData") if isinstance(rawLayer, dict) else None
+    return isinstance(data, dict) and isinstance(data.get(INTERPOLATED), str)
+
+
+def _drawn(rawLayer) -> bool:
+    """A layer (or a background) with something drawn in it."""
+    return isinstance(rawLayer, dict) and bool(rawLayer.get("shapes") or rawLayer.get("anchors"))
+
+
+def interpolated_doubt(raw: dict, rawLayer: dict, masterIds) -> str | None:
+    """Why the mark of the master layer ``rawLayer`` of the glyph ``raw`` is
+    not trusted, or None (audit G3R-2: the mark could be forged in the
+    userData Hive keeps; the export no longer writes it from there, and the
+    import is careful too). The export interpolates a master layer, and the
+    bracket layers of that master (marked too), nothing else: another layer
+    of the glyph at that master that is not marked (a bracket, a colour
+    layer, a backup: not a brace, which has its own place), or a background
+    drawn, is a trace of a source there; a glyph whose master layers all
+    carry the mark would be left with none."""
+    master = rawLayer.get("layerId")
+    for other in raw.get("layers") or []:
+        if not isinstance(other, dict) or other is rawLayer:
+            continue
+        if other.get("associatedMasterId") != master or _marked(other):
+            continue
+        attr = other.get("attr") if isinstance(other.get("attr"), dict) else {}
+        if "coordinates" in attr or str(other.get("name", "")).startswith("{"):
+            continue  # a brace layer: its own place, not this master's
+        return "other layers of the glyph at that master"
+    if _drawn(rawLayer.get("background")):
+        return "a background drawn"
+    masters = [
+        L for L in raw.get("layers") or []
+        if isinstance(L, dict) and L.get("layerId") in masterIds and not L.get("associatedMasterId")
+    ]
+    if masters and all(_marked(L) for L in masters):
+        return "every master layer of the glyph carries the mark"
+    return None
 
 
 def orientation_of(rawAnchor) -> str | None:
@@ -800,11 +845,13 @@ async def apply(
                 if not isinstance(mark, str) or rawLayer.get("associatedMasterId"):
                     continue
                 where = f"{name}/{masterNames.get(rawLayer.get('layerId'), rawLayer.get('layerId'))}"
-                if drawing_print(rawLayer) == mark:
+                if drawing_print(rawLayer) != mark:
+                    report.interpolatedKept.append(where)
+                elif interpolated_doubt(raw, rawLayer, masterIds):
+                    report.interpolatedDoubtful.append(where)
+                else:
                     dropped.add(glyphSource.layerName)
                     report.interpolatedOut.append(where)
-                else:
-                    report.interpolatedKept.append(where)
             if dropped:
                 changed = True
                 glyph = replace(

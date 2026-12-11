@@ -85,6 +85,14 @@ INTERPOLATED_KEPT = (
 )
 
 
+# A layer with that mark whose glyph has other traces of a source at that
+# master (G3R-2): the mark is not trusted.
+INTERPOLATED_DOUBTFUL = (
+    "{count} marked as interpolated by Hive {verb} kept as {sources}: {layers}. "
+    "{their} glyph has other traces of a source at that master, so the mark is not trusted."
+)
+
+
 class ImportError_(ValueError):
     """The upload cannot be imported (the message says why, for people)."""
 
@@ -547,6 +555,19 @@ def glyphs_told(report) -> list[str]:
                 kept="It is" if len(kept) == 1 else "They are",
                 sources="a source" if len(kept) == 1 else "sources",
                 their="its" if len(kept) == 1 else "their",
+            )
+        )
+    doubtful = list(getattr(report, "interpolatedDoubtful", None) or [])
+    if doubtful:
+        shown = [_glyph_at_master(k) for k in doubtful[:8]]
+        more = len(doubtful) - len(shown)
+        told.append(
+            INTERPOLATED_DOUBTFUL.format(
+                layers=", ".join(shown) + (f" and {more} more" if more > 0 else ""),
+                count="A layer" if len(doubtful) == 1 else "Layers",
+                verb="was" if len(doubtful) == 1 else "were",
+                sources="a source" if len(doubtful) == 1 else "sources",
+                their="Its" if len(doubtful) == 1 else "Their",
             )
         )
     return told
