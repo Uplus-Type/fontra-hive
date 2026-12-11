@@ -537,6 +537,37 @@ export function glyphPropertiesWith(properties, key, text) {
   return next;
 }
 
+// --- a component's alignment and attachment anchor (g3-s4, decision e) ------------
+// fontra-glyphs' keys of a component's customData: -1 is GlyphsApp's
+// automatic alignment turned off; 0 (or none) automatic; 1 forced.
+export const COMPONENT_ALIGNMENT = "com.glyphsapp.component.alignment";
+export const COMPONENT_ANCHOR = "com.glyphsapp.component.anchor";
+
+export function isAutomaticallyAligned(customData) {
+  return (customData?.[COMPONENT_ALIGNMENT] ?? 0) !== -1;
+}
+
+// The component's customData with its automatic alignment on or off;
+// undefined: nothing to change. On is written 0, not left out: the export
+// then knows Hive set it (it freezes a component without setting).
+export function componentAlignmentWith(customData, automatic) {
+  const now = customData?.[COMPONENT_ALIGNMENT];
+  if (automatic ? now !== undefined && now !== -1 : now === -1) return undefined;
+  return { ...(customData || {}), [COMPONENT_ALIGNMENT]: automatic ? 0 : -1 };
+}
+
+// The component's customData with its attachment anchor ("top_1"…); an
+// empty field takes it off. undefined: nothing to change.
+export function componentAnchorWith(customData, text) {
+  const value = String(text ?? "").trim();
+  const now = customData?.[COMPONENT_ANCHOR] ?? "";
+  if (value === now) return undefined;
+  const next = { ...(customData || {}) };
+  if (value) next[COMPONENT_ANCHOR] = value;
+  else delete next[COMPONENT_ANCHOR];
+  return next;
+}
+
 export const LOCKED = "fontra.glyph.locked";
 export function isLocked(glyph) {
   return !!glyph?.customData?.[LOCKED];
@@ -1181,6 +1212,9 @@ const STYLES = `
   input.out-of-sync { border-color: #d23; color: #d23; }
   .drift { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; color: #d23; font-size: 0.92em; }
   .note.preview-names { word-break: break-word; }
+  .component-row { display: grid; gap: 0.2em; border: 1px solid rgba(128,128,128,0.3); border-radius: 0.4em; padding: 0.3em 0.5em; }
+  .component-row .component-name { font-weight: bold; }
+  .component-row input.component-anchor { flex: 1; }
   .glyph-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0.3em 0.5em; }
   .glyph-field { display: grid; gap: 0.1em; font-size: 0.85em; }
   .glyph-field:has(textarea), .glyph-field:has(.property-tags) { grid-column: 1 / span 2; }
@@ -1423,6 +1457,13 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     // The glyph's properties of GlyphsApp (g3-s4, c): the designer's (edit).
     if (glyph && !isReplacement) parts.push(this.glyphPropertiesSection(name, glyph));
 
+    // The components of the layer edited (g3-s4, e): a bracket glyph too
+    // (a bracket made of a component of another glyph).
+    if (glyph) {
+      const components = this.componentsSection(name, glyph);
+      if (components) parts.push(components);
+    }
+
     // Brackets of a parent, and a new one (G3): the designer's (edit).
     const bracketRefusal = glyphRefusal(this.capabilities);
     if (!isReplacement) {
@@ -1549,6 +1590,83 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       return `glyph ${key}`;
     });
     this.scheduleRender();
+  }
+
+  // The components of the layer edited: automatic alignment and anchor.
+  componentsSection(name, glyph) {
+    const layerName = this.editLayerName;
+    const layer = layerName ? glyph.layers?.[layerName] : null;
+    const components = layer?.glyph?.components || [];
+    if (!components.length) return null;
+    const refusal = glyphRefusal(this.capabilities);
+    const off = !!refusal || isLocked(glyph);
+    const rows = components.map((component, index) =>
+      el("div", { class: "component-row", "data-index": String(index) }, [
+        el("span", { class: "component-name" }, [component.name]),
+        el("label", { class: "row" }, [
+          el("input", {
+            type: "checkbox",
+            class: "component-alignment",
+            checked: isAutomaticallyAligned(component.customData),
+            disabled: off,
+            onchange: (event) => this.setComponentAlignment(name, layerName, index, event.target.checked),
+          }),
+          "Automatic alignment",
+          component.customData?.[COMPONENT_ALIGNMENT] === 1 ? el("span", { class: "note" }, ["forced"]) : null,
+        ]),
+        el("label", { class: "row" }, [
+          "Anchor",
+          el("input", {
+            type: "text",
+            class: "component-anchor",
+            value: component.customData?.[COMPONENT_ANCHOR] ?? "",
+            placeholder: "top_1",
+            spellcheck: "false",
+            disabled: off,
+            "aria-label": `Anchor of ${component.name}`,
+            onchange: (event) => this.setComponentAnchor(name, layerName, index, event.target.value),
+          }),
+        ]),
+      ])
+    );
+    return el("section", { class: "components" }, [
+      el("h4", {}, ["Components"]),
+      ...rows,
+      el("div", { class: "note" }, [
+        `This layer (${this.sourceLabelOf(glyph, layerName)}) only. GlyphsApp's settings: Fontra places the components where they are.`,
+      ]),
+      isLocked(glyph) ? el("div", { class: "note locked" }, [`${name} is locked.`]) : null,
+      this.refusalBadge(refusal),
+    ]);
+  }
+
+  sourceLabelOf(glyph, layerName) {
+    const source = (glyph.sources || []).find((s) => s.layerName === layerName);
+    return source ? this.sourceLabel(source, layerName) : layerName;
+  }
+
+  async editComponent(name, layerName, index, make, label) {
+    const now = await this.glyph(name);
+    if (isLocked(now)) return this.showProblem(`Not changed: ${name} is locked.`);
+    const component = now?.layers?.[layerName]?.glyph?.components?.[index];
+    if (!component) return;
+    const next = make(component.customData);
+    if (next === undefined) return;
+    await this.editGlyph(name, (glyph) => {
+      const target = glyph.layers?.[layerName]?.glyph?.components?.[index];
+      if (!target) return label;
+      target.customData = next;
+      return label;
+    });
+    this.scheduleRender();
+  }
+
+  setComponentAlignment(name, layerName, index, automatic) {
+    return this.editComponent(name, layerName, index, (data) => componentAlignmentWith(data, automatic), automatic ? "automatic alignment" : "no automatic alignment");
+  }
+
+  setComponentAnchor(name, layerName, index, text) {
+    return this.editComponent(name, layerName, index, (data) => componentAnchorWith(data, text), "component anchor");
   }
 
   colorSection(name, glyph) {

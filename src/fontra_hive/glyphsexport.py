@@ -1116,6 +1116,9 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
     # out of the layers fontra-glyphs reads, by Glyphs layer id, for
     # write_properties.
     layers, layerExtras = layer_extras_out(layers)
+    # e: the components whose alignment Hive sets (automatic too): the
+    # export does not freeze them (freeze_components, align_like_masters).
+    alignmentSet = alignment_set(layers)
     properties = {
         "keys": dict(glyph.customData.get(gi.METRICS_KEYS) or {}),
         "layers": entries,
@@ -1129,6 +1132,7 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
         # b: the glyph's userData (None: as the file has it).
         "userData": copy.deepcopy(glyph.customData.get(gi.USER_DATA)),
         "layerExtras": layerExtras,
+        "alignmentSet": alignmentSet,
     }
     return replace(glyph, sources=sources, layers=layers, customData={}), properties
 
@@ -1140,6 +1144,32 @@ LAYER_EXTRA_KEYS = (
     "com.fontrahive.glyphs.annotations",
     "com.fontrahive.glyphs.layerAttributes",
 )
+
+
+COMPONENT_ALIGNMENT = "com.glyphsapp.component.alignment"
+
+
+def alignment_set(layers: dict) -> dict:
+    """``{(Glyphs layer id, "" or "background"): {index, …}}``: the
+    components (their rank among the layer's components) whose alignment
+    is set in Hive (fontra-glyphs' key, automatic ``0`` too), which the
+    export leaves as they are (e, g3-s4)."""
+    from . import glyphsimport as gi
+
+    out = {}
+    for layerName, layer in layers.items():
+        indices = {
+            i for i, c in enumerate(layer.glyph.components) if COMPONENT_ALIGNMENT in (c.customData or {})
+        }
+        if not indices:
+            continue
+        if gi.is_background(layerName):
+            base = layerName[: -len("background") - 1]
+            key = (gi.layer_id(base, layers.get(base)), "background")
+        else:
+            key = (gi.layer_id(layerName, layer), "")
+        out[key] = indices
+    return out
 
 
 def layer_extras_out(layers: dict) -> tuple[dict, dict]:
@@ -1680,29 +1710,42 @@ def _brackets_in_name_order(raw: dict, brackets: list) -> None:
 _RUNNING = False
 
 
-def freeze_components(rawGlyphs: list, names) -> int:
+def _set_in_hive(explicit, glyphName, layerId, part) -> set:
+    """The ranks of the components whose alignment Hive sets (e)."""
+    return ((explicit or {}).get(glyphName) or {}).get((layerId, part)) or set()
+
+
+def freeze_components(rawGlyphs: list, names, explicit=None) -> int:
     """``alignment = -1`` on each component without alignment setting of the
     glyphs ``names`` (layers and their backgrounds): Glyphs would otherwise
     take it for one left by an old version and offer to realign it (which
-    moves accents and changes widths). Returns how many."""
+    moves accents and changes widths). A component whose alignment Hive
+    sets (``explicit``: ``{glyph: {(layer id, part): {rank}}}``, e) stays as
+    Hive has it, automatic too. Returns how many."""
     names = set(names)
     frozen = 0
     for raw in rawGlyphs:
-        if raw.get("glyphname") not in names:
+        name = raw.get("glyphname")
+        if name not in names:
             continue
         for layer in raw.get("layers") or []:
-            for owner in (layer, layer.get("background") or {}):
+            for part, owner in (("", layer), ("background", layer.get("background") or {})):
                 shapes = owner.get("shapes")
                 if not shapes:
                     continue
+                keep = _set_in_hive(explicit, name, layer.get("layerId"), part)
+                rank = -1
                 for i, shape in enumerate(shapes):
-                    if isinstance(shape, dict) and "ref" in shape and "alignment" not in shape:
+                    if not (isinstance(shape, dict) and "ref" in shape):
+                        continue
+                    rank += 1
+                    if "alignment" not in shape and rank not in keep:
                         shapes[i] = {"alignment": -1, **shape}
                         frozen += 1
     return frozen
 
 
-def align_like_masters(rawGlyphs: list, layerIds) -> int:
+def align_like_masters(rawGlyphs: list, layerIds, explicit=None) -> int:
     """In the layers of the masters ``layerIds`` (added in Hive), each
     component without alignment setting is given that of the same component
     (same glyph, same rank among the components naming it) in another layer
@@ -1730,8 +1773,9 @@ def align_like_masters(rawGlyphs: list, layerIds) -> int:
                 owner = layer if part is None else layer.get("background") or {}
                 shapes = owner.get("shapes") or []
                 mine = components(owner)
-                for shape, key in zip(mine, rank(mine)):
-                    if "alignment" in shape:
+                keep = _set_in_hive(explicit, raw.get("glyphname"), layer.get("layerId"), part or "")
+                for nth, (shape, key) in enumerate(zip(mine, rank(mine))):
+                    if "alignment" in shape or nth in keep:
                         continue
                     found = None
                     for other in layers:
@@ -2208,14 +2252,15 @@ async def export(
                 report.propertiesWritten.append(raw["glyphname"])
         # A font born elsewhere than in Glyphs: its components stay where
         # Fontra, UFO and fontc put them (Glyphs would offer to realign them).
+        explicit = {name: p.get("alignmentSet") or {} for name, p in model.glyphs.items() if p.get("alignmentSet")}
         if skeleton:
-            report.componentsFrozen = freeze_components(target.rawGlyphsData, report.added)
+            report.componentsFrozen = freeze_components(target.rawGlyphsData, report.added, explicit)
         elif settingsPlan is not None:
             addedIds = {m for m, _ in settingsPlan.package["masters"]} - {
                 m for m, _ in settingsPlan.template["masters"]
             }
             if addedIds:
-                report.componentsAligned = align_like_masters(target.rawGlyphsData, addedIds)
+                report.componentsAligned = align_like_masters(target.rawGlyphsData, addedIds, explicit)
         for raw in target.rawGlyphsData:
             unicode_on_one_line(raw)
 
