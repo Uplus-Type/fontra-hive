@@ -270,6 +270,31 @@ class HiveFontHandler(FontHandler):
                     "its pair stays in the rule"
                 )
 
+    async def _checkDeletionsKept(self, change) -> None:
+        """A glyph a bracket needs is not deleted silently (audit G3R-8): a
+        bracket glyph another glyph uses as a component (as taking its pair
+        out is refused), and a glyph a bracket of components is made of
+        (its target: the bracket would hold a component of nothing)."""
+        deleted = bracketsync.deleted_glyphs(change)
+        if not deleted:
+            return
+        glyphMap = await self.getData("glyphMap")
+        for name in sorted(deleted):
+            if name not in glyphMap:
+                continue
+            users = [u for u in await self._glyphsUsing(name, glyphMap) if u not in deleted]
+            if bracketsync.parent_of(name) and users:
+                raise ReadOnlyError(
+                    f"{', '.join(users)} use{'s' if len(users) == 1 else ''} {name} as a component: "
+                    "it stays (take the component out first)"
+                )
+            brackets = [u for u in users if bracketsync.parent_of(u)]
+            if brackets:
+                raise ReadOnlyError(
+                    f"{', '.join(brackets)} {'is' if len(brackets) == 1 else 'are'} made of {name}: "
+                    f"it stays (take {'its pair' if len(brackets) == 1 else 'their pairs'} out of the rules first)"
+                )
+
     async def _glyphsUsing(self, name, glyphMap) -> list[str]:
         """The glyphs that use ``name`` as a component, as this server holds
         them now. The backend's record (``findGlyphsThatUseGlyph``) is only
@@ -361,6 +386,7 @@ class HiveFontHandler(FontHandler):
         again = bracketsync.made_again_refusal(finalChange, await self.getData("glyphMap"))
         if again:
             raise ReadOnlyError(again)
+        await self._checkDeletionsKept(finalChange)
         await self._checkBracketsKept(before, after)
         await self._checkRules(before, after)
         await super().editFinal(

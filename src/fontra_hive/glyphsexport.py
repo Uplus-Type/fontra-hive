@@ -2402,6 +2402,16 @@ async def export(
             glyph, model.glyphs[name] = to_glyphs_glyph(
                 fontraGlyph, model.replacements.get(name, []), model, problems
             )
+            # A component of a glyph the font does not have (audit G3R-8):
+            # GlyphsApp shows it empty; said.
+            absent = sorted(
+                {c.name for L in glyph.layers.values() for c in L.glyph.components if c.name not in sourceMap}
+            )
+            if absent:
+                problems.append(
+                    f"{name}: a component of a glyph the font does not have: {', '.join(absent)} "
+                    "(GlyphsApp shows it empty)"
+                )
             # f: the file's orientations, for the layers fontra-glyphs writes.
             model.glyphs[name]["originalLayers"] = {
                 L.get("layerId"): L

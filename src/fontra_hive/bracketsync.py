@@ -387,6 +387,24 @@ def made_brackets(change) -> set:
     return glyphs & mapped
 
 
+def deleted_glyphs(change) -> set:
+    """The glyphs a change deletes (``glyphMap`` or ``glyphs``, ``d``)."""
+    found = set()
+
+    def walk(c, prefix):
+        if not isinstance(c, dict):
+            return
+        path = prefix + tuple(c.get("p") or [])
+        args = c.get("a") or []
+        if c.get("f") == "d" and path in (("glyphMap",), ("glyphs",)) and args and isinstance(args[0], str):
+            found.add(args[0])
+        for child in c.get("c") or []:
+            walk(child, path)
+
+    walk(change, ())
+    return found
+
+
 def made_again_refusal(change, glyphMap) -> str | None:
     """A change that makes a bracket glyph under a name the font has now
     (audit G3R-6): the Redo of a bracket undone, after someone made another
