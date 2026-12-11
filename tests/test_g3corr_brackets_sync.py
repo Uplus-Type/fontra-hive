@@ -351,9 +351,10 @@ def test_a_pair_whose_bracket_is_a_component_stays_whatever_the_backend_knows(tm
     run(go())
 
 
-def test_the_first_rule_of_a_font_goes_to_rvrn(tmp_path):
-    """As the import and the panel did: a font's first rule (Fontra's own
-    default being rclt) goes to rvrn, written by the server."""
+def test_the_first_rule_of_a_font_keeps_its_rule_processing(tmp_path):
+    """The rule processing is Font settings: the server sets it (rvrn, as
+    the import) only where the font has none, never over one written (audit
+    G3R-5, g3-corr3; before, the first rule of a font went to rvrn)."""
     package = imported(tmp_path / "p")
 
     async def go():
@@ -362,6 +363,12 @@ def test_the_first_rule_of_a_font_goes_to_rvrn(tmp_path):
             tags = {"p": ["conditionalSubstitutions"], "f": "=", "a": ["featureTags", ["rclt"]]}
             await b.edit(tags, tags, who=b.manager)
             assert (await b.rules()) == {"featureTags": ["rclt"], "rules": []}
+            name, change, rollback = await b.bracket("A", {"Weight": (600, 900)})
+            await b.edit(change, rollback)  # Mei
+            assert (await b.rules())["featureTags"] == ["rclt"]
+            await b.edit(*await b.unbracket(name))
+            none = {"p": ["conditionalSubstitutions"], "f": "=", "a": ["featureTags", []]}
+            await b.edit(none, tags, who=b.manager)
             name, change, rollback = await b.bracket("A", {"Weight": (600, 900)})
             await b.edit(change, rollback)  # Mei
             assert (await b.rules())["featureTags"] == ["rvrn"]

@@ -673,7 +673,10 @@ class Plan:
                 if parent not in subs:
                     rule["substitutions"] = dict(subs, **{parent: replacement})
                     return
-        if not self.rules:
+        if not self.rules and not self.featureTags:
+            # The rule processing is Font settings: set only where the font
+            # has none (as the import does); one written stays, whoever
+            # makes the first bracket again (audit G3R-5).
             self.featureTags = first_feature_tags(self.font.customData)
         self.rules.append(new_rule(box, self.font.axes, {parent: replacement}))
 
