@@ -539,6 +539,50 @@ def interpolated_doubt(raw: dict, rawLayer: dict, masterIds) -> str | None:
     return None
 
 
+def interpolated_added(raw: dict, rawLayer: dict, version: int) -> list[str]:
+    """What a layer Hive interpolated for the file has that the export did
+    not write, beyond its drawing (audit G3R-13: the print counts the
+    drawing only): guides, metrics keys, annotations, hints, attributes or
+    vertical metrics, a userData of its own, an anchor's orientation other
+    than the one its anchor has in the glyph's other master layers (the
+    export takes the anchors' settings from the default source). Words, for
+    the report; empty when nothing was added."""
+    added = []
+    if rawLayer.get("guides") or rawLayer.get("guideLines"):
+        added.append("guides")
+    if metrics_keys(rawLayer, version):
+        added.append("metrics keys")
+    if rawLayer.get("annotations"):
+        added.append("annotations")
+    if rawLayer.get("hints"):
+        added.append("hints")
+    if layer_attributes(rawLayer):
+        added.append("attributes")
+    if kept_user_data(rawLayer.get("userData"), drop=(INTERPOLATED,)):
+        added.append("userData")
+    others: dict = {}
+    for other in raw.get("layers") or []:
+        if not isinstance(other, dict) or other is rawLayer or other.get("associatedMasterId") or _marked(other):
+            continue
+        seen: dict = {}
+        for anchor in other.get("anchors") or []:
+            if isinstance(anchor, dict):
+                rank = seen.get(anchor.get("name"), 0)
+                seen[anchor.get("name")] = rank + 1
+                others.setdefault((anchor.get("name"), rank), set()).add(orientation_of(anchor))
+    seen = {}
+    for anchor in rawLayer.get("anchors") or []:
+        if not isinstance(anchor, dict):
+            continue
+        rank = seen.get(anchor.get("name"), 0)
+        seen[anchor.get("name")] = rank + 1
+        value = orientation_of(anchor)
+        if value is not None and value not in others.get((anchor.get("name"), rank), set()):
+            added.append("an anchor's orientation")
+            break
+    return added
+
+
 def orientation_of(rawAnchor) -> str | None:
     """An anchor's orientation in the file: "center", "right", or None for
     "left" (GlyphsApp's default, left out of the file)."""
@@ -845,7 +889,9 @@ async def apply(
                 if not isinstance(mark, str) or rawLayer.get("associatedMasterId"):
                     continue
                 where = f"{name}/{masterNames.get(rawLayer.get('layerId'), rawLayer.get('layerId'))}"
-                if drawing_print(rawLayer) != mark:
+                if drawing_print(rawLayer) != mark or interpolated_added(raw, rawLayer, version):
+                    # Changed in GlyphsApp: its drawing, or what Hive keeps
+                    # of a layer beside it (G3R-13). Kept, and said.
                     report.interpolatedKept.append(where)
                 elif interpolated_doubt(raw, rawLayer, masterIds):
                     report.interpolatedDoubtful.append(where)
@@ -922,7 +968,7 @@ async def apply(
                 mark = (rawLayer.get("userData") or {}).get(INTERPOLATED)
                 if isinstance(mark, str):
                     where = f"{name}/{masterNames.get(rawLayer.get('associatedMasterId'), '')} {rawLayer.get('name', '')}".rstrip()
-                    if drawing_print(rawLayer) == mark:
+                    if drawing_print(rawLayer) == mark and not interpolated_added(raw, rawLayer, version):
                         parentLayerName = byLayerId.get(rawLayer.get("layerId"))
                         if parentLayerName is not None:
                             layers.pop(parentLayerName, None)
