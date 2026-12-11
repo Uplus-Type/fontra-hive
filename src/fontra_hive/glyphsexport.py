@@ -1135,7 +1135,11 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
 
 # The keys of a layer's customData that go to the file by write_properties,
 # never through fontra-glyphs.
-LAYER_EXTRA_KEYS = ("com.fontrahive.glyphs.userData", "com.fontrahive.glyphs.annotations")
+LAYER_EXTRA_KEYS = (
+    "com.fontrahive.glyphs.userData",
+    "com.fontrahive.glyphs.annotations",
+    "com.fontrahive.glyphs.layerAttributes",
+)
 
 
 def layer_extras_out(layers: dict) -> tuple[dict, dict]:
@@ -1213,6 +1217,30 @@ def write_layer_extras(rawLayer: dict, extras: dict) -> None:
     if gi.ANNOTATIONS in extras:
         if rawLayer.get("annotations") != extras[gi.ANNOTATIONS]:
             _put(rawLayer, "annotations", copy.deepcopy(extras[gi.ANNOTATIONS]))
+    if gi.LAYER_ATTRIBUTES in extras:
+        write_layer_attributes(rawLayer, extras[gi.LAYER_ATTRIBUTES] or {})
+
+
+def write_layer_attributes(rawLayer: dict, want: dict) -> None:
+    """A layer's attributes and vertical metrics (d), as Hive keeps them;
+    what a bracket or a brace layer has in ``attr`` (written by Hive and
+    fontra-glyphs) stays."""
+    from . import glyphsimport as gi
+
+    if gi.layer_attributes(rawLayer) == want:
+        return
+    attr = rawLayer.get("attr") if isinstance(rawLayer.get("attr"), dict) else {}
+    managed = {k: v for k, v in attr.items() if k in gi.MANAGED_ATTR}
+    value = {**copy.deepcopy(want.get("attr") or {}), **managed}
+    if value:
+        _put(rawLayer, "attr", {k: value[k] for k in sorted(value)})
+    else:
+        rawLayer.pop("attr", None)
+    for key in gi.VERTICAL_KEYS:
+        if want.get(key) is not None:
+            _put(rawLayer, key, want[key])
+        else:
+            rawLayer.pop(key, None)
 
 
 def write_font_extras(rawFont: dict, fontCustom: dict, *, package: bool, original: dict) -> bool:

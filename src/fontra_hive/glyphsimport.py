@@ -104,6 +104,14 @@ DISPLAY_STRINGS = "com.fontrahive.glyphs.displayStrings"
 GLYPH = "com.fontrahive.glyphs.glyph"
 GLYPH_PROPERTY_KEYS = ("category", "subCategory", "script", "production", "case", "direction", "note", "tags")
 LOCKED = "fontra.glyph.locked"
+# - d: a layer's attributes of the file (color, SVG, sbix, icolor…: its
+#   ``attr`` without the keys of a bracket or a brace layer, which Hive and
+#   fontra-glyphs write) and its vertical metrics (``vertWidth``,
+#   ``vertOrigin``), in the layer's customData: ``{"attr": {…}, "vertWidth":
+#   …, "vertOrigin": …}``, the keys it has.
+LAYER_ATTRIBUTES = "com.fontrahive.glyphs.layerAttributes"
+MANAGED_ATTR = ("axisRules", "coordinates")
+VERTICAL_KEYS = ("vertWidth", "vertOrigin")
 # The keys of a layer's userData that fontra-glyphs reads and writes itself
 # (the Fontra names of a source and of its layer), and the mark of a layer
 # Hive interpolated for the file (INTERPOLATED): never kept by Hive.
@@ -378,7 +386,8 @@ def kept_user_data(userData, drop=()) -> dict:
 def layer_extras(rawLayer: dict, version: int) -> dict:
     """What a layer of the file has that Fontra's layer has no place for, as
     the layer's ``customData`` keeps it: its userData (b), its annotations
-    (b). Only the keys that have something."""
+    (b), its attributes and vertical metrics (d). Only the keys that have
+    something."""
     extras = {}
     userData = kept_user_data(rawLayer.get("userData"), drop=(INTERPOLATED,))
     if userData:
@@ -386,7 +395,25 @@ def layer_extras(rawLayer: dict, version: int) -> dict:
     annotations = rawLayer.get("annotations")
     if isinstance(annotations, list) and annotations:
         extras[ANNOTATIONS] = copy.deepcopy(annotations)
+    attributes = layer_attributes(rawLayer)
+    if attributes:
+        extras[LAYER_ATTRIBUTES] = attributes
     return extras
+
+
+def layer_attributes(rawLayer: dict) -> dict:
+    """A layer's attributes of the file (d): ``attr`` without what Hive and
+    fontra-glyphs write (:data:`MANAGED_ATTR`), and its vertical metrics."""
+    out = {}
+    attr = rawLayer.get("attr")
+    if isinstance(attr, dict):
+        kept = {k: copy.deepcopy(v) for k, v in attr.items() if k not in MANAGED_ATTR}
+        if kept:
+            out["attr"] = kept
+    for key in VERTICAL_KEYS:
+        if rawLayer.get(key) is not None:
+            out[key] = rawLayer[key]
+    return out
 
 
 def glyph_properties(raw: dict) -> dict:
