@@ -1120,6 +1120,12 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
         "keys": dict(glyph.customData.get(gi.METRICS_KEYS) or {}),
         "layers": entries,
         "brackets": brackets,
+        # c: the glyph's properties (None: as the file has them), and its
+        # lock: Fontra's, when Hive knows the file's (the import's GLYPH key,
+        # or a lock set in Hive), else as the file has it.
+        "glyph": copy.deepcopy(glyph.customData.get(gi.GLYPH)),
+        "locked": bool(glyph.customData.get(gi.LOCKED)),
+        "lockKnown": gi.GLYPH in glyph.customData or bool(glyph.customData.get(gi.LOCKED)),
         # b: the glyph's userData (None: as the file has it).
         "userData": copy.deepcopy(glyph.customData.get(gi.USER_DATA)),
         "layerExtras": layerExtras,
@@ -1172,6 +1178,30 @@ def _write_user_data(raw: dict, want) -> bool:
     else:
         raw.pop("userData", None)
     return True
+
+
+def write_glyph_properties(raw: dict, properties: dict) -> None:
+    """A glyph's properties (c) into the file's glyph: each one Hive has is
+    written, each one Hive took off (None) taken off, the others as the
+    file has them; ``locked = 1`` from Fontra's lock when Hive knows the
+    file's (:func:`to_glyphs_glyph`)."""
+    from . import glyphsimport as gi
+
+    want = properties.get("glyph")
+    if isinstance(want, dict):
+        for key in gi.GLYPH_PROPERTY_KEYS:
+            if key not in want:
+                continue
+            value = want[key]
+            if value is None or value == "" or value == []:
+                raw.pop(key, None)
+            elif raw.get(key) != value:
+                _put(raw, key, copy.deepcopy(value))
+    if properties.get("locked"):
+        if gi.number(raw.get("locked", 0)) != 1:
+            _put(raw, "locked", 1)
+    elif properties.get("lockKnown"):
+        raw.pop("locked", None)
 
 
 def write_layer_extras(rawLayer: dict, extras: dict) -> None:
@@ -1448,6 +1478,8 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
         raw.pop("export", None)
 
     _set_keys(raw, properties["keys"], version)
+    # c: the glyph's properties and its lock.
+    write_glyph_properties(raw, properties)
     # b: the glyph's userData; a layer's extras (b, d, f).
     if properties.get("userData") is not None:
         _write_user_data(raw, properties["userData"])

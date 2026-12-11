@@ -493,6 +493,50 @@ export function unbracketChanges({ name, glyph }) {
 }
 
 // Fontra's lock of a glyph (its "Lock" in the glyph's context menu).
+// --- a glyph's properties of GlyphsApp (g3-s4, decision c) -------------------------
+// In the glyph's customData, as the .glyphs writes them; a property taken
+// off is null (the export takes it off the file); the import's key ({}
+// without any property) says it knew the file's lock.
+export const GLYPH_PROPERTIES = "com.fontrahive.glyphs.glyph";
+export const GLYPH_PROPERTY_FIELDS = [
+  { key: "category", label: "Category", kind: "text", suggestions: ["Letter", "Number", "Separator", "Punctuation", "Symbol", "Mark", "Other"] },
+  { key: "subCategory", label: "Subcategory", kind: "text", suggestions: ["Uppercase", "Lowercase", "Smallcaps", "Ligature", "Nonspacing", "Spacing", "Decimal Digit", "Fraction", "Currency", "Math", "Space"] },
+  { key: "script", label: "Script", kind: "text", suggestions: ["latin", "greek", "cyrillic", "arabic", "hebrew", "devanagari", "han", "hangul", "kana"] },
+  { key: "production", label: "Production name", kind: "text" },
+  { key: "case", label: "Case", kind: "choice", choices: [["", "—"], ["noCase", "No case"], ["upper", "Upper"], ["lower", "Lower"], ["smallCaps", "Small caps"], ["minor", "Minor"], ["other", "Other"]] },
+  { key: "direction", label: "Direction", kind: "choice", choices: [["", "—"], ["LTR", "Left to right"], ["RTL", "Right to left"], ["BIDI", "Bidirectional"], ["VTR", "Vertical, to the right"], ["VTL", "Vertical, to the left"]] },
+  { key: "note", label: "Note", kind: "long" },
+  { key: "tags", label: "Tags", kind: "tags" },
+];
+
+// What a field shows of a property.
+export function glyphPropertyText(properties, key) {
+  const value = properties?.[key];
+  if (value === undefined || value === null) return "";
+  return Array.isArray(value) ? value.join(", ") : String(value);
+}
+
+// The properties with one of them set from what was typed: tags split at
+// the commas; an empty field takes the property off (null). undefined:
+// nothing to change.
+export function glyphPropertiesWith(properties, key, text) {
+  const next = { ...(properties || {}) };
+  let value;
+  if (key === "tags") {
+    const tags = String(text ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+    // GlyphsApp keeps them sorted (the file format's tags).
+    value = tags.length ? [...new Set(tags)].sort() : null;
+  } else {
+    const trimmed = key === "note" ? String(text ?? "") : String(text ?? "").trim();
+    value = trimmed.trim() ? trimmed : null;
+  }
+  const now = properties?.[key] ?? null;
+  if (JSON.stringify(now) === JSON.stringify(value)) return undefined;
+  if (value === null && !(properties && key in properties)) return undefined;
+  next[key] = value;
+  return next;
+}
+
 export const LOCKED = "fontra.glyph.locked";
 export function isLocked(glyph) {
   return !!glyph?.customData?.[LOCKED];
@@ -1137,6 +1181,9 @@ const STYLES = `
   input.out-of-sync { border-color: #d23; color: #d23; }
   .drift { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; color: #d23; font-size: 0.92em; }
   .note.preview-names { word-break: break-word; }
+  .glyph-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0.3em 0.5em; }
+  .glyph-field { display: grid; gap: 0.1em; font-size: 0.85em; }
+  .glyph-field:has(textarea), .glyph-field:has(.property-tags) { grid-column: 1 / span 2; }
   button[disabled], input[disabled], select[disabled], textarea[disabled] { opacity: 0.55; }
 `;
 
@@ -1373,6 +1420,9 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     // Metrics keys of the glyph and of its current source.
     if (glyph) parts.push(this.metricsSection(name, glyph));
 
+    // The glyph's properties of GlyphsApp (g3-s4, c): the designer's (edit).
+    if (glyph && !isReplacement) parts.push(this.glyphPropertiesSection(name, glyph));
+
     // Brackets of a parent, and a new one (G3): the designer's (edit).
     const bracketRefusal = glyphRefusal(this.capabilities);
     if (!isReplacement) {
@@ -1442,6 +1492,63 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       parts.push(this.bracketBanner(name, parent, glyph, rules, axes, skip.includes(parent)));
     }
     return parts;
+  }
+
+  glyphPropertiesSection(name, glyph) {
+    const refusal = glyphRefusal(this.capabilities);
+    const locked = isLocked(glyph);
+    const properties = glyph.customData?.[GLYPH_PROPERTIES] || {};
+    const off = !!refusal || locked;
+    const fields = GLYPH_PROPERTY_FIELDS.map((field) => {
+      const value = glyphPropertyText(properties, field.key);
+      const common = {
+        class: `glyph-property property-${field.key}`,
+        "data-key": field.key,
+        disabled: off,
+        "aria-label": field.label,
+        onchange: (event) => this.setGlyphProperty(name, field.key, event.target.value),
+      };
+      let input;
+      if (field.kind === "choice") {
+        const known = field.choices.some(([v]) => v === value);
+        input = el("select", common, [
+          ...field.choices.map(([v, label]) => el("option", { value: v, selected: v === value }, [label])),
+          known ? null : el("option", { value, selected: true }, [value]),
+        ]);
+      } else if (field.kind === "long") {
+        input = el("textarea", { ...common, spellcheck: "true" }, [value]);
+        input.value = value;
+      } else {
+        const list = field.suggestions ? `hive-glyphs-${field.key}` : null;
+        input = el("input", { ...common, type: "text", value, spellcheck: "false", placeholder: field.kind === "tags" ? "tag, tag" : "", ...(list ? { list } : {}) });
+      }
+      const datalist = field.suggestions
+        ? el("datalist", { id: `hive-glyphs-${field.key}` }, field.suggestions.map((v) => el("option", { value: v })))
+        : null;
+      return el("label", { class: "glyph-field" }, [el("span", {}, [field.label]), input, datalist]);
+    });
+    return el("section", { class: "glyph-properties" }, [
+      el("h4", {}, ["Glyph properties"]),
+      el("div", { class: "glyph-fields" }, fields),
+      locked
+        ? el("div", { class: "note locked" }, [`${name} is locked (Fontra's lock): written locked = 1 in the .glyphs. Unlock it to change its properties.`])
+        : el("div", { class: "note" }, ["Empty: as GlyphsApp makes it from the name."]),
+      this.refusalBadge(refusal),
+    ]);
+  }
+
+  // One property of the glyph: one change, one undo (edit).
+  async setGlyphProperty(name, key, text) {
+    const now = await this.glyph(name);
+    if (isLocked(now)) return this.showProblem(`Not changed: ${name} is locked.`);
+    const next = glyphPropertiesWith(now?.customData?.[GLYPH_PROPERTIES], key, text);
+    if (next === undefined) return;
+    await this.editGlyph(name, (glyph) => {
+      glyph.customData ??= {};
+      glyph.customData[GLYPH_PROPERTIES] = next;
+      return `glyph ${key}`;
+    });
+    this.scheduleRender();
   }
 
   colorSection(name, glyph) {

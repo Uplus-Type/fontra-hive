@@ -96,6 +96,14 @@ GLYPHS_LAYER_ID = "com.glyphsapp.layer.layerId"
 USER_DATA = "com.fontrahive.glyphs.userData"
 ANNOTATIONS = "com.fontrahive.glyphs.annotations"
 DISPLAY_STRINGS = "com.fontrahive.glyphs.displayStrings"
+# - c: a glyph's properties of the file (:data:`GLYPH_PROPERTY_KEYS`, as the
+#   file writes them), in the glyph's customData; a glyph locked in the file
+#   is locked in Fontra (LOCKED), and its GLYPH key says the import knew it
+#   ({} without any property). A property taken off in Hive is None: the
+#   export takes it off the file.
+GLYPH = "com.fontrahive.glyphs.glyph"
+GLYPH_PROPERTY_KEYS = ("category", "subCategory", "script", "production", "case", "direction", "note", "tags")
+LOCKED = "fontra.glyph.locked"
 # The keys of a layer's userData that fontra-glyphs reads and writes itself
 # (the Fontra names of a source and of its layer), and the mark of a layer
 # Hive interpolated for the file (INTERPOLATED): never kept by Hive.
@@ -381,6 +389,11 @@ def layer_extras(rawLayer: dict, version: int) -> dict:
     return extras
 
 
+def glyph_properties(raw: dict) -> dict:
+    """A glyph's properties of the file (c), as the file writes them."""
+    return {k: copy.deepcopy(raw[k]) for k in GLYPH_PROPERTY_KEYS if k in raw and raw[k] is not None}
+
+
 def font_extras(rawFont: dict, source: pathlib.Path | None = None) -> dict:
     """What the font level of the file has that Fontra has no place for, as
     the font's ``customData`` keeps it: its userData and its DisplayStrings
@@ -610,6 +623,14 @@ async def apply(
                 customGlyph[METRICS_KEYS] = keys
                 report.metricsKeys.append(name)
                 changed = True
+            # c: the glyph's properties, and its lock.
+            properties = glyph_properties(raw)
+            locked = number(raw.get("locked", 0)) == 1
+            if properties or locked:
+                customGlyph[GLYPH] = properties
+                changed = True
+            if locked:
+                customGlyph[LOCKED] = True
             # b: the glyph's userData.
             glyphUserData = kept_user_data(raw.get("userData"))
             if glyphUserData:
