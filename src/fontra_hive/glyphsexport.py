@@ -1784,40 +1784,50 @@ def hand_rules_said(rules, glyphNames) -> list[str]:
     return said
 
 
-def write_feature_tags(rawFont: dict, substitutions) -> list[str]:
-    """*Feature for Feature Variations* of the file from the rules'
-    ``featureTags`` (Font info's *Rule processing*): none for rvrn (GlyphsApp's
-    default), else the feature (``rclt``: after the other features). A font
-    without rules keeps what the file has. Returns what is said."""
+def write_feature_tags(rawFont: dict, substitutions, template: dict | None = None) -> list[str]:
+    """*Feature for Feature Variations* of the file (Jérémie's decision of
+    11 December 2026, g3-corr4, point 3): a bracket goes with rvrn, as in
+    GlyphsApp, so the file says rvrn, GlyphsApp's default: no parameter,
+    whatever the rules' ``featureTags`` (Font info's *Rule processing*)
+    say; when they say another, it is said. Unless the original ``.glyphs``
+    (``template``, the file as it was imported) had the parameter itself:
+    its choice is kept as it has it, so that the round trip stays the same
+    file; a rule processing other than it is said. Returns what is said."""
     rules = getattr(substitutions, "rules", None)
-    if not rules:
-        return []
-    tags = [t for t in getattr(substitutions, "featureTags", None) or [] if isinstance(t, str) and t]
-    said = []
-    if len(tags) > 1:
-        said.append(
-            f"rules: Glyphs has one feature for its rules: {tags[0]} is written, "
-            f"not {', '.join(tags[1:])}"
-        )
-    want = None if not tags or tags[0] == "rvrn" else tags[0]
+    tags = [t for t in getattr(substitutions, "featureTags", None) or [] if isinstance(t, str)]
+    words = " ".join(tags) if tags else "none"
     parameters = [p for p in rawFont.get("customParameters") or []]
-    found = [p for p in parameters if isinstance(p, dict) and p.get("name") == FEATURE_FOR_VARIATIONS]
-    if want is None:
-        if not found:
-            return said
-        parameters = [p for p in parameters if p not in found]
-    elif len(found) == 1 and found[0].get("value") == want and not found[0].get("disabled"):
+
+    def ffv(items):
+        return [p for p in items if isinstance(p, dict) and p.get("name") == FEATURE_FOR_VARIATIONS]
+
+    found = ffv(parameters)
+    chosen = ffv((template or {}).get("customParameters") or [])
+    said = []
+    if chosen:
+        if found != chosen:
+            first = parameters.index(found[0]) if found else len(parameters)
+            parameters = [p for p in parameters if p not in found]
+            parameters[first:first] = copy.deepcopy(chosen)
+            _put(rawFont, "customParameters", parameters)
+        value = next((str(p.get("value") or "").strip() for p in chosen if not p.get("disabled")), "") or "rvrn"
+        if rules and tags != [value]:
+            said.append(
+                f"rules: Feature for Feature Variations kept as the original .glyphs has it ({value}); "
+                f"Hive's Rule processing is {words}"
+            )
         return said
-    elif found:
-        first = parameters.index(found[0])
+    if found:
         parameters = [p for p in parameters if p not in found]
-        parameters.insert(first, {"name": FEATURE_FOR_VARIATIONS, "value": want})
-    else:
-        parameters.append({"name": FEATURE_FOR_VARIATIONS, "value": want})
-    if parameters:
-        _put(rawFont, "customParameters", parameters)
-    else:
-        rawFont.pop("customParameters", None)
+        if parameters:
+            _put(rawFont, "customParameters", parameters)
+        else:
+            rawFont.pop("customParameters", None)
+    if rules and tags != ["rvrn"]:
+        said.append(
+            f"rules: written with rvrn (no Feature for Feature Variations), as GlyphsApp does for "
+            f"bracket layers; Hive's Rule processing is {words}"
+        )
     return said
 
 
@@ -2613,10 +2623,12 @@ async def export(
                 "not written from what Hive keeps of the font's userData: "
                 f"{', '.join(sorted(set(said)))} (fontra-glyphs writes these itself)"
             )
-        # The rule processing (Fontra's featureTags) is the parameter Feature
-        # for Feature Variations of the file (audit G3-10): one source, the
-        # rules' own, whenever the font has rules.
-        problems += write_feature_tags(rawFont, await source.getConditionalSubstitutions())
+        # The rule processing of the file (g3-corr4, point 3): rvrn, as
+        # GlyphsApp writes bracket layers, unless the original .glyphs chose
+        # Feature for Feature Variations itself (kept as it has it).
+        problems += write_feature_tags(
+            rawFont, await source.getConditionalSubstitutions(), None if skeleton else originalFont
+        )
         # New glyphs in place, and the glyphOrder parameter.
         placed = {}
         if newNames and originalGlyphs:

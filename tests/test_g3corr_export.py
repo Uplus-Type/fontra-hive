@@ -500,20 +500,21 @@ def feature_tags_of(package):
     return run(go())
 
 
-def test_g3_10_the_rule_processing_goes_to_the_glyphs_file_and_comes_back(tmp_path):
+def test_g3_10_the_rule_processing_and_the_glyphs_file(tmp_path):
+    """G3-10 as decided on 11 December 2026 (g3-corr4, point 3): a bracket
+    goes with rvrn, as in GlyphsApp; the .glyphs says rvrn whatever Font
+    info's Rule processing says, and the export says it when it is
+    another (tests/test_g3corr4_p3_export_rvrn.py: a .glyphs with Feature
+    for Feature Variations keeps its choice)."""
     package = imported(tmp_path / "p")
     assert feature_tags_of(package) == ["rvrn"] and ffv(tmp_path / "p" / "upload") == []
     set_feature_tags(package, ["rclt"])
     out = tmp_path / "rclt.glyphs"
-    export_to(package, out)
-    assert ffv(out) == [{"name": "Feature for Feature Variations", "value": "rclt"}]
+    report = export_to(package, out)
+    assert ffv(out) == []
+    assert any("written with rvrn" in p for p in report.problems)
     again = imported(tmp_path / "again", source=out, name="HiveTest.glyphs")
-    assert feature_tags_of(again) == ["rclt"]
-    # Back to rvrn: the parameter goes (GlyphsApp's default).
-    set_feature_tags(again, ["rvrn"])
-    out2 = tmp_path / "rvrn.glyphs"
-    export_to(again, out2)
-    assert ffv(out2) == []
+    assert feature_tags_of(again) == ["rvrn"]
     # Unchanged: the file as it was.
     out3 = tmp_path / "same.glyphs"
     export_to(imported(tmp_path / "three", source=out, name="HiveTest.glyphs"), out3)
@@ -527,15 +528,12 @@ def test_g3_10_write_feature_tags():
 
     subs = lambda tags, rules=("r",): SimpleNamespace(featureTags=tags, rules=list(rules))  # noqa: E731
     raw = {"customParameters": [{"name": "A", "value": 1}, {"name": "Feature for Feature Variations", "value": "rvrn"}]}
-    assert write_feature_tags(raw, subs(["rclt"])) == []
-    assert raw["customParameters"] == [{"name": "A", "value": 1}, {"name": "Feature for Feature Variations", "value": "rclt"}]
-    write_feature_tags(raw, subs(["rvrn"]))
-    assert raw["customParameters"] == [{"name": "A", "value": 1}]
+    said = write_feature_tags(raw, subs(["rclt"]))
+    assert raw["customParameters"] == [{"name": "A", "value": 1}] and said
     raw = {"customParameters": [{"name": "Feature for Feature Variations", "value": "rclt"}]}
-    write_feature_tags(raw, subs(["rvrn"], rules=()))  # no rules: the file's
+    template = copy.deepcopy(raw)
+    write_feature_tags(raw, subs(["rvrn"], rules=()), template=template)  # the file's own choice
     assert raw["customParameters"] == [{"name": "Feature for Feature Variations", "value": "rclt"}]
-    said = write_feature_tags({}, subs(["calt", "rclt"]))
-    assert said and "calt is written" in said[0]
 
 
 # --- G3-11 -----------------------------------------------------------------------------
