@@ -476,15 +476,16 @@ def test_a_master_added_in_hive(tmp_path):
     assert report.mastersAdded == ["Medium"] and "masters" in report.settingsWritten
     assert "1 master" in report.summary()
     data = glyphsdiff.load(out)
-    assert [m["name"] for m in data["fontMaster"]] == ["Light", "Bold", "Medium"]
-    medium = data["fontMaster"][2]
+    # At its place in Hive's order (g3-s4), the file's masters in theirs.
+    assert [m["name"] for m in data["fontMaster"]] == ["Light", "Medium", "Bold"]
+    medium = data["fontMaster"][1]
     assert medium["id"] == MEDIUM and medium["axesValues"] == [600]
     for glyph in data["glyphs"]:
         assert MEDIUM in [L["layerId"] for L in glyph["layers"]], glyph["glyphname"]
     assert set(data["kerningLTR"]) == {LIGHT, BOLD, MEDIUM}
     # The two other masters as they were.
     original = glyphsdiff.load(HIVETEST)
-    assert data["fontMaster"][:2] == original["fontMaster"]
+    assert [data["fontMaster"][0], data["fontMaster"][2]] == original["fontMaster"]
     # No component of the new layers without alignment: Glyphs would offer
     # to realign it (seen at the trial of 7 Dec., acutecomb in Aacute).
     for glyph in data["glyphs"]:

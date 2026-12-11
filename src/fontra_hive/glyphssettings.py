@@ -732,6 +732,38 @@ def master_location(source: dict, axes: list) -> list:
     return [number(location.get(a["name"], d)) for a, d in zip(axes, defaults)]
 
 
+def hive_order(masters: list, axes: list) -> list:
+    """The masters (``[[id, source], …]``) in Hive's order: the order of
+    Fontra's Sources panel (``getSortedSourceIdentifiers``: by place, axis by
+    axis, in design coordinates), which is the order of the font's sources
+    Hive shows. Fontra writes a package's sources in the order of their ids
+    (``_unstructureDictSorted``): that order says nothing of Hive's (a master
+    added in Hive with an id that sorts first came first in the file)."""
+    indexed = list(enumerate(masters))
+    indexed.sort(key=lambda item: ([float(v) for v in master_location(item[1][1], axes)], item[0]))
+    return [m for _, m in indexed]
+
+
+def order_like_template(masters: list, templateMasters: list, axes: list) -> list:
+    """The package's masters in the order of the file's (``templateMasters``,
+    those the file has, in its order: a file imported keeps the order
+    GlyphsApp had), a master added in Hive at its place in Hive's order
+    (:func:`hive_order`): after the master that comes before it there,
+    first when none does."""
+    byId = dict((k, v) for k, v in masters)
+    inFile = [k for k, _ in templateMasters if k in byId]
+    if not inFile:
+        return hive_order(masters, axes)
+    hive = [k for k, _ in hive_order(masters, axes)]
+    order = list(inFile)
+    for k in hive:
+        if k in order:
+            continue
+        before = [h for h in hive[: hive.index(k)] if h in order]
+        order.insert(order.index(before[-1]) + 1 if before else 0, k)
+    return [[k, byId[k]] for k in order]
+
+
 def _metric_index(gsFont, metricType: str) -> int:
     import glyphsLib.classes as gc
 
@@ -887,7 +919,7 @@ def exported_files(fontData: dict, stem: str) -> list[dict]:
     masters, default}]``, one per combination of the values of the discrete
     axes (one file without them; :func:`fontra_hive.export.instantiated`),
     ``masters`` the names of its masters in the file's order (the sources
-    that are not sparse, in the package's order, by id with discrete axes),
+    that are not sparse, in Hive's order, :func:`hive_order`),
     ``default`` the name of the default
     master (None: none at the default). Pure: no Fontra needed.
     :class:`fontra_hive.export.TooManyCombinations` beyond
@@ -920,10 +952,8 @@ def exported_files(fontData: dict, stem: str) -> list[dict]:
         for sourceId, source in (fontData.get("sources") or {}).items()
         if isinstance(source, dict) and not source.get("isSparse")
     ]
-    if discrete:
-        # Each file is made of a copy of the package whose sources Fontra
-        # writes again, in the order of their ids.
-        sources.sort(key=lambda item: item[0])
+    # The skeleton writes the masters in Hive's order (build_skeleton).
+    sources = hive_order([[k, v] for k, v in sources], continuous)
     defaults = default_location(continuous)
     files = []
     discreteDefaults = {a["name"]: to_source(a, a.get("defaultValue")) for a in discrete}
@@ -1203,6 +1233,12 @@ async def plan(source, target) -> Plan:
     customData = await source.getCustomData()
     imported = has_settings(customData)
     packageView = view_of_package(await view_of_backend(source), templateView, imported)
+    # The masters in the file's order, one added in Hive at its place in
+    # Hive's (constat of Jérémie, 11 December 2026: a master added in Hive
+    # came first, before Light).
+    packageView["masters"] = order_like_template(
+        packageView["masters"], templateView["masters"], packageView["axes"]
+    )
     return Plan(packageView, templateView, changed_parts(packageView, templateView), imported)
 
 
@@ -1233,7 +1269,9 @@ def build_skeleton(view: dict) -> tuple[dict, list[str]]:
         masters.append([sourceId, source])
     for name in discreteDefaults:
         skipped.append(f"discrete axis {name}: its default only")
-    view = dict(view, masters=masters)
+    # In Hive's order (Fontra's Sources panel), not the order of their ids.
+    view = dict(view, masters=hive_order(masters, view["axes"]))
+    masters = view["masters"]
 
     font = gc.GSFont()
     font.format_version = FORMAT_VERSION

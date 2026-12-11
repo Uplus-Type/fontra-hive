@@ -62,14 +62,14 @@ def test_exported_files_with_many_axes_of_one_value():
     assert max(len(n) for n in names) <= export.FILE_STEM_CHARACTERS + len(".glyphs")
     assert names[0] == "Font-D0-0-D1-0-D2-0-D3-0-D4-0-D5-0.glyphs"
     assert all("S0" not in n for n in names)
-    assert files[0]["masters"] == ["Bold", "Light"]  # the sources are at the defaults; by id
+    assert files[0]["masters"] == ["Light", "Bold"]  # the sources are at the defaults; Hive's order (g3-s4)
     assert seconds < 5, seconds
 
 
 def test_only_axes_of_one_value_make_one_file():
     files = gs.exported_files(font(3, doubles=0), "Font")
     assert [f["file"] for f in files] == ["Font.glyphs"]
-    assert files[0]["masters"] == ["Bold", "Light"]  # by id, with discrete axes
+    assert files[0]["masters"] == ["Light", "Bold"]  # Hive's order (g3-s4), with discrete axes
 
 
 def test_a_source_off_the_value_of_an_axis_of_one_value_is_in_no_file():

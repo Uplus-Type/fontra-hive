@@ -169,7 +169,8 @@ def test_a_font_born_in_hive(tmp_path):
     assert data[".appVersion"] == gs.APP_VERSION
     assert data["familyName"] == "Hive Born"
     assert {"key": "designers", "values": [{"language": "dflt", "value": "Fontra Hive tests"}]} in data["properties"]
-    assert [m["name"] for m in data["fontMaster"]] == ["Light", "Bold", "Light Wide"]
+    # Hive's order (Fontra's Sources panel), g3-s4.
+    assert [m["name"] for m in data["fontMaster"]] == ["Light", "Light Wide", "Bold"]
     assert [a["tag"] for a in data["axes"]] == ["wght", "wdth"]
     # Axis Mappings for both axes (one has a mapping), Axis Location on each master.
     mappings = next(p for p in data["customParameters"] if p["name"] == "Axis Mappings")
@@ -177,7 +178,7 @@ def test_a_font_born_in_hive(tmp_path):
     for master in data["fontMaster"]:
         assert any(p["name"] == "Axis Location" for p in master["customParameters"])
     # One instance per master.
-    assert [i["name"] for i in data["instances"]] == ["Light", "Bold", "Light Wide"]
+    assert [i["name"] for i in data["instances"]] == ["Light", "Light Wide", "Bold"]
     # The sparse source: a brace layer of H.
     H = next(g for g in data["glyphs"] if g["glyphname"] == "H")
     assert any("coordinates" in (L.get("attr") or {}) for L in H["layers"])
@@ -230,11 +231,11 @@ def test_a_discrete_axis_gives_one_file_per_value(tmp_path):
         archive.extractall(folder)
     upright = glyphsdiff.load(folder / "HiveBorn-Italic-0.glyphs")
     italic = glyphsdiff.load(folder / "HiveBorn-Italic-1.glyphs")
-    # Fontra writes the sources in the order of their ids: Light is not the
-    # first master any more, Variable Font Origin says it is the default.
-    assert sorted(m["name"] for m in upright["fontMaster"]) == ["Bold", "Light", "Light Wide"]
-    origin = next(p for p in upright["customParameters"] if p["name"] == "Variable Font Origin")
-    assert origin["value"] == "light"
+    # Fontra writes the sources in the order of their ids; the skeleton
+    # writes them in Hive's (g3-s4): Light, the default, first, without
+    # Variable Font Origin.
+    assert [m["name"] for m in upright["fontMaster"]] == ["Light", "Light Wide", "Bold"]
+    assert "Variable Font Origin" not in [p["name"] for p in upright.get("customParameters") or []]
     assert [m["name"] for m in italic["fontMaster"]] == ["Light Italic"]
     # All that they have in common, in each: glyphs, settings.
     for data in (upright, italic):

@@ -202,6 +202,9 @@ class ExportReport:
     # In the layers of a master added in Hive: components given the alignment
     # of the same component in another master, else -1.
     componentsAligned: int = 0
+    # Layers written for a master a glyph has no source at, interpolated by
+    # Hive and marked (glyphsimport.INTERPOLATED): "glyph/master name".
+    interpolated: list[str] = field(default_factory=list)
 
     def settings_phrase(self) -> list[str]:
         """The settings written, in the words of the Download panel."""
@@ -251,6 +254,8 @@ class ExportReport:
         if not parts:
             parts.append("nothing changed")
         text = "Glyphs: " + ", ".join(parts)
+        if self.interpolated:
+            text += f"; {count(len(self.interpolated), 'layer')} interpolated for the masters: {names(self.interpolated)}"
         if self.decomposed:
             text += f"; {len(self.decomposed)} decomposed: {names(self.decomposed)}"
         if self.refused:
@@ -261,6 +266,7 @@ class ExportReport:
 
     def to_json(self) -> dict:
         return {
+            "interpolated": self.interpolated,
             "written": self.written,
             "unchanged": self.unchanged,
             "added": self.added,
@@ -825,6 +831,8 @@ class GlyphsModel:
     replacementNames: set = field(default_factory=set)
     # glyph -> what write_properties needs (see to_glyphs_glyph)
     glyphs: dict = field(default_factory=dict)
+    # glyph -> the master ids it is given an interpolated layer for
+    interpolated: dict = field(default_factory=dict)
 
 
 # A replacement glyph's name: its parent's, then BRACKET.varAlt01, 02…
@@ -1006,11 +1014,13 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
     status and metrics keys; the bracket layers of each replacement."""
     from . import glyphsimport as gi
 
-    keyNames = (gi.STATUS, gi.METRICS_KEYS)
+    keyNames = (gi.STATUS, gi.METRICS_KEYS, INTERPOLATED_SOURCE)
     sources = [replace(s, customData=_without(s.customData, *keyNames)) for s in glyph.sources]
     layers = dict(glyph.layers)
     entries = []
     for source in glyph.sources:
+        if source.customData.get(INTERPOLATED_SOURCE):
+            continue  # a layer for the file only (fill_masters): no status, no key
         entries.append(
             {
                 "layerId": gi.layer_id(source.layerName, glyph.layers.get(source.layerName)),
@@ -1020,6 +1030,7 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
             }
         )
     brackets = []
+    interpolatedBrackets = []  # bracket layers made by fill_masters
     # The Glyphs layer ids taken (audit G3-2): the parent's layers, and the
     # bracket layers the import named. A layer id a source of a bracket made
     # in Hive keeps is written only when it is none of these, nor one given
@@ -1042,6 +1053,7 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
         for source in replacement.sources:
             if source.layerName in implicit or source.layerName not in replacement.layers:
                 continue
+            interpolated = bool(source.customData.get(INTERPOLATED_SOURCE))
             entry = known.get(source.layerName)
             if entry is not None:
                 parentLayerName = entry["parentLayerName"]
@@ -1103,6 +1115,9 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
             if background is not None:
                 layers[parentLayerName + "/background"] = background
             ids.append((layerId, new))
+            if interpolated:
+                interpolatedBrackets.append(layerId)
+                continue  # for the file only: no status, no key
             entries.append(
                 {
                     "layerId": layerId,
@@ -1133,6 +1148,7 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
         "userData": copy.deepcopy(glyph.customData.get(gi.USER_DATA)),
         "layerExtras": layerExtras,
         "alignmentSet": alignmentSet,
+        "interpolatedBrackets": interpolatedBrackets,
     }
     return replace(glyph, sources=sources, layers=layers, customData={}), properties
 
@@ -1342,6 +1358,141 @@ def write_font_extras(rawFont: dict, fontCustom: dict, *, package: bool, origina
             _put(rawFont, "DisplayStrings", list(strings))
             changed = True
     return changed
+
+
+# A glyph source the export adds for a master the glyph has no source at
+# (fill_masters): its customData says so to to_glyphs_glyph, never written.
+INTERPOLATED_SOURCE = "com.fontrahive.export.interpolated"
+
+
+async def fill_masters(glyph, target, interpolator, model: GlyphsModel, problems: list):
+    """``(glyph, [master id…])``: the glyph with a source and a layer for each
+    master of the file it has no source at, its drawing interpolated there
+    by Hive (constat of Jérémie, 11 December 2026: a master of Hive that only
+    a few glyphs have was written as a master GlyphsApp found empty, so
+    incompatible, in all the others). GlyphsApp wants a layer per master in
+    every glyph. Coordinates, positions and the width are rounded to whole
+    units (as GlyphsApp's *Re-interpolate* does on its grid); the components'
+    automatic alignment is off (GlyphsApp would move them); the anchors and
+    components keep the default source's customData. The layer is marked in
+    the file (:data:`fontra_hive.glyphsimport.INTERPOLATED`, with a print of
+    its drawing): an import takes it out again unless it was changed in
+    GlyphsApp. A Glyphs 2 file, a smart glyph or a glyph without source:
+    nothing (said for a smart glyph)."""
+    from fontra.core.classes import GlyphSource, Layer
+    from fontra.core.varutils import locationToTuple, makeDenseLocation
+    from fontTools.misc.roundTools import otRound
+
+    from . import glyphsimport as gi
+
+    if model.version != 3 or not glyph.sources:
+        return glyph, []
+    present = set()
+    for source in glyph.sources:
+        try:
+            location = target._getSourceLocation(source)
+        except KeyError:
+            continue
+        location = {k: v for k, v in location.items() if k in target.axisNames}
+        masterId = target.masterIDByLocationTuple.get(
+            locationToTuple(makeDenseLocation(location, target.defaultLocation))
+        )
+        if masterId is not None and not (set(source.location) - set(target.axisNames)):
+            present.add(masterId)
+    missing = [m for m in target.locationByMasterID if m not in present]
+    if not missing:
+        return glyph, []
+    names = {m.id: m.name for m in target.gsFont.masters}
+    if glyph.axes:
+        problems.append(
+            f"{glyph.name}: a smart glyph without a layer at {', '.join(names.get(m, m) for m in missing)}: "
+            "not interpolated, GlyphsApp finds its masters incompatible"
+        )
+        return glyph, []
+    default = next(
+        (s for s in glyph.sources if s.locationBase == model.defaultMaster and not s.location),
+        glyph.sources[0],
+    )
+    defaultGlyph = glyph.layers[default.layerName].glyph
+    sources, layers, made = list(glyph.sources), dict(glyph.layers), []
+    try:
+        instancer = await interpolator.getGlyphInstancer(glyph.name)
+    except Exception as error:
+        problems.append(f"{glyph.name}: no layer at {', '.join(names.get(m, m) for m in missing)}: {error}")
+        return glyph, []
+    for masterId in missing:
+        if masterId in layers:
+            problems.append(f"{glyph.name}: a layer named {masterId} is in the way: master {names.get(masterId)} left empty")
+            continue
+        try:
+            instance = instancer.instantiate(dict(target.locationByMasterID[masterId]))
+        except Exception as error:
+            problems.append(
+                f"{glyph.name}: no layer at {names.get(masterId, masterId)}, and it cannot be interpolated "
+                f"({error}): GlyphsApp finds its masters incompatible"
+            )
+            continue
+        static = instance.glyph
+        components = []
+        for i, component in enumerate(static.components):
+            data = dict(defaultGlyph.components[i].customData) if i < len(defaultGlyph.components) else {}
+            data = {k: v for k, v in data.items() if k == "com.glyphsapp.component.anchor"}
+            data["com.glyphsapp.component.alignment"] = -1
+            t = component.transformation
+            components.append(
+                replace(
+                    component,
+                    transformation=replace(t, translateX=otRound(t.translateX), translateY=otRound(t.translateY)),
+                    customData=data,
+                )
+            )
+        byName = {}
+        for anchor in defaultGlyph.anchors:
+            byName.setdefault(anchor.name, []).append(anchor)
+        anchors, seen = [], {}
+        for anchor in static.anchors:
+            rank = seen.get(anchor.name, 0)
+            seen[anchor.name] = rank + 1
+            same = byName.get(anchor.name) or []
+            data = dict(same[rank].customData) if rank < len(same) else {}
+            anchors.append(replace(anchor, x=otRound(anchor.x), y=otRound(anchor.y), customData=data))
+        static = replace(
+            static,
+            path=static.path.rounded(),
+            components=components,
+            anchors=anchors,
+            guidelines=[],
+            xAdvance=otRound(static.xAdvance or 0),
+        )
+        sources.append(
+            GlyphSource(name="", layerName=masterId, locationBase=masterId, customData={INTERPOLATED_SOURCE: True})
+        )
+        layers[masterId] = Layer(glyph=static)
+        made.append(masterId)
+    if not made:
+        return glyph, []
+    return replace(glyph, sources=sources, layers=layers), made
+
+
+def mark_interpolated(rawGlyphs: list, model: GlyphsModel, names: dict) -> list[str]:
+    """The mark of each layer :func:`fill_masters` made, in its userData:
+    the print of its drawing as written (:func:`fontra_hive.glyphsimport.
+    drawing_print`). Returns ``glyph/master name`` for the report."""
+    from . import glyphsimport as gi
+
+    said = []
+    for raw in rawGlyphs:
+        masters = model.interpolated.get(raw.get("glyphname"))
+        if not masters:
+            continue
+        brackets = set((model.glyphs.get(raw.get("glyphname")) or {}).get("interpolatedBrackets") or [])
+        for layer in raw.get("layers") or []:
+            if (layer.get("layerId") in masters and not layer.get("associatedMasterId")) or layer.get("layerId") in brackets:
+                userData = dict(layer.get("userData") or {})
+                userData[gi.INTERPOLATED] = gi.drawing_print(layer)
+                _put(layer, "userData", {k: userData[k] for k in sorted(userData)})
+                said.append(f"{raw['glyphname']}/{names.get(layer['layerId'], layer['layerId'])}")
+    return said
 
 
 def _new_layer_id(glyphName: str, layerName: str) -> str:
@@ -2077,6 +2228,9 @@ async def export(
             return replace(glyph, sources=sources, layers=layers)
 
         instancer = FontInstancer(source)
+        # For the layers of a master a glyph has no source at (fill_masters):
+        # an interpolation that fails is said, not replaced by the default.
+        interpolator = FontInstancer(source, failOnInterpolationError=True)
         sourceLocations = {k: dict(v.location) for k, v in sourceSources.items()}
 
         # What the import pass put into the .fontra (glyphsimport): the
@@ -2158,6 +2312,17 @@ async def export(
             fontraGlyph = remap(await source.getGlyph(name))
             if name in originalGlyphs and not fontraGlyph.axes:
                 fontraGlyph = braces_back(fontraGlyph, originalGlyphs[name], model, problems)
+            # A master the glyph has no source at: a layer interpolated there.
+            fontraGlyph, filled = await fill_masters(fontraGlyph, target, interpolator, model, problems)
+            if filled:
+                model.interpolated[name] = filled
+                # Its brackets too: GlyphsApp wants a bracket layer at each
+                # master (written as new bracket layers, marked likewise).
+                replacements = []
+                for replacementName, replacement in model.replacements.get(name, []):
+                    replacement, _ = await fill_masters(replacement, target, interpolator, model, problems)
+                    replacements.append((replacementName, replacement))
+                model.replacements[name] = replacements
             glyph, model.glyphs[name] = to_glyphs_glyph(
                 fontraGlyph, model.replacements.get(name, []), model, problems
             )
@@ -2326,6 +2491,11 @@ async def export(
             }
             if addedIds:
                 report.componentsAligned = align_like_masters(target.rawGlyphsData, addedIds, explicit)
+        # The layers Hive interpolated for the file, marked last (what they
+        # have is what the file has).
+        report.interpolated = mark_interpolated(
+            target.rawGlyphsData, model, {m.id: m.name for m in target.gsFont.masters}
+        )
         for raw in target.rawGlyphsData:
             unicode_on_one_line(raw)
 

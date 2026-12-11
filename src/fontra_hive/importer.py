@@ -77,6 +77,14 @@ BRACKETS_LEFT_IN_GLYPH = (
 )
 
 
+# A layer Hive interpolated for a master the glyph has no source at (the
+# export to Glyphs marks it), changed in GlyphsApp since (g3-s4).
+INTERPOLATED_KEPT = (
+    "{count} Hive had interpolated for the .glyphs {verb} changed in GlyphsApp: "
+    "{layers}. {kept} kept as {sources} of {their} glyph."
+)
+
+
 class ImportError_(ValueError):
     """The upload cannot be imported (the message says why, for people)."""
 
@@ -488,7 +496,8 @@ def glyphs_pass(
     whole pass went through: a pass that fails, wherever it stops, leaves
     the font exactly as converted (the export to Glyphs still gives the
     file back). What the person is told: :data:`PASS_FAILED`, or
-    :data:`BRACKETS_LEFT_IN_GLYPH`, or nothing. ``statusDefinitions``: the
+    :data:`BRACKETS_LEFT_IN_GLYPH` and :data:`INTERPOLATED_KEPT`
+    (:func:`glyphs_told`), or nothing. ``statusDefinitions``: the
     project's, kept in their order with their values
     (:func:`fontra_hive.glyphsimport.apply`)."""
     from . import glyphsimport
@@ -508,13 +517,45 @@ def glyphs_pass(
     copy.rename(destination)
     shutil.rmtree(old, ignore_errors=True)
     logger.info(
-        "Glyphs import pass: %d not exported, %d brackets, %d colors, %d glyphs with metrics keys",
+        "Glyphs import pass: %d not exported, %d brackets, %d colors, %d glyphs with metrics keys, "
+        "%d interpolated layers taken out, %d kept",
         len(report.skipped),
         len(report.brackets),
         len(report.colors),
         len(report.metricsKeys),
+        len(report.interpolatedOut),
+        len(report.interpolatedKept),
     )
-    return [BRACKETS_LEFT_IN_GLYPH] if report.keptInParent else []
+    return glyphs_told(report)
+
+
+def glyphs_told(report) -> list[str]:
+    """What the person is told of the pass (:func:`glyphs_pass`): bracket
+    layers left in their glyph; the layers Hive had interpolated for a
+    master and GlyphsApp changed since, kept as sources of their glyph
+    (g3-s4)."""
+    told = [BRACKETS_LEFT_IN_GLYPH] if report.keptInParent else []
+    kept = list(getattr(report, "interpolatedKept", None) or [])
+    if kept:
+        shown = [_glyph_at_master(k) for k in kept[:8]]
+        more = len(kept) - len(shown)
+        told.append(
+            INTERPOLATED_KEPT.format(
+                layers=", ".join(shown) + (f" and {more} more" if more > 0 else ""),
+                count="A layer" if len(kept) == 1 else "Layers",
+                verb="was" if len(kept) == 1 else "were",
+                kept="It is" if len(kept) == 1 else "They are",
+                sources="a source" if len(kept) == 1 else "sources",
+                their="its" if len(kept) == 1 else "their",
+            )
+        )
+    return told
+
+
+def _glyph_at_master(where: str) -> str:
+    """"I/SemiBold" as "I (SemiBold)"."""
+    glyph, _, master = where.partition("/")
+    return f"{glyph} ({master})" if master else glyph
 
 
 def _linked_copy(package: pathlib.Path, copy: pathlib.Path) -> None:

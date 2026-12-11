@@ -193,6 +193,11 @@ class ImportReport:
     keptInParent: list[str] = field(default_factory=list)
     # Brace layers whose place fontra-glyphs had lost ("glyph/layer").
     braces: list[str] = field(default_factory=list)
+    # Layers Hive had interpolated for a master (INTERPOLATED, "glyph/master
+    # name"): taken out (the glyph interpolated there again, as in Hive),
+    # or kept as a source of the glyph: changed in GlyphsApp since.
+    interpolatedOut: list[str] = field(default_factory=list)
+    interpolatedKept: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
@@ -205,6 +210,8 @@ class ImportReport:
             "metricsKeys": self.metricsKeys,
             "keptInParent": self.keptInParent,
             "braces": self.braces,
+            "interpolatedOut": self.interpolatedOut,
+            "interpolatedKept": self.interpolatedKept,
             "settings": self.settings,
             "problems": self.problems,
         }
@@ -427,6 +434,66 @@ def glyph_properties(raw: dict) -> dict:
     return {k: copy.deepcopy(raw[k]) for k in GLYPH_PROPERTY_KEYS if k in raw and raw[k] is not None}
 
 
+def _print_number(value) -> float:
+    value = number(value)
+    if not isinstance(value, (int, float)):
+        return 0.0
+    value = round(float(value), 3)
+    return 0.0 if value == 0 else value
+
+
+def _point(value, default=(0, 0)) -> list:
+    if isinstance(value, str):  # Glyphs 2: "{x, y}"
+        value = [v for v in value.strip("{} ").split(",")]
+    if not isinstance(value, (list, tuple)) or len(value) < 2:
+        value = default
+    return [_print_number(value[0]), _print_number(value[1])]
+
+
+def drawing_print(rawLayer: dict) -> str:
+    """A short hash of the drawing of a layer of the file, as GlyphsApp
+    writes it: its contours (closed or not, each node's position and type),
+    its components (glyph, position, scale, angle, slant, smart values), its
+    anchors (name, position) and its width. Not what GlyphsApp changes by
+    itself when it saves (the date, userData, the keys' order, a
+    component's alignment), numbers to three decimals. The mark of a layer
+    the export interpolated (:data:`INTERPOLATED`)."""
+    import hashlib
+    import json
+
+    shapes = []
+    for shape in rawLayer.get("shapes") or []:
+        if not isinstance(shape, dict):
+            continue
+        if "ref" in shape:
+            piece = shape.get("piece") if isinstance(shape.get("piece"), dict) else {}
+            shapes.append(
+                [
+                    "component",
+                    str(shape["ref"]),
+                    _point(shape.get("pos")),
+                    _point(shape.get("scale"), (1, 1)),
+                    _print_number(shape.get("angle", 0)),
+                    _point(shape.get("slant")),
+                    sorted([str(k), _print_number(v)] for k, v in piece.items()),
+                ]
+            )
+        else:
+            nodes = []
+            for node in shape.get("nodes") or []:
+                if isinstance(node, (list, tuple)) and len(node) >= 3:
+                    nodes.append([_print_number(node[0]), _print_number(node[1]), str(node[2])])
+            shapes.append(["path", int(number(shape.get("closed", 0)) or 0), nodes])
+    anchors = [
+        [str(a.get("name", "")), _point(a.get("pos"))]
+        for a in rawLayer.get("anchors") or []
+        if isinstance(a, dict)
+    ]
+    data = {"shapes": shapes, "anchors": anchors, "width": _print_number(rawLayer.get("width", 0))}
+    text = json.dumps(data, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
 def orientation_of(rawAnchor) -> str | None:
     """An anchor's orientation in the file: "center", "right", or None for
     "left" (GlyphsApp's default, left out of the file)."""
@@ -630,6 +697,7 @@ async def apply(
         axisOrder = [name for name, _, _ in axes]
         ranged = set(glyphs.axisNames)
         masterIds = list(glyphs.locationByMasterID)
+        masterNames = {m.id: m.name for m in glyphs.gsFont.masters}
 
         # The colors the font uses: the twelve by index first, then the
         # others in the order met.
@@ -719,6 +787,36 @@ async def apply(
                     data[METRICS_KEYS] = layerKeys
                 return data
 
+            # A layer Hive interpolated for a master the glyph had no source
+            # at (glyphsexport.fill_masters): unchanged since (its print is
+            # its mark), taken out: the glyph is interpolated there again, as
+            # it was in Hive. Changed in GlyphsApp: kept, a source of the glyph.
+            dropped = set()
+            for glyphSource in glyph.sources:
+                if glyphSource.location:
+                    continue
+                rawLayer = rawLayers.get(layer_id(glyphSource.layerName, glyph.layers.get(glyphSource.layerName)))
+                mark = ((rawLayer or {}).get("userData") or {}).get(INTERPOLATED)
+                if not isinstance(mark, str) or rawLayer.get("associatedMasterId"):
+                    continue
+                where = f"{name}/{masterNames.get(rawLayer.get('layerId'), rawLayer.get('layerId'))}"
+                if drawing_print(rawLayer) == mark:
+                    dropped.add(glyphSource.layerName)
+                    report.interpolatedOut.append(where)
+                else:
+                    report.interpolatedKept.append(where)
+            if dropped:
+                changed = True
+                glyph = replace(
+                    glyph,
+                    sources=[s for s in glyph.sources if s.layerName not in dropped],
+                    layers={
+                        n: L
+                        for n, L in glyph.layers.items()
+                        if n not in dropped and not any(n.startswith(d + "^") or n.startswith(d + "/") for d in dropped)
+                    },
+                )
+
             sources = []
             for glyphSource in glyph.sources:
                 layer = glyph.layers.get(glyphSource.layerName)
@@ -772,6 +870,19 @@ async def apply(
             for rawLayer in raw.get("layers", []) or []:
                 if not is_bracket_layer(rawLayer, version):
                     continue
+                # A bracket layer Hive interpolated for a master (as its
+                # master layer above): taken out when unchanged.
+                mark = (rawLayer.get("userData") or {}).get(INTERPOLATED)
+                if isinstance(mark, str):
+                    where = f"{name}/{masterNames.get(rawLayer.get('associatedMasterId'), '')} {rawLayer.get('name', '')}".rstrip()
+                    if drawing_print(rawLayer) == mark:
+                        parentLayerName = byLayerId.get(rawLayer.get("layerId"))
+                        if parentLayerName is not None:
+                            layers.pop(parentLayerName, None)
+                            layers.pop(parentLayerName + "/background", None)
+                        report.interpolatedOut.append(where)
+                        continue
+                    report.interpolatedKept.append(where)
                 rawRules = axis_rules(rawLayer, version)
                 box = box_of(rawRules, axes)
                 if not box:

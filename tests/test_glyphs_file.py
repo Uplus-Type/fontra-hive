@@ -40,15 +40,16 @@ def font_data(package):
 def test_one_file_its_masters_and_its_default(tmp_path):
     package = hiveborn().write(tmp_path)
     assert gs.exported_files(font_data(package), "HiveBorn") == [
-        {"file": "HiveBorn.glyphs", "masters": ["Light", "Bold", "Light Wide"], "default": "Light"}
+        # Hive's order (Fontra's Sources panel: by Weight, then Width), g3-s4.
+        {"file": "HiveBorn.glyphs", "masters": ["Light", "Light Wide", "Bold"], "default": "Light"}
     ]
 
 
 def test_a_discrete_axis_one_file_per_value_masters_by_id(tmp_path):
     package = hiveborn().write(tmp_path, discrete=True)
     assert gs.exported_files(font_data(package), "HiveBorn") == [
-        # Light is the default, not the first: the panel says so.
-        {"file": "HiveBorn-Italic-0.glyphs", "masters": ["Bold", "Light", "Light Wide"], "default": "Light"},
+        # Hive's order, no more the ids' (g3-s4): Light, the default, first.
+        {"file": "HiveBorn-Italic-0.glyphs", "masters": ["Light", "Light Wide", "Bold"], "default": "Light"},
         {"file": "HiveBorn-Italic-1.glyphs", "masters": ["Light Italic"], "default": "Light Italic"},
     ]
 
@@ -105,7 +106,7 @@ def test_the_route(tmp_path):
     assert answer == {
         "template": False,
         "files": [
-            {"file": "Mutator-Italic-0.glyphs", "masters": ["Bold", "Light", "Light Wide"], "default": "Light"},
+            {"file": "Mutator-Italic-0.glyphs", "masters": ["Light", "Light Wide", "Bold"], "default": "Light"},
             {"file": "Mutator-Italic-1.glyphs", "masters": ["Light Italic"], "default": "Light Italic"},
         ],
         "instances": None,
