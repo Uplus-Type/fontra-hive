@@ -29,6 +29,10 @@ colors                    Fontra's development statuses: one definition
 metrics keys              :data:`METRICS_KEYS` (``{left, right, width}``) in
                           the glyph's ``customData``, and in a source's for
                           the keys of a layer
+``userData`` (font,       :data:`USER_DATA` in the ``customData`` of the
+glyph, layer),            font, of the glyph, of the layer;
+``annotations``,          :data:`ANNOTATIONS` in the layer's;
+``DisplayStrings``        :data:`DISPLAY_STRINGS` in the font's (b, g3-s4)
 ========================  ===================================================
 
 The color fontra-glyphs keeps in the glyph's ``customData``
@@ -80,6 +84,25 @@ STATUS = "fontra.development.status"
 # What fontra-glyphs puts in a glyph's customData (taken off by the pass).
 GLYPHS_COLOR = "com.glyphsapp.glyph-color"
 GLYPHS_LAYER_ID = "com.glyphsapp.layer.layerId"
+
+# What GlyphsApp keeps and Fontra's model has no place for (decisions b to f
+# of Jérémie, 8 December 2026, brief G3 § 5.3), read by this pass and written
+# back by the export, as the file has them:
+# - b: the userData of the font, of a glyph (its customData) and of a layer
+#   (the Fontra layer's customData), without the keys fontra-glyphs manages
+#   (USER_DATA_OF_FONTRA_GLYPHS); the annotations of a layer; the font's
+#   DisplayStrings. Only when there are some: an absent key is "none" (or, for
+#   a project imported before, "as the template has it").
+USER_DATA = "com.fontrahive.glyphs.userData"
+ANNOTATIONS = "com.fontrahive.glyphs.annotations"
+DISPLAY_STRINGS = "com.fontrahive.glyphs.displayStrings"
+# The keys of a layer's userData that fontra-glyphs reads and writes itself
+# (the Fontra names of a source and of its layer), and the mark of a layer
+# Hive interpolated for the file (INTERPOLATED): never kept by Hive.
+USER_DATA_OF_FONTRA_GLYPHS = "xyz.fontra."
+INTERPOLATED = "com.fontrahive.interpolated"
+# The font's userData key fontra-glyphs writes (features it could not read).
+INVALID_FEATURES = "xyz.fontra.invalid-features"
 
 BRACKET_INFIX = ".BRACKET."
 IMPLICIT_PREFIX = "implicit-"
@@ -325,6 +348,60 @@ def layer_id(layerName: str, layer) -> str:
     return (getattr(layer, "customData", None) or {}).get(GLYPHS_LAYER_ID) or layerName
 
 
+def is_background(layerName: str) -> bool:
+    """A Fontra layer that is the background of another (fontra-glyphs:
+    ``<layer>^background``, or ``<layer>/background`` after a layer of the
+    same place)."""
+    return layerName.endswith("^background") or layerName.endswith("/background")
+
+
+def kept_user_data(userData, drop=()) -> dict:
+    """A userData of the file without what fontra-glyphs manages
+    (``xyz.fontra.*``) and the keys ``drop``."""
+    if not isinstance(userData, dict):
+        return {}
+    return {
+        k: copy.deepcopy(v)
+        for k, v in userData.items()
+        if not str(k).startswith(USER_DATA_OF_FONTRA_GLYPHS) and k not in drop
+    }
+
+
+def layer_extras(rawLayer: dict, version: int) -> dict:
+    """What a layer of the file has that Fontra's layer has no place for, as
+    the layer's ``customData`` keeps it: its userData (b), its annotations
+    (b). Only the keys that have something."""
+    extras = {}
+    userData = kept_user_data(rawLayer.get("userData"), drop=(INTERPOLATED,))
+    if userData:
+        extras[USER_DATA] = userData
+    annotations = rawLayer.get("annotations")
+    if isinstance(annotations, list) and annotations:
+        extras[ANNOTATIONS] = copy.deepcopy(annotations)
+    return extras
+
+
+def font_extras(rawFont: dict, source: pathlib.Path | None = None) -> dict:
+    """What the font level of the file has that Fontra has no place for, as
+    the font's ``customData`` keeps it: its userData and its DisplayStrings
+    (b). A ``.glyphspackage`` keeps its DisplayStrings in ``UIState.plist``."""
+    extras = {}
+    userData = kept_user_data(rawFont.get("userData"))
+    if userData:
+        extras[USER_DATA] = userData
+    strings = rawFont.get("DisplayStrings")
+    if strings is None and source is not None and pathlib.Path(source).is_dir():
+        uiState = pathlib.Path(source) / "UIState.plist"
+        if uiState.is_file():
+            import openstep_plist
+
+            data = openstep_plist.loads(uiState.read_text("utf-8"))
+            strings = data.get("DisplayStrings", data.get("displayStrings"))
+    if isinstance(strings, list) and strings:
+        extras[DISPLAY_STRINGS] = [str(s) for s in strings]
+    return extras
+
+
 # --- the pass -------------------------------------------------------------------------
 
 
@@ -533,6 +610,11 @@ async def apply(
                 customGlyph[METRICS_KEYS] = keys
                 report.metricsKeys.append(name)
                 changed = True
+            # b: the glyph's userData.
+            glyphUserData = kept_user_data(raw.get("userData"))
+            if glyphUserData:
+                customGlyph[USER_DATA] = glyphUserData
+                changed = True
 
             def status_for(rawLayer):
                 key = color_key(rawLayer.get("color")) if rawLayer else None
@@ -576,6 +658,20 @@ async def apply(
                     changed = True
                 sources.append(glyphSource)
             layers = dict(glyph.layers)
+
+            # What a layer of the file has that Fontra's has no place for
+            # (b, d, f), in the layer's customData: it goes with the layer,
+            # into a bracket glyph too.
+            for layerName, layer in list(layers.items()):
+                if is_background(layerName):
+                    continue
+                rawLayer = rawLayers.get(layer_id(layerName, layer))
+                if rawLayer is None:
+                    continue
+                extras = layer_extras(rawLayer, version)
+                if extras:
+                    layers[layerName] = replace(layer, customData={**layer.customData, **extras})
+                    changed = True
 
             # Bracket layers: a replacement glyph per range.
             byLayerId = {layer_id(n, L): n for n, L in glyph.layers.items() if "^" in n}
@@ -745,6 +841,8 @@ async def apply(
             report.skipped = skipped
         if used or base is not None:
             newCustom[STATUS_DEFINITIONS] = definitions
+        # b: the font's userData and DisplayStrings.
+        newCustom.update(font_extras(glyphs.rawFontData, source))
         if newCustom != customData:
             await font.putCustomData(newCustom)
 

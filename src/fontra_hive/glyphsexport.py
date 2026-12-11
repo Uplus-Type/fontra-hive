@@ -47,7 +47,10 @@ files (they are read, never modified):
   ``public.skipExportGlyphs`` get ``export = 0``; the statuses become colors
   (the original color when the status did not change); the metrics keys
   become ``metricLeft``, ``metricRight``, ``metricWidth`` (of the glyph, of a
-  layer) (:func:`to_glyphs_glyph`, :func:`write_properties`);
+  layer) (:func:`to_glyphs_glyph`, :func:`write_properties`); the userData
+  of the font, of a glyph and of a layer, the annotations of a layer and the
+  font's DisplayStrings are written as Hive keeps them (:func:`write_font_extras`,
+  :func:`write_layer_extras`);
 - slanted components are written with Glyphs' ``slant`` (glyphsLib splits a
   matrix into position, scale, rotation and slant, in Glyphs' order); a
   matrix Glyphs cannot express is decomposed into contours;
@@ -1109,12 +1112,95 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
                 }
             )
         brackets.append({"name": replacementName, "info": info, "ids": ids})
+    # What a layer of the file has that Fontra's has no place for (b, d, f):
+    # out of the layers fontra-glyphs reads, by Glyphs layer id, for
+    # write_properties.
+    layers, layerExtras = layer_extras_out(layers)
     properties = {
         "keys": dict(glyph.customData.get(gi.METRICS_KEYS) or {}),
         "layers": entries,
         "brackets": brackets,
+        # b: the glyph's userData (None: as the file has it).
+        "userData": copy.deepcopy(glyph.customData.get(gi.USER_DATA)),
+        "layerExtras": layerExtras,
     }
     return replace(glyph, sources=sources, layers=layers, customData={}), properties
+
+
+# The keys of a layer's customData that go to the file by write_properties,
+# never through fontra-glyphs.
+LAYER_EXTRA_KEYS = ("com.fontrahive.glyphs.userData", "com.fontrahive.glyphs.annotations")
+
+
+def layer_extras_out(layers: dict) -> tuple[dict, dict]:
+    """``(layers without the extra keys, {Glyphs layer id: extras})``: what
+    Hive keeps of a layer of the file that fontra-glyphs does not write
+    (:data:`LAYER_EXTRA_KEYS`), taken out of the layers so that fontra-glyphs
+    sees the layers as before, and given by layer id to
+    :func:`write_properties`."""
+    from . import glyphsimport as gi
+
+    out, extras = {}, {}
+    for layerName, layer in layers.items():
+        custom = layer.customData or {}
+        mine = {k: copy.deepcopy(v) for k, v in custom.items() if k in LAYER_EXTRA_KEYS}
+        if mine:
+            layer = replace(layer, customData={k: v for k, v in custom.items() if k not in LAYER_EXTRA_KEYS})
+            if not gi.is_background(layerName):
+                extras[gi.layer_id(layerName, layer)] = mine
+        out[layerName] = layer
+    return out, extras
+
+
+def _write_user_data(raw: dict, want) -> bool:
+    """The userData of the file's object ``raw`` (font, glyph or layer) as
+    Hive keeps it (``want``), the keys fontra-glyphs manages and the mark of
+    an interpolated layer as the file has them. Nothing when the same."""
+    from . import glyphsimport as gi
+
+    current = raw.get("userData") if isinstance(raw.get("userData"), dict) else {}
+    if gi.kept_user_data(current, drop=(gi.INTERPOLATED,)) == (want or {}):
+        return False
+    managed = {
+        k: v
+        for k, v in current.items()
+        if str(k).startswith(gi.USER_DATA_OF_FONTRA_GLYPHS) or k == gi.INTERPOLATED
+    }
+    value = {**copy.deepcopy(want or {}), **managed}
+    if value:
+        _put(raw, "userData", {k: value[k] for k in sorted(value)})
+    else:
+        raw.pop("userData", None)
+    return True
+
+
+def write_layer_extras(rawLayer: dict, extras: dict) -> None:
+    """The extras of a layer (b, d, f) into the file's layer."""
+    from . import glyphsimport as gi
+
+    if gi.USER_DATA in extras:
+        _write_user_data(rawLayer, extras[gi.USER_DATA])
+    if gi.ANNOTATIONS in extras:
+        if rawLayer.get("annotations") != extras[gi.ANNOTATIONS]:
+            _put(rawLayer, "annotations", copy.deepcopy(extras[gi.ANNOTATIONS]))
+
+
+def write_font_extras(rawFont: dict, fontCustom: dict, *, package: bool, original: dict) -> bool:
+    """The font's userData and DisplayStrings (b) into the file's font
+    level, when Hive has them (an absent key: as the file has it). A
+    ``.glyphspackage`` keeps its DisplayStrings in ``UIState.plist``, which
+    the export does not write: only when its ``fontinfo.plist`` had them."""
+    from . import glyphsimport as gi
+
+    changed = False
+    if gi.USER_DATA in fontCustom:
+        changed |= _write_user_data(rawFont, fontCustom[gi.USER_DATA])
+    strings = fontCustom.get(gi.DISPLAY_STRINGS)
+    if strings is not None and (not package or "DisplayStrings" in original):
+        if rawFont.get("DisplayStrings") != strings:
+            _put(rawFont, "DisplayStrings", list(strings))
+            changed = True
+    return changed
 
 
 def _new_layer_id(glyphName: str, layerName: str) -> str:
@@ -1362,6 +1448,12 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
         raw.pop("export", None)
 
     _set_keys(raw, properties["keys"], version)
+    # b: the glyph's userData; a layer's extras (b, d, f).
+    if properties.get("userData") is not None:
+        _write_user_data(raw, properties["userData"])
+    for layerId, extras in (properties.get("layerExtras") or {}).items():
+        if layerId in rawLayers:
+            write_layer_extras(rawLayers[layerId], extras)
     entries = [e for e in properties["layers"] if e["layerId"] in rawLayers]
     for entry in entries:
         _set_keys(rawLayers[entry["layerId"]], entry["keys"], version)
@@ -2023,6 +2115,8 @@ async def export(
                 p for p in glyphssettings.PARTS if p in report.settingsWritten or p in fontParts
             ]
 
+        # b: the font's userData and DisplayStrings, as Hive keeps them.
+        write_font_extras(rawFont, fontCustom, package=isPackage, original=originalFont)
         # The rule processing (Fontra's featureTags) is the parameter Feature
         # for Feature Variations of the file (audit G3-10): one source, the
         # rules' own, whenever the font has rules.
