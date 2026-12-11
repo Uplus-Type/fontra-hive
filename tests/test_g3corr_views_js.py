@@ -71,6 +71,8 @@ def test_font_info_keeps_a_designer_to_the_bracket_rules(browser_and_url):  # no
     assert result["onRulesServerReadOnly"] is True
     assert result["badge"] == "Font settings · ask a manager"
     assert "Rules are yours" in result["title"] and "Rule processing stays Font settings" in result["title"]
+    # g3-corr3, the re-check's note on Font info's Undo: said, not done.
+    assert "Undo then has nothing to take back" in result["title"]
     assert page.errors == []
     page.close()
 

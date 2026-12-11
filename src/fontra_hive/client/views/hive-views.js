@@ -2435,7 +2435,9 @@ export function closedDomainBadge(view, capabilities) {
       title:
         "On this project, the font settings are kept to some people: you can look at them, not change them. " +
         "Rules are yours: the rules, their ranges and their pairs (each pair is a bracket). " +
-        "Their Rule processing stays Font settings.",
+        "Their Rule processing stays Font settings. " +
+        "A pair becomes its bracket as soon as it is saved: Undo then has nothing to take back; " +
+        "take the pair out to delete its bracket.",
     };
   }
   return null;
