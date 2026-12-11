@@ -450,6 +450,17 @@ class HiveFontHandler(FontHandler):
         await self.broadcastChange(derived, None, False, False)
         return True
 
+    async def processExternalChanges(self, reloadPattern) -> None:
+        """Changes from outside (the backend's branch moved: a merge, a
+        restoration, a pull) are read again inside the font's section, after
+        the edits already accepted are written (g3-corr3, after the Mac
+        run): a reload never lands between a final edit's reading of the
+        rules and its brackets brought in line (G3R-3), nor over an edit
+        still waiting in the write queue."""
+        async with self._editSection():
+            await self.finishWriting()
+            await super().processExternalChanges(reloadPattern)
+
     @remoteMethod
     async def putBackgroundImage(self, imageIdentifier, data, *, connection) -> None:
         # A background image belongs to a glyph's layer: "edit".

@@ -86,6 +86,8 @@ def test_a_pair_written_while_a_rule_is_deleted_becomes_a_bracket(tmp_path, dele
 
     run(go())
     names = [r["name"] for r in state["rules"]]
+    assert "testrule" not in names, names  # Zoé's deletion went through
+    assert "BRACKET.Weight_600_900" in names, names  # and took nothing else
     assert state["pairs"].get("n") == "n.BRACKET.varAlt01", state["rules"]
     assert "n.BRACKET.varAlt01" in state["glyphMap"]
     # Every pair of the font is a bracket, or the rule made by hand
@@ -173,3 +175,44 @@ def test_the_bench_watches_no_file(tmp_path):
             assert hasattr(b.designer.proxy, "reloadData")
 
     run(go())
+
+
+def test_a_reload_from_outside_waits_for_the_section(tmp_path):
+    """The branch moved under the server (a merge, a restoration): its
+    reload waits for the final edit being guarded and applied, and for the
+    writes already accepted (g3-corr3, after the Mac run)."""
+    package = imported(tmp_path / "p")
+    order = []
+
+    async def go():
+        async with Bench(package) as b:
+            handler = b.handler
+            sync = handler._syncBrackets
+            reload = handler.reloadData
+
+            async def syncBrackets(*args, **kwargs):
+                await sync(*args, **kwargs)
+                order.append("sync")
+
+            async def reloadData(pattern):
+                order.append("reload")
+                await reload(pattern)
+
+            handler._syncBrackets = syncBrackets
+            handler.reloadData = reloadData
+            _slow_glyph(handler, "n", 0.3)
+            before = copy.deepcopy(await b.rules())
+            after = copy.deepcopy(before)
+            after["rules"].append(rule("", {"n": "n.alt"}, ("Weight", 300, 400)))
+
+            async def outside():
+                await asyncio.sleep(0.05)
+                await handler.processExternalChanges({"conditionalSubstitutions": None})
+
+            await asyncio.gather(
+                handler.editFinal(*rules_change(before, after), "rule", True, connection=b.designer), outside()
+            )
+            await handler.finishWriting()
+
+    run(go())
+    assert order == ["sync", "reload"], order
