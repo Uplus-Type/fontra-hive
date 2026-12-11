@@ -1221,29 +1221,40 @@ def write_font_level(rawFont: dict, view: dict, parts) -> None:
 
 
 def with_file_interpolations(instances: list, current) -> list:
-    """The instances to write: an instance the file has as it is (but its
-    ``instanceInterpolations``) gets the file's back, so that the file stays
-    the same; another is written without (GlyphsApp computes them). An
-    instance with ``manualInterpolation`` keeps its own."""
+    """The instances to write: an instance whose ``axesValues`` are those of
+    an instance of the file (the same name first, then the same rank, then
+    the first one free) gets that instance's ``instanceInterpolations``
+    back, as the re-check's track says (audit G3R-4): GlyphsApp computes
+    them from the axesValues alone, so a renamed instance keeps them and the
+    file stays as GlyphsApp would write it. An instance moved is written
+    without (GlyphsApp computes them again); one with
+    ``manualInterpolation`` keeps its own."""
     kept = []
-    for raw in current if isinstance(current, list) else []:
+    for rank, raw in enumerate(current if isinstance(current, list) else []):
         if isinstance(raw, dict) and INSTANCE_INTERPOLATIONS in raw:
-            kept.append((canonical(without_interpolations([raw])[0]), raw[INSTANCE_INTERPOLATIONS]))
+            kept.append((rank, raw.get("name"), canonical(raw.get("axesValues")), raw[INSTANCE_INTERPOLATIONS]))
     out = []
-    for instance in instances:
+    for rank, instance in enumerate(instances):
         instance = copy.deepcopy(instance)
-        if isinstance(instance, dict) and INSTANCE_INTERPOLATIONS not in instance:
-            key = canonical(instance)
-            for i, (other, interpolations) in enumerate(kept):
-                if other == key:
-                    instance = dict(instance)
-                    # Where GlyphsApp writes it: in the keys' order.
-                    _put(instance, INSTANCE_INTERPOLATIONS, copy.deepcopy(interpolations))
-                    kept.pop(i)
-                    break
+        if (
+            isinstance(instance, dict)
+            and INSTANCE_INTERPOLATIONS not in instance
+            and not number(instance.get("manualInterpolation") or 0)
+        ):
+            where = canonical(instance.get("axesValues"))
+            same = [k for k in kept if k[2] == where]
+            found = (
+                next((k for k in same if k[1] == instance.get("name")), None)
+                or next((k for k in same if k[0] == rank), None)
+                or (same[0] if same else None)
+            )
+            if found is not None:
+                kept.remove(found)
+                instance = dict(instance)
+                # Where GlyphsApp writes it: in the keys' order.
+                _put(instance, INSTANCE_INTERPOLATIONS, copy.deepcopy(found[3]))
         out.append(instance)
     return out
-
 
 def _put(data: dict, key: str, value) -> None:
     """Set ``key``; a new key goes where Glyphs writes it (alphabetical,

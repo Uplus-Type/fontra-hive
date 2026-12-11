@@ -172,6 +172,32 @@ def test_with_file_interpolations_pure():
     assert glyphssettings.with_file_interpolations([{"name": "A", "axesValues": [2]}], current) == [
         {"name": "A", "axesValues": [2]}
     ]
+    # Renamed, at the same place: GlyphsApp's interpolations are the same.
+    assert glyphssettings.with_file_interpolations([{"name": "B", "axesValues": [1]}], current) == [
+        {"axesValues": [1], "instanceInterpolations": {"m": 1}, "name": "B"}
+    ]
+    # Two at one place: by name first.
+    two = current + [{"name": "C", "axesValues": [1], "instanceInterpolations": {"m": 2}}]
+    assert glyphssettings.with_file_interpolations([{"name": "C", "axesValues": [1]}], two)[0]["instanceInterpolations"] == {"m": 2}
+    # Manual: its own, as it is.
+    manual = {"name": "A", "axesValues": [1], "manualInterpolation": 1}
+    assert glyphssettings.with_file_interpolations([manual], current) == [manual]
+
+
+def test_a_renamed_instance_keeps_the_files_interpolations(tmp_path):
+    """g3-corr3, after the Mac run (13 h 08): the panel's test renames
+    Regular to Medium; its axesValues do not change, so GlyphsApp's
+    interpolations stay (test_glyphs_panel_export)."""
+    package = imported(tmp_path / "p")
+
+    def rename(custom):
+        custom[fontdiff.INSTANCES_KEY][1]["name"] = "Medium"
+
+    s4.edit_font_custom(package, rename)
+    out = tmp_path / "out.glyphs"
+    export_to(package, out)
+    written = s4.raw_of(out)["instances"][1]
+    assert written == {**s4.raw_of(HIVETEST)["instances"][1], "name": "Medium"}
 
 
 # --- the catalog of a selective merge -----------------------------------------------------
