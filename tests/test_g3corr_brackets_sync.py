@@ -308,6 +308,49 @@ def test_a_pair_whose_bracket_is_a_component_stays(tmp_path):
     run(go())
 
 
+def test_a_pair_whose_bracket_is_a_component_stays_whatever_the_backend_knows(tmp_path):
+    """The refusal does not wait on the backend's record of the components
+    (11 December 2026: the test above failed now and then on the Mac):
+    Fontra's backend of a .fontra folder loses a glyph written while it
+    reads the components at the opening, and an edit accepted a moment
+    before may still wait to be written. Here the backend says no glyph
+    uses the bracket: the server's own glyphs still say A does."""
+    package = imported(tmp_path / "p")
+
+    async def go():
+        async with Bench(package) as b:
+            glyph = await b.handler.getGlyph("A")
+            layer = next(iter(glyph.layers))
+            from fontra.core.classes import Component, unstructure
+
+            comp = unstructure(Component(name=DOLLAR))
+            change = {"p": ["glyphs", "A", "layers", layer, "glyph", "components"], "f": "+", "a": [0, comp]}
+            rollback = {"p": ["glyphs", "A", "layers", layer, "glyph", "components"], "f": "-", "a": [0, 1]}
+            await b.edit(change, rollback)
+
+            async def nobody(name):
+                return []
+
+            b.handler.backend.findGlyphsThatUseGlyph = nobody
+            before = await b.rules()
+            after = copy.deepcopy(before)
+            after["rules"] = []
+            with pytest.raises(ReadOnlyError, match="A uses dollar.BRACKET.varAlt01 as a component"):
+                await b.edit(*rules_change(before, after))
+            assert DOLLAR in await b.glyphMap()
+            # A component taken out, not yet known to the backend: the pair goes.
+            await b.edit(rollback, change)
+
+            async def stale(name):
+                return ["A"]
+
+            b.handler.backend.findGlyphsThatUseGlyph = stale
+            await b.edit(*rules_change(before, after))
+            assert DOLLAR not in await b.glyphMap()
+
+    run(go())
+
+
 def test_the_first_rule_of_a_font_goes_to_rvrn(tmp_path):
     """As the import and the panel did: a font's first rule (Fontra's own
     default being rclt) goes to rvrn, written by the server."""

@@ -246,13 +246,37 @@ class HiveFontHandler(FontHandler):
         for parent, name in sorted(gone):
             if name not in glyphMap or bracketsync.parent_of(name) != parent:
                 continue
-            find = getattr(self.backend, "findGlyphsThatUseGlyph", None)
-            users = sorted(await find(name)) if find is not None else []
+            users = await self._glyphsUsing(name, glyphMap)
             if users:
                 raise ReadOnlyError(
                     f"{', '.join(users)} use{'s' if len(users) == 1 else ''} {name} as a component: "
                     "its pair stays in the rule"
                 )
+
+    async def _glyphsUsing(self, name, glyphMap) -> list[str]:
+        """The glyphs that use ``name`` as a component, as this server holds
+        them now. The backend's record (``findGlyphsThatUseGlyph``) is only
+        what was written: an edit accepted a moment before may still wait
+        in the queue of writes, and Fontra's own backend (a ``.fontra``
+        folder) loses a glyph written while it reads the components at the
+        opening (``glyphDependencies``: the update is skipped, the read gives
+        the file before). The glyphs this server holds (its local data, the
+        edits not yet written comprised) say it for themselves."""
+        find = getattr(self.backend, "findGlyphsThatUseGlyph", None)
+        users = set(await find(name)) if find is not None else set()
+        for key, glyph in list(self.localData.items()):
+            if not (isinstance(key, tuple) and len(key) == 2 and key[0] == "glyphs") or glyph is None:
+                continue
+            components = {
+                component.name
+                for layer in (getattr(glyph, "layers", None) or {}).values()
+                for component in getattr(getattr(layer, "glyph", None), "components", None) or []
+            }
+            if name in components:
+                users.add(key[1])
+            else:
+                users.discard(key[1])
+        return sorted(u for u in users if u in glyphMap)
 
     async def _checkRules(self, before, after) -> None:
         """The guards of the rules a change writes (Jérémie's decision of
