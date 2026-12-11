@@ -1186,10 +1186,63 @@ def layer_extras_out(layers: dict) -> tuple[dict, dict]:
         mine = {k: copy.deepcopy(v) for k, v in custom.items() if k in LAYER_EXTRA_KEYS}
         if mine:
             layer = replace(layer, customData={k: v for k, v in custom.items() if k not in LAYER_EXTRA_KEYS})
-            if not gi.is_background(layerName):
-                extras[gi.layer_id(layerName, layer)] = mine
+        # f: the anchors' orientations, out of their customData (which
+        # fontra-glyphs writes into the anchor's userData).
+        orientations = []
+        if any(gi.ORIENTATION in (a.customData or {}) for a in layer.glyph.anchors):
+            anchors = []
+            for anchor in layer.glyph.anchors:
+                data = anchor.customData or {}
+                orientations.append((anchor.name, data.get(gi.ORIENTATION)))
+                if gi.ORIENTATION in data:
+                    anchor = replace(anchor, customData={k: v for k, v in data.items() if k != gi.ORIENTATION})
+                anchors.append(anchor)
+            layer = replace(layer, glyph=replace(layer.glyph, anchors=anchors))
+        if orientations and not gi.is_background(layerName):
+            mine[ORIENTATIONS] = orientations
+        if mine and not gi.is_background(layerName):
+            extras[gi.layer_id(layerName, layer)] = mine
         out[layerName] = layer
     return out, extras
+
+
+# The orientations of a layer's anchors in its extras: [(name, value or None)].
+ORIENTATIONS = "orientations"
+
+
+def write_orientations(rawLayer: dict, orientations, original: dict | None) -> None:
+    """The orientation of each anchor of the file's layer (f): Hive's when
+    it has one ("left" taken off: GlyphsApp's default), else what the file
+    had for an anchor of that name (glyphsLib leaves it out of a layer that
+    fontra-glyphs writes)."""
+    from . import glyphsimport as gi
+
+    given = {}
+    for name, value in orientations or []:
+        given.setdefault(name, []).append(value)
+    before = {}
+    for rawAnchor in (original or {}).get("anchors") or []:
+        if isinstance(rawAnchor, dict):
+            before.setdefault(rawAnchor.get("name"), []).append(rawAnchor.get("orientation"))
+    seen = {}
+    for rawAnchor in rawLayer.get("anchors") or []:
+        if not isinstance(rawAnchor, dict):
+            continue
+        name = rawAnchor.get("name")
+        rank = seen.get(name, 0)
+        seen[name] = rank + 1
+        values = given.get(name) or []
+        value = values[rank] if rank < len(values) else None
+        if value is None:
+            kept = before.get(name) or []
+            value = kept[rank] if rank < len(kept) else None
+            if value is None or "orientation" in rawAnchor:
+                continue
+        if value in gi.ORIENTATIONS and value != "left":
+            if rawAnchor.get("orientation") != value:
+                _put(rawAnchor, "orientation", value)
+        else:
+            rawAnchor.pop("orientation", None)
 
 
 def _write_user_data(raw: dict, want) -> bool:
@@ -1544,6 +1597,12 @@ def write_properties(raw: dict, model: GlyphsModel, problems: list) -> bool:
     for layerId, extras in (properties.get("layerExtras") or {}).items():
         if layerId in rawLayers:
             write_layer_extras(rawLayers[layerId], extras)
+    # f: the orientations of the anchors, Hive's or the file's.
+    originals = properties.get("originalLayers") or {}
+    for layerId, rawLayer in rawLayers.items():
+        extras = (properties.get("layerExtras") or {}).get(layerId) or {}
+        if extras.get(ORIENTATIONS) or originals.get(layerId):
+            write_orientations(rawLayer, extras.get(ORIENTATIONS), originals.get(layerId))
     entries = [e for e in properties["layers"] if e["layerId"] in rawLayers]
     for entry in entries:
         _set_keys(rawLayers[entry["layerId"]], entry["keys"], version)
@@ -2102,6 +2161,12 @@ async def export(
             glyph, model.glyphs[name] = to_glyphs_glyph(
                 fontraGlyph, model.replacements.get(name, []), model, problems
             )
+            # f: the file's orientations, for the layers fontra-glyphs writes.
+            model.glyphs[name]["originalLayers"] = {
+                L.get("layerId"): L
+                for L in (originalGlyphs.get(name) or {}).get("layers") or []
+                if isinstance(L, dict) and any("orientation" in a for a in L.get("anchors") or [] if isinstance(a, dict))
+            }
             exists = name in target.glyphNameToIndex
             if exists:
                 current = await target.getGlyph(name)  # read before writing

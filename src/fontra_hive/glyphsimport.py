@@ -112,6 +112,12 @@ LOCKED = "fontra.glyph.locked"
 LAYER_ATTRIBUTES = "com.fontrahive.glyphs.layerAttributes"
 MANAGED_ATTR = ("axisRules", "coordinates")
 VERTICAL_KEYS = ("vertWidth", "vertOrigin")
+# - f: an anchor's orientation in the file (``orientation``: "center" or
+#   "right"; "left", GlyphsApp's default, is written by leaving it out), in
+#   the anchor's customData. fontra-glyphs writes an anchor's customData
+#   into its userData: the export takes the key out first.
+ORIENTATION = "com.fontrahive.glyphs.orientation"
+ORIENTATIONS = ("left", "center", "right")
 # The keys of a layer's userData that fontra-glyphs reads and writes itself
 # (the Fontra names of a source and of its layer), and the mark of a layer
 # Hive interpolated for the file (INTERPOLATED): never kept by Hive.
@@ -421,6 +427,39 @@ def glyph_properties(raw: dict) -> dict:
     return {k: copy.deepcopy(raw[k]) for k in GLYPH_PROPERTY_KEYS if k in raw and raw[k] is not None}
 
 
+def orientation_of(rawAnchor) -> str | None:
+    """An anchor's orientation in the file: "center", "right", or None for
+    "left" (GlyphsApp's default, left out of the file)."""
+    if not isinstance(rawAnchor, dict):
+        return None
+    value = rawAnchor.get("orientation")
+    value = {1: "right", 2: "center"}.get(number(value), value) if not isinstance(value, str) else value
+    return value if value in ("center", "right") else None
+
+
+def anchors_with_orientations(layer, rawLayer: dict):
+    """The Fontra layer with the orientation of each of its anchors of the
+    file (f) in the anchor's customData; None when none has one. Anchors
+    are matched by name, in their order (fontra-glyphs keeps it)."""
+    rawAnchors = [a for a in rawLayer.get("anchors") or [] if isinstance(a, dict)]
+    found = {}
+    for rawAnchor in rawAnchors:
+        found.setdefault(rawAnchor.get("name"), []).append(orientation_of(rawAnchor))
+    seen, anchors, changed = {}, [], False
+    for anchor in layer.glyph.anchors:
+        rank = seen.get(anchor.name, 0)
+        seen[anchor.name] = rank + 1
+        values = found.get(anchor.name) or []
+        value = values[rank] if rank < len(values) else None
+        if value is not None:
+            anchor = replace(anchor, customData={**(anchor.customData or {}), ORIENTATION: value})
+            changed = True
+        anchors.append(anchor)
+    if not changed:
+        return None
+    return replace(layer, glyph=replace(layer.glyph, anchors=anchors))
+
+
 def font_extras(rawFont: dict, source: pathlib.Path | None = None) -> dict:
     """What the font level of the file has that Fontra has no place for, as
     the font's ``customData`` keeps it: its userData and its DisplayStrings
@@ -718,7 +757,12 @@ async def apply(
                     continue
                 extras = layer_extras(rawLayer, version)
                 if extras:
-                    layers[layerName] = replace(layer, customData={**layer.customData, **extras})
+                    layer = replace(layer, customData={**layer.customData, **extras})
+                    layers[layerName] = layer
+                    changed = True
+                oriented = anchors_with_orientations(layer, rawLayer)
+                if oriented is not None:
+                    layers[layerName] = oriented
                     changed = True
 
             # Bracket layers: a replacement glyph per range.

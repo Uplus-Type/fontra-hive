@@ -568,6 +568,37 @@ export function componentAnchorWith(customData, text) {
   return next;
 }
 
+// --- an anchor's orientation (g3-s4, decision f) ---------------------------------
+// GlyphsApp's option: where the anchor stays when the width changes (from
+// the left side, the middle, the right side). Only the .glyphs has it:
+// Fontra draws the anchor where it is.
+export const ANCHOR_ORIENTATION = "com.fontrahive.glyphs.orientation";
+export const ORIENTATION_CHOICES = [["left", "Left"], ["center", "Center"], ["right", "Right"]];
+
+export function orientationOf(anchor) {
+  const value = anchor?.customData?.[ANCHOR_ORIENTATION];
+  return value === "center" || value === "right" ? value : "left";
+}
+
+// The indices of the anchors selected ("anchor/2" in Fontra's selection).
+export function selectedAnchorIndices(selection) {
+  const out = [];
+  for (const item of selection || []) {
+    const match = /^anchor\/(\d+)$/.exec(String(item));
+    if (match) out.push(Number(match[1]));
+  }
+  return out.sort((a, b) => a - b);
+}
+
+// The anchor's customData with its orientation; undefined: nothing to
+// change. "left" is written as such, so that the export takes another one
+// off the file (none: as the file has it).
+export function anchorOrientationWith(customData, value) {
+  if (!ORIENTATION_CHOICES.some(([v]) => v === value)) return undefined;
+  if ((customData?.[ANCHOR_ORIENTATION] ?? "left") === value) return undefined;
+  return { ...(customData || {}), [ANCHOR_ORIENTATION]: value };
+}
+
 export const LOCKED = "fontra.glyph.locked";
 export function isLocked(glyph) {
   return !!glyph?.customData?.[LOCKED];
@@ -1212,6 +1243,7 @@ const STYLES = `
   input.out-of-sync { border-color: #d23; color: #d23; }
   .drift { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; color: #d23; font-size: 0.92em; }
   .note.preview-names { word-break: break-word; }
+  .anchor-row .anchor-name { font-weight: bold; min-width: 4em; }
   .component-row { display: grid; gap: 0.2em; border: 1px solid rgba(128,128,128,0.3); border-radius: 0.4em; padding: 0.3em 0.5em; }
   .component-row .component-name { font-weight: bold; }
   .component-row input.component-anchor { flex: 1; }
@@ -1292,6 +1324,8 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       this.scheduleMetrics();
     });
     settings?.addKeyListener(["editLayerName"], () => this.scheduleRender());
+    // The anchors selected (g3-s4, f): their orientation.
+    settings?.addKeyListener(["selection"], () => this.scheduleRender());
     const font = editor.fontController;
     font?.addChangeListener?.({ customData: null, conditionalSubstitutions: null, glyphs: null, sources: null }, () => {
       this.scheduleRender();
@@ -1456,6 +1490,12 @@ export class HiveGlyphsAppPanel extends HTMLElement {
 
     // The glyph's properties of GlyphsApp (g3-s4, c): the designer's (edit).
     if (glyph && !isReplacement) parts.push(this.glyphPropertiesSection(name, glyph));
+
+    // The anchors selected in the layer edited (g3-s4, f).
+    if (glyph) {
+      const anchors = this.anchorsSection(name, glyph);
+      if (anchors) parts.push(anchors);
+    }
 
     // The components of the layer edited (g3-s4, e): a bracket glyph too
     // (a bracket made of a component of another glyph).
@@ -1638,6 +1678,60 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       isLocked(glyph) ? el("div", { class: "note locked" }, [`${name} is locked.`]) : null,
       this.refusalBadge(refusal),
     ]);
+  }
+
+  get selection() {
+    return this.editor.sceneController?.sceneSettings?.selection || this.editor.sceneController?.selection || new Set();
+  }
+
+  // The orientation of each anchor selected in the layer edited.
+  anchorsSection(name, glyph) {
+    const layerName = this.editLayerName;
+    const anchors = layerName ? glyph.layers?.[layerName]?.glyph?.anchors || [] : [];
+    const indices = selectedAnchorIndices(this.selection).filter((i) => i < anchors.length);
+    if (!indices.length) return null;
+    const refusal = glyphRefusal(this.capabilities);
+    const off = !!refusal || isLocked(glyph);
+    const rows = indices.map((index) => {
+      const anchor = anchors[index];
+      return el("div", { class: "anchor-row row", "data-index": String(index) }, [
+        el("span", { class: "anchor-name" }, [anchor.name || "(no name)"]),
+        el(
+          "select",
+          {
+            class: "anchor-orientation",
+            disabled: off,
+            "aria-label": `Orientation of ${anchor.name}`,
+            onchange: (event) => this.setAnchorOrientation(name, layerName, index, event.target.value),
+          },
+          ORIENTATION_CHOICES.map(([value, label]) => el("option", { value, selected: value === orientationOf(anchor) }, [label]))
+        ),
+      ]);
+    });
+    return el("section", { class: "anchors" }, [
+      el("h4", {}, ["Anchor orientation"]),
+      ...rows,
+      el("div", { class: "note" }, [
+        `This layer (${this.sourceLabelOf(glyph, layerName)}) only. Written in the .glyphs: where GlyphsApp keeps the anchor when the width changes. Fontra draws it where it is.`,
+      ]),
+      isLocked(glyph) ? el("div", { class: "note locked" }, [`${name} is locked.`]) : null,
+      this.refusalBadge(refusal),
+    ]);
+  }
+
+  async setAnchorOrientation(name, layerName, index, value) {
+    const now = await this.glyph(name);
+    if (isLocked(now)) return this.showProblem(`Not changed: ${name} is locked.`);
+    const anchor = now?.layers?.[layerName]?.glyph?.anchors?.[index];
+    if (!anchor) return;
+    const next = anchorOrientationWith(anchor.customData, value);
+    if (next === undefined) return;
+    await this.editGlyph(name, (glyph) => {
+      const target = glyph.layers?.[layerName]?.glyph?.anchors?.[index];
+      if (target) target.customData = next;
+      return `anchor orientation ${value}`;
+    });
+    this.scheduleRender();
   }
 
   sourceLabelOf(glyph, layerName) {
