@@ -1228,10 +1228,17 @@ def with_file_interpolations(instances: list, current) -> list:
     them from the axesValues alone, so a renamed instance keeps them and the
     file stays as GlyphsApp would write it. An instance moved is written
     without (GlyphsApp computes them again); one with
-    ``manualInterpolation`` keeps its own."""
+    ``manualInterpolation`` keeps its own, and never lends them to another
+    (G3R2-5, audit g3-reverif2)."""
     kept = []
     for rank, raw in enumerate(current if isinstance(current, list) else []):
-        if isinstance(raw, dict) and INSTANCE_INTERPOLATIONS in raw:
+        # Only weights GlyphsApp computed are candidates: an instance with
+        # manualInterpolation has weights made by hand, for it (G3R2-5).
+        if (
+            isinstance(raw, dict)
+            and INSTANCE_INTERPOLATIONS in raw
+            and not number(raw.get("manualInterpolation") or 0)
+        ):
             kept.append((rank, raw.get("name"), canonical(raw.get("axesValues")), raw[INSTANCE_INTERPOLATIONS]))
     out = []
     for rank, instance in enumerate(instances):
