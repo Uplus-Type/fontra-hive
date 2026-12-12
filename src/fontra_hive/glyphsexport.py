@@ -2285,6 +2285,9 @@ async def export(
         missing = check_backend(target)
         if missing:
             raise GlyphsExportError("fontra-glyphs changed: " + "; ".join(missing))
+        # The template's masters, before Hive's are written: its instances'
+        # interpolations are rendered only while they stay (G3R2-6).
+        templateMasters = None if skeleton else glyphssettings.masters_print(target.rawFontData)
         # The settings: what differs from what the import made of the
         # template. Masters and axes go in before the glyphs.
         if not skeleton:
@@ -2627,6 +2630,11 @@ async def export(
             report.settingsWritten = [
                 p for p in glyphssettings.PARTS if p in report.settingsWritten or p in fontParts
             ]
+
+        # The template's instanceInterpolations name its masters: with
+        # masters added, taken out or moved in Hive, GlyphsApp computes them
+        # again (G3R2-6).
+        glyphssettings.without_stale_interpolations(rawFont, templateMasters)
 
         # b: the font's userData and DisplayStrings, as Hive keeps them.
         said: list = []

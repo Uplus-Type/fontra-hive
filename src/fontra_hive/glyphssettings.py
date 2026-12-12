@@ -1229,7 +1229,8 @@ def with_file_interpolations(instances: list, current) -> list:
     file stays as GlyphsApp would write it. An instance moved is written
     without (GlyphsApp computes them again); one with
     ``manualInterpolation`` keeps its own, and never lends them to another
-    (G3R2-5, audit g3-reverif2)."""
+    (G3R2-5, audit g3-reverif2). Rendered only while the file's masters are
+    the template's: :func:`without_stale_interpolations` (G3R2-6)."""
     kept = []
     for rank, raw in enumerate(current if isinstance(current, list) else []):
         # Only weights GlyphsApp computed are candidates: an instance with
@@ -1262,6 +1263,57 @@ def with_file_interpolations(instances: list, current) -> list:
                 _put(instance, INSTANCE_INTERPOLATIONS, copy.deepcopy(found[3]))
         out.append(instance)
     return out
+
+# A master's place in a Glyphs 2 file (Glyphs 3: axesValues).
+G2_MASTER_PLACE = ("weightValue", "widthValue", "customValue", "customValue1", "customValue2", "customValue3")
+
+
+def masters_print(rawFont: dict) -> list:
+    """The masters of a file as ``instanceInterpolations`` name them: their
+    identifiers and places, sorted (their order does not change a weight)."""
+    found = []
+    for master in rawFont.get("fontMaster") or []:
+        if not isinstance(master, dict):
+            continue
+        place = master.get("axesValues")
+        if place is None:
+            place = [master.get(key) for key in G2_MASTER_PLACE]
+        found.append(repr((master.get("id"), canonical(place))))
+    return sorted(found)
+
+
+def without_stale_interpolations(rawFont: dict, templateMasters) -> int:
+    """The ``instanceInterpolations`` of the template are rendered only while
+    the masters of the file written are the template's, identifiers and
+    places (G3R2-6, audit g3-reverif2; ``templateMasters``:
+    :func:`masters_print` of the template, None for a font without one). A
+    master added, taken out or moved in Hive: an instance without
+    ``manualInterpolation`` is written without them, GlyphsApp computes
+    them again; one with keeps its weights made by hand, but for a master
+    the file no longer has. Returns how many instances changed."""
+    if templateMasters is None or masters_print(rawFont) == list(templateMasters):
+        return 0
+    ids = {m.get("id") for m in rawFont.get("fontMaster") or [] if isinstance(m, dict)}
+    changed = 0
+    for instance in rawFont.get("instances") or []:
+        if not isinstance(instance, dict) or INSTANCE_INTERPOLATIONS not in instance:
+            continue
+        weights = instance[INSTANCE_INTERPOLATIONS]
+        if number(instance.get("manualInterpolation") or 0) and isinstance(weights, dict):
+            kept = {k: v for k, v in weights.items() if k in ids}
+            if kept == weights:
+                continue
+            if kept:
+                instance[INSTANCE_INTERPOLATIONS] = kept
+            else:
+                del instance[INSTANCE_INTERPOLATIONS]
+        elif number(instance.get("manualInterpolation") or 0):
+            continue
+        else:
+            del instance[INSTANCE_INTERPOLATIONS]
+        changed += 1
+    return changed
+
 
 def _put(data: dict, key: str, value) -> None:
     """Set ``key``; a new key goes where Glyphs writes it (alphabetical,
