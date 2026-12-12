@@ -66,9 +66,9 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from fontra.core.changes import applyChange, filterChangePattern
+from fontra.core.changes import applyChange, filterChangePattern, patternFromPath, patternIntersect
 from fontra.core.classes import unstructure
-from fontra.core.fonthandler import FontHandler, funcName, remoteMethod
+from fontra.core.fonthandler import FontHandler, funcName, popFirstItem, remoteMethod
 
 from . import bracketsync
 
@@ -97,6 +97,13 @@ CHANGE_FUNCTIONS = frozenset(
 )
 
 logger = logging.getLogger(__name__)
+
+# How long a call to a page (a reload, a message) may stay unanswered before
+# the server lets it go (G3R2-1). It is never awaited inside the font's
+# section: this only bounds the task that waits for the answer, so that a
+# page gone between the call and its answer (Fontra fails no call pending
+# when a connection closes) leaves nothing behind for ever.
+PAGE_CALL_SECONDS = 30.0
 
 
 class ReadOnlyError(PermissionError):
@@ -388,6 +395,26 @@ class HiveFontHandler(FontHandler):
             raise ReadOnlyError(bracketsync.rule_processing_refusal(", ".join(placed), tags, want))
         return want
 
+    def _beside(self, what, awaitable) -> None:
+        """A call to a page (``awaitable``: ``connection.proxy.…``), sent
+        beside and never awaited by the caller (G3R2-1): a page that does not
+        answer, or closes before it answers, holds nothing of the font. Its
+        answer is waited for in a task of its own, at most
+        :data:`PAGE_CALL_SECONDS`; an error is logged."""
+
+        async def go():
+            try:
+                await asyncio.wait_for(awaitable, PAGE_CALL_SECONDS)
+            except asyncio.TimeoutError:
+                logger.warning("a page did not answer within %s s: %s", PAGE_CALL_SECONDS, what)
+            except Exception:
+                logger.exception("could not reach the page: %s", what)
+
+        tasks = self.__dict__.setdefault("_hiveTellTasks", set())
+        task = asyncio.get_running_loop().create_task(go())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
     def _tell(self, connection, headline, message) -> None:
         """An information to the person on ``connection`` (Fontra's
         ``messageFromServer``: a dialog on their page), sent beside the edit,
@@ -395,17 +422,7 @@ class HiveFontHandler(FontHandler):
         send = getattr(getattr(connection, "proxy", None), "messageFromServer", None)
         if send is None:
             return
-
-        async def go():
-            try:
-                await send(headline, message)
-            except Exception:
-                logger.exception("could not tell the page: %s", headline)
-
-        tasks = self.__dict__.setdefault("_hiveTellTasks", set())
-        task = asyncio.get_running_loop().create_task(go())
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
+        self._beside(headline, send(headline, message))
 
     async def _writeDerived(self, derived, connection, ruleProcessing=None, tagsBefore=None) -> None:
         """Write and send a change the server derived, and tell the person
@@ -584,10 +601,81 @@ class HiveFontHandler(FontHandler):
         the edits already accepted are written (g3-corr3, after the Mac
         run): a reload never lands between a final edit's reading of the
         rules and its brackets brought in line (G3R-3), nor over an edit
-        still waiting in the write queue."""
+        still waiting in the write queue. The pages are told beside
+        (:meth:`reloadData`, G3R2-1): the section holds the server's own
+        data only, never a page's answer."""
         async with self._editSection():
             await self.finishWriting()
             await super().processExternalChanges(reloadPattern)
+
+    async def reloadData(self, reloadPattern):
+        """Fontra's ``reloadData``, but the pages are told beside, not
+        awaited (G3R2-1, audit g3-reverif2): Fontra waits, with
+        ``asyncio.gather``, for each page's own reload, without a delay, and
+        a call of the server to a page that closes stays pending for ever.
+        Called inside the font's section (:meth:`processExternalChanges`)
+        and in the write queue (an error), that wait held every final edit
+        of the font, for everyone, until the server restarted. The server's
+        data is dropped here, as Fontra drops it (read again from the
+        backend at the next request); each page is then sent its reload as
+        Fontra sends it, the answer waited for beside
+        (:meth:`_beside`), as ``broadcastChange`` sends a change."""
+        if reloadPattern is None:
+            # A reloadPattern being None means: reload everything
+            self.localData.clear()
+        else:
+            # Drop local data to ensure it gets reloaded from the backend
+            for rootKey, value in reloadPattern.items():
+                if rootKey == "glyphs":
+                    if value is None:
+                        value = sorted(self.glyphMap)
+                    for glyphName in value:
+                        self.localData.pop(("glyphs", glyphName), None)
+                else:
+                    self.localData.pop(rootKey, None)
+        connections = []
+        for connection in self.connections:
+            subscribePattern = self._getCombinedSubscribePattern(connection)
+            connReloadPattern = (
+                patternIntersect(subscribePattern, reloadPattern) if reloadPattern else None
+            )
+            if connReloadPattern or connReloadPattern is None:
+                connections.append((connection, connReloadPattern))
+        if not connections:
+            return
+        logger.info(
+            f"broadcasting external changes to {len(connections)} "
+            f"clients: {reloadPattern if reloadPattern is not None else 'reload everything'}"
+        )
+        for connection, connReloadPattern in connections:
+            self._beside("reloadData", connection.proxy.reloadData(connReloadPattern))
+
+    async def _processWritesOneCycle(self) -> None:
+        """Fontra's write cycle, but a write that fails tells its page
+        beside (G3R2-1): Fontra awaits the page's ``messageFromServer`` in
+        the write queue, and ``finishWriting``, inside the font's section,
+        waits for the queue. The edit is taken back as Fontra does
+        (:meth:`reloadData`)."""
+        while self._dataScheduledForWriting:
+            writeKey, (writeFunc, connection, reloadPattern) = popFirstItem(
+                self._dataScheduledForWriting
+            )
+            logger.info(f"write to backend -- {funcName(writeFunc)} {writeKey}")
+            try:
+                await writeFunc()
+            except Exception as e:
+                logger.exception("exception while writing data: %r", e)
+                await self.reloadData(reloadPattern)
+                if connection is not None:
+                    self._tell(
+                        connection,
+                        "The data could not be saved due to an error.",
+                        f"The edit has been reverted.\n\n{e!r}",
+                    )
+                else:
+                    # No connection to inform, let's error
+                    raise
+            await asyncio.sleep(0)
 
     @remoteMethod
     async def putBackgroundImage(self, imageIdentifier, data, *, connection) -> None:
@@ -600,6 +688,17 @@ class HiveFontHandler(FontHandler):
     async def scheduleDataWrite(
         self, writeKey, writeFunc, connection, reloadPattern=None
     ):
+        if self._dataScheduledForWriting is None:
+            # Fontra's way when its write task is no longer running, but the
+            # page told beside (G3R2-1): this is called inside the section.
+            await self.reloadData(patternFromPath(list(writeKey) if isinstance(writeKey, tuple) else [writeKey]))
+            self._tell(
+                connection,
+                "The data could not be saved.",
+                "The edit has been reverted.\n\n"
+                "The Fontra server got itself into trouble, please contact an admin.",
+            )
+            return
         access = self.accessFor(connection)
         if access is not None:
             author = access.user.signature
