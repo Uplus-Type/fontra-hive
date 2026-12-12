@@ -84,7 +84,10 @@ def test_a_reimport_of_a_project_imported_before_g2_is_no_change(tmp_path, known
     assert json.loads(_data(branch))["fontInfo"]["customData"].get("openTypeOS2Type") is not None
     templates = _templates(main, branch) if known else (fontdiff.UNKNOWN, fontdiff.UNKNOWN)
     changes = fontdiff.font_data_changes(_data(main), _data(branch), templates)
-    assert [c.summary for c in changes] == []
+    # Nothing that goes into the .glyphs; the fields of Fontra stored now
+    # are said in a neutral line, in no domain (G3R2-4, g3-corr5).
+    assert [c.area for c in changes] == ["storedAsFields"], [c.summary for c in changes]
+    assert fontdiff.domains_of(changes) == []
     # And so in a merge's domains.
     before, after = {fontdiff.FONT_DATA: _data(main)}, {fontdiff.FONT_DATA: _data(branch)}
     if known:

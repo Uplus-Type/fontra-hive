@@ -70,6 +70,10 @@ STATUS_DEFINITIONS_KEY = "fontra.sourceStatusFieldDefinitions"
 SOURCE_STATUS_KEY = "fontra.development.status"
 
 # area -> (domain, words for a commit title), in the order they are told.
+# The domain of a line that writes nothing closed (storedAsFields): never
+# counted, never a reason to refuse (G3R2-4).
+NO_DOMAIN = ""
+
 AREAS: dict[str, tuple[str, str]] = {
     "fontInfo": (FONTSETTINGS, "font info"),
     "axes": (FONTSETTINGS, "axes"),
@@ -79,6 +83,11 @@ AREAS: dict[str, tuple[str, str]] = {
     "conditionalSubstitutions": (FONTSETTINGS, "conditional substitutions"),
     "statusDefinitions": (FONTSETTINGS, "development status"),
     "customData": (FONTSETTINGS, "custom data"),
+    # A neutral line, in no domain (G3R2-4): fields of Fontra a project
+    # imported before G2 left to its .glyphs, stored as fields now, the same
+    # in the .glyphs; what the package compiles (the OTF, fontc's fallback,
+    # Try) changes all the same.
+    "storedAsFields": (NO_DOMAIN, "fields stored"),
     "kerning": (KERNING, "kerning"),
     "pluginData": (PLUGINDATA, "plug-in data"),
     "glyphInfo": (EDIT, "glyph info"),
@@ -1071,6 +1080,89 @@ def font_data_changes(
         )
     changes += _conditional_substitutions_changes(a, b)
     changes += _custom_data_changes(a.customData, b.customData)
+    if oldJSON is not None and newJSON is not None:
+        changes += stored_as_fields(_json_of(old), _json_of(new), oldJSON, newJSON, templates)
+    return changes
+
+
+# The fields of Fontra a project imported before G2 left to its .glyphs
+# (as_written completes them from the template), with words for them.
+FIELD_WORDS = {
+    "openTypeOS2Type": "fsType",
+    "openTypeOS2Selection": "Use Typo Metrics",
+    "openTypeOS2TypoAscender": "typo ascender",
+    "openTypeOS2TypoDescender": "typo descender",
+    "openTypeOS2TypoLineGap": "typo line gap",
+    "openTypeHheaAscender": "hhea ascender",
+    "openTypeHheaDescender": "hhea descender",
+    "openTypeHheaLineGap": "hhea line gap",
+    "openTypeOS2WinAscent": "win ascent",
+    "openTypeOS2WinDescent": "win descent",
+}
+_MISSING = object()
+
+
+def _at(font, path):
+    value = font
+    for key in path:
+        if not isinstance(value, dict) or key not in value:
+            return _MISSING
+        value = value[key]
+    return value
+
+
+def stored_as_fields(rawOld, rawNew, writtenOld, writtenNew, templates=(UNKNOWN, UNKNOWN)) -> list[FontChange]:
+    """The neutral lines of G3R2-4 (audit g3-reverif2): a field of Fontra
+    (``fontInfo`` beyond the glyph, its ``customData``'s family keys, a
+    source's metrics) absent on one side and present on the other, the same
+    once :func:`as_written` completed it from that side's template. The
+    .glyphs does not change, but the OTF (fontmake), fontc's fallback and
+    Try compile the package itself: said, in no domain
+    (:data:`NO_DOMAIN`), « fsType, Use Typo Metrics: stored as fields now,
+    same in the .glyphs »."""
+    from . import glyphssettings
+
+    if not all(isinstance(f, dict) for f in (rawOld, rawNew, writtenOld, writtenNew)):
+        return []
+    paths = [(("fontInfo", key), key) for key in glyphssettings.HIVE_INFO]
+    paths += [(("fontInfo", "customData", key), key) for key in glyphssettings.FAMILY_KEYS]
+    sources = {}
+    for font in (rawOld, rawNew):
+        for sourceId, source in (font.get("sources") or {}).items() if isinstance(font.get("sources"), dict) else ():
+            if isinstance(source, dict):
+                sources.setdefault(sourceId, source.get("name") or sourceId)
+    for sourceId in sources:
+        paths += [(("sources", sourceId, "customData", key), key) for key in glyphssettings.SOURCE_KEYS]
+    stored, left = {}, {}  # words -> fields
+    for path, key in paths:
+        before, after = _at(rawOld, path), _at(rawNew, path)
+        if (before is _MISSING) == (after is _MISSING):
+            continue
+        a, b = _at(writtenOld, path), _at(writtenNew, path)
+        if a is _MISSING or b is _MISSING or a != b:
+            continue  # a change of the .glyphs too: said by its area
+        word = FONT_INFO_LABELS.get(key) or FIELD_WORDS.get(key) or key
+        label = f"{sources[path[1]]}: {word}" if path[0] == "sources" else word
+        known = templates[0 if before is _MISSING else 1] is not UNKNOWN
+        group = stored if before is _MISSING else left
+        group.setdefault((word, known), []).append(
+            Field(label, None if before is _MISSING else _text(before), None if after is _MISSING else _text(after))
+        )
+    changes = []
+    for group, how in ((stored, "stored as fields now"), (left, "left to the .glyphs now")):
+        if not group:
+            continue
+        words = list(dict.fromkeys(word for word, _ in group))
+        known = all(k for _, k in group)
+        fields = [f for fs in group.values() for f in fs]
+        changes.append(
+            FontChange(
+                "storedAsFields",
+                f"{_names(words)}: {how}" + (", same in the .glyphs" if known else ""),
+                fields,
+                words="fields stored",
+            )
+        )
     return changes
 
 
@@ -1322,7 +1414,7 @@ def _file_domains(
         return {KERNING}
     if path == FEATURES:
         return {FONTSETTINGS}
-    domains = {c.domain for c in described} - {EDIT}
+    domains = {c.domain for c in described} - {EDIT, NO_DOMAIN}
     if not domains:
         try:
             a, b = font_data_as_written(old, new, templates) if path == FONT_DATA else (None, None)
@@ -1381,7 +1473,7 @@ def domains_written(
                 described = file_changes(path, old, new, sourceNames, templates=pair)
             except Exception:  # undescribable: still in its file's domain
                 described = []
-            changes += [c for c in described if c.domain != EDIT]
+            changes += [c for c in described if c.domain not in (EDIT, NO_DOMAIN)]
             domains |= _file_domains(path, old, new, described, pair)
         return sort_changes(changes), domains
 
