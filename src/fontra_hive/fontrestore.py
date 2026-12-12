@@ -611,6 +611,19 @@ def result_sentence(parts: list[str] | None, label: str, changed: bool) -> str:
     return f"{what} {are} back as at {label}, in a new version. Nothing was deleted from the history."
 
 
+def _templates(store, head: Tree, changes: dict[str, bytes | None]):
+    """The loaders of the Glyphs source (``hive/glyphs/``) of the head and
+    of the font once restored (the head with the restoration's files: the
+    restored version's, when the restoration brings it back), for
+    ``font-data.json`` as it goes into the .glyphs (g3-reverif3, note of
+    § 4): a field absent on one side is completed from its own side's
+    template, as for a commit (``backend_git._templates``), not from the
+    other side's (``UNKNOWN``). Read only when asked."""
+    from .backend_git import _templates as templates
+
+    return templates(store, head.sha, changes)
+
+
 def commit_message(
     store,
     head: Tree,
@@ -627,7 +640,7 @@ def commit_message(
         path: changes[path] if path in changes else before[path] for path in FONT_FILES
     }
     try:
-        summary = fontdiff.font_changes(before, afterFiles)
+        summary = fontdiff.font_changes(before, afterFiles, templates=_templates(store, head, changes))
     except Exception:  # never lose a restoration over its description
         summary = []
     body = [one_line(c.summary) for c in summary[:maxBodyLines]]
