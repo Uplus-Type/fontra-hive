@@ -66,9 +66,15 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from fontra.core.changes import applyChange, filterChangePattern, patternFromPath, patternIntersect
+from fontra.core.changes import (
+    applyChange,
+    collectChangePaths,
+    filterChangePattern,
+    patternFromPath,
+    patternIntersect,
+)
 from fontra.core.classes import unstructure
-from fontra.core.fonthandler import FontHandler, funcName, popFirstItem, remoteMethod
+from fontra.core.fonthandler import DictSetDelTracker, FontHandler, funcName, popFirstItem, remoteMethod
 
 from . import bracketsync
 
@@ -531,6 +537,78 @@ class HiveFontHandler(FontHandler):
         )
         await self._syncBrackets(finalChange, before, after, connection, ruleProcessing)
 
+    async def _fontAfter(self, change) -> bracketsync.Font:
+        """What :func:`fontra_hive.bracketsync.derive` reads, as the font
+        will be once ``change`` is applied, without applying it (G3R2-2):
+        the parts of the font it touches (glyphs, glyph map, custom data,
+        sources, rules, axes) copied and changed, as Fontra applies a
+        change (``_prepareRootObject``); the rest read as it is."""
+        from fontra.core.classes import Font as FontraFont
+
+        roots = ("glyphs", "glyphMap", "customData", "sources", "conditionalSubstitutions", "axes")
+        part = _nonEmpty(filterChangePattern(change, {key: None for key in roots}))
+        root = FontraFont()
+        keys = set()
+        glyphs = DictSetDelTracker({})
+        if part is not None:
+            keys = {path[0] for path in collectChangePaths(part, 1)}
+            for key in keys:
+                if key == "glyphs":
+                    for _, name in (p for p in collectChangePaths(part, 2) if p[0] == "glyphs"):
+                        found = await self.getGlyph(name)
+                        if found is not None:
+                            glyphs.data[name] = copy.deepcopy(found)
+                    root.glyphs = glyphs
+                else:
+                    setattr(root, key, copy.deepcopy(await self.getData(key)))
+            applyChange(root, part)
+
+        async def value(key):
+            return getattr(root, key) if key in keys else await self.getData(key)
+
+        async def glyph(name):
+            if name in glyphs.deletedKeys:
+                return None
+            if name in glyphs.data:
+                found = glyphs.data[name]
+                return found if isinstance(found, dict) else unstructure(found)
+            found = await self.getGlyph(name)
+            return unstructure(found) if found is not None else None
+
+        substitutions = unstructure(await value("conditionalSubstitutions")) or {}
+        axes = await value("axes")
+        return bracketsync.Font(
+            glyphMap=await value("glyphMap"),
+            rules=substitutions.get("rules") or [],
+            featureTags=substitutions.get("featureTags") or [],
+            customData=dict(await value("customData") or {}),
+            sources={k: unstructure(v) for k, v in (await value("sources")).items()},
+            axes=bracketsync.design_axes(getattr(axes, "axes", axes)),
+            glyph=glyph,
+        )
+
+    async def _appeared(self, change, before, after) -> list:
+        """The brackets ``change`` places, read on what ``derive`` will do
+        once it is applied (G3R2-2): :func:`bracketsync.appeared_brackets`
+        on a run of ``derive`` over :meth:`_fontAfter`, which only computes.
+        ``None`` when that run fails (the caller keeps what the change says)."""
+        touched = bracketsync.touched_brackets(change)
+        if not touched and after is None:
+            return []
+        try:
+            font = await self._fontAfter(change)
+            derived = await bracketsync.derive(
+                font,
+                touched,
+                (before or {}).get("rules"),
+                (after or {}).get("rules") if after is not None else None,
+            )
+        except Exception:
+            logger.exception("brackets: could not tell what a change places")
+            return None
+        had = (before if before is not None else await self._rulesNow()).get("rules")
+        return bracketsync.appeared_brackets(derived, had, font.rules)
+
     async def _ruleProcessingOf(self, connection, change, before, after, confirmed=None) -> list | None:
         """The rule processing the brackets ``change`` places need, written
         with them (:meth:`_bracketsRuleProcessing`), or None. A change that
@@ -543,6 +621,9 @@ class HiveFontHandler(FontHandler):
         placed = bracketsync.placed_brackets(
             change, (before or {}).get("rules"), (after or {}).get("rules") if after is not None else None, axes, skip
         )
+        # What derive places, whatever the way (G3R2-2): a bracket glyph
+        # whose info comes second, a pair of a rule made by hand touched.
+        placed = bracketsync.placed_words(placed, await self._appeared(change, before, after))
         if before is not None and after is not None and list(before.get("featureTags") or []) != list(
             after.get("featureTags") or []
         ):
@@ -583,12 +664,16 @@ class HiveFontHandler(FontHandler):
         refusal = await bracketsync.rules_refusal(font, rules, touched)
         if refusal:
             raise ReadOnlyError(refusal)
-        ruleProcessing = None
-        if parent not in (font.customData.get(bracketsync.SKIP_EXPORT) or []):
-            ruleProcessing = await self._bracketsRuleProcessing(connection, [f"{parent} → {target}"], font.featureTags)
-        derived = await bracketsync.derive(
-            font, set(), rules, rules, touchedRules=touched, ruleProcessing=ruleProcessing
+        derived = await bracketsync.derive(font, set(), rules, rules, touchedRules=touched)
+        # What is placed, read on what derive does (G3R2-2).
+        appeared = bracketsync.appeared_brackets(derived, rules, rules)
+        ruleProcessing = await self._bracketsRuleProcessing(
+            connection, [f"{parent} → {target}"] if appeared else [], font.featureTags
         )
+        if ruleProcessing is not None:
+            derived = await bracketsync.derive(
+                font, set(), rules, rules, touchedRules=touched, ruleProcessing=ruleProcessing
+            )
         if derived is None:
             return False
         self._checkShape(derived)

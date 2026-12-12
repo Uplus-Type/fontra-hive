@@ -661,6 +661,57 @@ def placed_brackets(change, rulesBefore, rulesAfter, axes, skip=()) -> list:
     return found
 
 
+def named_bracket_pairs(rules) -> set:
+    """The pairs ``parent → parent.BRACKET.varAltNN`` of the rules (every
+    rule), as ``(parent, name)``."""
+    found = set()
+    for rule in rules or []:
+        if not isinstance(rule, dict):
+            continue
+        for parent, target in substitutions_of(rule).items():
+            if isinstance(parent, str) and isinstance(target, str) and parent_of(target) == parent:
+                found.add((parent, target))
+    return found
+
+
+def rules_of_change(change, rules):
+    """The rules a change of :func:`derive` writes, or ``rules`` when it
+    writes none."""
+    for c in (change or {}).get("c") or []:
+        if c.get("p") == ["conditionalSubstitutions"] and (c.get("a") or [None])[0] == "rules":
+            return c["a"][1]
+    return rules
+
+
+def appeared_brackets(derived, rulesBefore, rulesAfter) -> list:
+    """What is placed, read on what :func:`derive` does (G3R2-2, audit
+    g3-reverif2): the pairs of brackets in the rules once ``derived`` is
+    applied (``rulesAfter``: the rules the change leaves, when ``derived``
+    writes none) that the rules before the change did not have, as
+    ``(parent, name)``, sorted. Every way counts: a bracket glyph made whole
+    or whose info comes later, a pair to a new name or to a glyph of the
+    font, a pair of a rule made by hand once the rule is touched, *Make it
+    a bracket*, a Redo, the Undo of a *Delete*. A pair moved to another
+    range, a range changed, rules reordered, a pair taken out, or a parent
+    not exported (it has no rule) place none."""
+    had = named_bracket_pairs(rulesBefore)
+    now = named_bracket_pairs(rules_of_change(derived, rulesAfter))
+    return sorted(now - had)
+
+
+def placed_words(said, appeared) -> list:
+    """The brackets placed, as ``"parent → name"``: those the change says
+    itself (:func:`placed_brackets`, in the person's words), then those
+    :func:`appeared_brackets` finds whose parent is not named yet."""
+    words = list(said or [])
+    named = {w.split(" → ", 1)[0] for w in words}
+    for parent, name in appeared or []:
+        if parent not in named:
+            words.append(f"{parent} → {name}")
+            named.add(parent)
+    return words
+
+
 def rule_processing_effect(tags) -> str:
     """What a rule processing does to the brackets in Hive's fonts."""
     tags = [t for t in tags or [] if isinstance(t, str)]
