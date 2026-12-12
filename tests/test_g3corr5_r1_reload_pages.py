@@ -109,28 +109,58 @@ def test_a_page_that_closes_while_told_lets_the_others_reload(tmp_path):
             await asyncio.wait_for(b.handler.processExternalChanges(None), HELD)
             await asyncio.sleep(0.05)
             state["reloaded"] = (list(b.designer.reloaded), list(b.manager.reloaded))
-            state["tasks"] = len(b.handler.__dict__.get("_hiveTellTasks") or ())
+            state["tasks"] = b.handler._pageCallsPending()
 
     run(go())
     assert state["reloaded"] == ([None], [None])
     assert state["tasks"] == 0  # the failed call is not left behind
 
 
-def test_a_call_unanswered_is_let_go_after_its_delay(tmp_path, monkeypatch):
+def test_a_call_unanswered_is_let_go_when_the_page_leaves(tmp_path, monkeypatch, caplog):
+    """G3R3-1 (g3-corr6): past its delay, a call to a page is not cancelled
+    (a late answer would close the page's connection); the delay is logged,
+    and the call goes on waiting. It is let go when the page leaves
+    ``connections`` (``useConnection``, after Fontra's): it can no longer
+    answer then."""
+    import contextlib
+    import logging
+
     monkeypatch.setattr(fonthandler, "PAGE_CALL_SECONDS", 0.1)
     package = imported(tmp_path / "p")
     state = {}
 
     async def go():
         async with Bench(package) as b:
-            silent(b)
-            await asyncio.wait_for(b.handler.processExternalChanges(None), HELD)
-            state["pending"] = len(b.handler.__dict__.get("_hiveTellTasks") or ())
-            await asyncio.sleep(0.4)
-            state["after"] = len(b.handler.__dict__.get("_hiveTellTasks") or ())
+            c = connection("silent")
+            called = []
 
-    run(go())
-    assert state["pending"] >= 1 and state["after"] == 0  # the silent page's call, let go
+            async def never(*args, **kwargs):
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    called.append("let go")
+                    raise
+
+            c.proxy.reloadData = never
+            async with contextlib.AsyncExitStack() as stack:
+                await stack.enter_async_context(b.handler.useConnection(c))
+                b.handler.clientData[c.clientUUID] = {}
+                await asyncio.wait_for(b.handler.processExternalChanges(None), HELD)
+                state["pending"] = b.handler._pageCallsPending(c)
+                await asyncio.sleep(0.4)  # past the delay
+                state["after delay"] = b.handler._pageCallsPending(c)
+                state["let go before"] = list(called)
+            await asyncio.sleep(0.05)  # the page has left
+            state["gone"] = c not in b.handler.connections
+            state["after leaving"] = b.handler._pageCallsPending(c)
+            state["let go"] = list(called)
+
+    with caplog.at_level(logging.WARNING, logger=fonthandler.logger.name):
+        run(go())
+    assert state["pending"] == 1 and state["after delay"] == 1, state  # not let go at the delay
+    assert state["let go before"] == []
+    assert state["gone"] and state["after leaving"] == 0 and state["let go"] == ["let go"], state
+    assert any("has not answered within" in r.getMessage() for r in caplog.records)
 
 
 def test_the_server_drops_its_data_as_fontra_does(tmp_path):

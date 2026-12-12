@@ -63,8 +63,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Callable
+from typing import AsyncGenerator, Callable
 
 from fontra.core.changes import (
     applyChange,
@@ -105,10 +106,12 @@ CHANGE_FUNCTIONS = frozenset(
 logger = logging.getLogger(__name__)
 
 # How long a call to a page (a reload, a message) may stay unanswered before
-# the server lets it go (G3R2-1). It is never awaited inside the font's
-# section: this only bounds the task that waits for the answer, so that a
-# page gone between the call and its answer (Fontra fails no call pending
-# when a connection closes) leaves nothing behind for ever.
+# the server notes in its log that the page is late (G3R2-1, G3R3-1). It is
+# never awaited inside the font's section, and the call is not cancelled
+# then: Fontra keeps the future of the answer, and an answer that comes to a
+# cancelled future closes the page's connection (InvalidStateError). A call
+# still pending is let go when its page leaves ``connections``
+# (:meth:`HiveFontHandler.useConnection`): nothing is left behind for ever.
 PAGE_CALL_SECONDS = 30.0
 
 
@@ -401,25 +404,72 @@ class HiveFontHandler(FontHandler):
             raise ReadOnlyError(bracketsync.rule_processing_refusal(", ".join(placed), tags, want))
         return want
 
-    def _beside(self, what, awaitable) -> None:
-        """A call to a page (``awaitable``: ``connection.proxy.…``), sent
-        beside and never awaited by the caller (G3R2-1): a page that does not
-        answer, or closes before it answers, holds nothing of the font. Its
-        answer is waited for in a task of its own, at most
-        :data:`PAGE_CALL_SECONDS`; an error is logged."""
+    def _beside(self, connection, what, awaitable) -> None:
+        """A call to the page on ``connection`` (``awaitable``:
+        ``connection.proxy.…``), sent beside and never awaited by the caller
+        (G3R2-1): a page that does not answer, or closes before it answers,
+        holds nothing of the font. The call starts here, in the caller's
+        step (a reload reaches the page before a change made after it). Its
+        answer is waited for in a task of its own; past
+        :data:`PAGE_CALL_SECONDS` the delay is logged, and the call goes on
+        waiting, never cancelled then (G3R3-1): a page that answers late
+        keeps its connection. The tasks are kept by connection, and let go
+        when it leaves (:meth:`useConnection`). An error is logged."""
+        call = asyncio.ensure_future(awaitable)
 
         async def go():
             try:
-                await asyncio.wait_for(awaitable, PAGE_CALL_SECONDS)
-            except asyncio.TimeoutError:
-                logger.warning("a page did not answer within %s s: %s", PAGE_CALL_SECONDS, what)
+                done, _ = await asyncio.wait({call}, timeout=PAGE_CALL_SECONDS)
+                if not done:
+                    logger.warning(
+                        "a page has not answered within %s s, still waiting for it: %s",
+                        PAGE_CALL_SECONDS,
+                        what,
+                    )
+                    await asyncio.wait({call})
+                call.result()
             except Exception:
                 logger.exception("could not reach the page: %s", what)
 
-        tasks = self.__dict__.setdefault("_hiveTellTasks", set())
+        byConnection = self.__dict__.setdefault("_hiveTellTasks", {})
+        tasks = byConnection.setdefault(connection, set())
         task = asyncio.get_running_loop().create_task(go())
         tasks.add(task)
-        task.add_done_callback(tasks.discard)
+
+        def gone(task):
+            if not call.done():  # let go (cancelled), even before it ran
+                call.cancel()
+            tasks.discard(task)
+            if not tasks and byConnection.get(connection) is tasks:
+                del byConnection[connection]
+
+        task.add_done_callback(gone)
+
+    def _pageCallsPending(self, connection=None) -> int:
+        """How many calls to pages (to the page on ``connection``, if given)
+        still wait for their answer."""
+        byConnection = self.__dict__.get("_hiveTellTasks") or {}
+        if connection is not None:
+            return len(byConnection.get(connection) or ())
+        return sum(len(tasks) for tasks in byConnection.values())
+
+    def _letGoOfPageCalls(self, connection) -> None:
+        """The calls still waiting for the page on ``connection``, which
+        left: it can no longer answer them (G3R3-1)."""
+        tasks = (self.__dict__.get("_hiveTellTasks") or {}).pop(connection, None)
+        for task in list(tasks or ()):
+            task.cancel()
+
+    @asynccontextmanager
+    async def useConnection(self, connection) -> AsyncGenerator[None, None]:
+        """Fontra's ``useConnection``; once the connection has left
+        ``connections``, the calls still waiting for its page are let go
+        (G3R3-1)."""
+        try:
+            async with super().useConnection(connection):
+                yield
+        finally:
+            self._letGoOfPageCalls(connection)
 
     def _templateParameters(self):
         """A loader of the font's custom parameters as the ``.glyphs`` it was
@@ -437,7 +487,7 @@ class HiveFontHandler(FontHandler):
         send = getattr(getattr(connection, "proxy", None), "messageFromServer", None)
         if send is None:
             return
-        self._beside(headline, send(headline, message))
+        self._beside(connection, headline, send(headline, message))
 
     async def _writeDerived(self, derived, connection, ruleProcessing=None, tagsBefore=None) -> None:
         """Write and send a change the server derived, and tell the person
@@ -742,7 +792,7 @@ class HiveFontHandler(FontHandler):
             f"clients: {reloadPattern if reloadPattern is not None else 'reload everything'}"
         )
         for connection, connReloadPattern in connections:
-            self._beside("reloadData", connection.proxy.reloadData(connReloadPattern))
+            self._beside(connection, "reloadData", connection.proxy.reloadData(connReloadPattern))
 
     async def _processWritesOneCycle(self) -> None:
         """Fontra's write cycle, but a write that fails tells its page
