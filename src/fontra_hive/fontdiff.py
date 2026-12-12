@@ -1044,7 +1044,10 @@ def font_data_changes(
     templates, :data:`UNKNOWN` when not known)."""
     try:
         a, b = read_font_data(old), read_font_data(new)
-        oldJSON, newJSON = font_data_as_written(old, new, templates)
+        rawOld, rawNew = _json_of(old), _json_of(new)  # read once (as_written copies)
+        oldJSON, newJSON = rawOld, rawNew
+        if rawOld is not None and rawNew is not None:
+            oldJSON, newJSON = as_written(rawOld, rawNew, templates[0]), as_written(rawNew, rawOld, templates[1])
         if oldJSON is not None and newJSON is not None:
             a, b = _font_of_json(oldJSON), _font_of_json(newJSON)
     except Unreadable as error:
@@ -1081,7 +1084,7 @@ def font_data_changes(
     changes += _conditional_substitutions_changes(a, b)
     changes += _custom_data_changes(a.customData, b.customData)
     if oldJSON is not None and newJSON is not None:
-        changes += stored_as_fields(_json_of(old), _json_of(new), oldJSON, newJSON, templates)
+        changes += stored_as_fields(rawOld, rawNew, oldJSON, newJSON, templates)
     return changes
 
 
