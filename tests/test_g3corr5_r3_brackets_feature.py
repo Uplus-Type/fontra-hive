@@ -179,3 +179,28 @@ def test_the_panel_neither_takes_out_nor_changes_it(tmp_path):
     for answer in (removed, changed, renamed, added):
         assert isinstance(answer, str) and answer.startswith("Error:") and "Rule processing" in answer, answer
     assert other == [{"name": FFV, "value": "rclt"}]
+
+
+def test_the_backend_template_is_read_from_the_branch_of_a_git_backend(tmp_path):
+    """The server's backend (GitFontraBackend): the template of its branch's
+    head, read from the repository."""
+    from fontra_hive.backend_git import GitFontraBackend
+    from fontra_hive.gitstore import GitRepoStore
+
+    package = before_g2_with_ffv(tmp_path)
+    store = GitRepoStore.create(tmp_path / "repo")
+    store.import_directory(package)
+    state = {}
+
+    async def go():
+        backend = GitFontraBackend(store)
+        try:
+            template = fontdiff.template_parameters(fontdiff.backend_template(backend))
+            custom = dict(await backend.getCustomData())
+            state["tags"] = bs.bracket_feature_tags(custom, template)
+            state["without"] = bs.bracket_feature_tags(custom)
+        finally:
+            await backend.aclose()
+
+    run(go())
+    assert state == {"tags": ["rclt"], "without": ["rvrn"]}
