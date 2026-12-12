@@ -840,6 +840,12 @@ export function newInstanceName(names) {
 // already there, is refused (an Error says why).
 export function parametersWith(parameters, index, entry) {
   const list = JSON.parse(JSON.stringify(Array.isArray(parameters) ? parameters : []));
+  // Feature for Feature Variations kept from a .glyphs is Font info's Rule
+  // processing: the panel neither takes it out nor changes it (G3R2-3: the
+  // server, its warning and the export read the brackets' feature there).
+  if (index >= 0 && list[index]?.name === FEATURE_FOR_VARIATIONS) {
+    throw new Error(`${FEATURE_FOR_VARIATIONS} is Font info's Rule processing (Rules): it stays as the .glyphs has it`);
+  }
   if (entry === null) {
     list.splice(index, 1);
     return list;
@@ -2138,8 +2144,10 @@ export class HiveGlyphsAppPanel extends HTMLElement {
 
   parameterBlock(list, parameter, index, refusal, store = null) {
     const setParameters = store || ((next) => this.setParameters(next));
-    const disabled = !!refusal;
     const isNew = parameter === null;
+    // Font info's Rule processing, kept as the .glyphs has it (G3R2-3).
+    const fixed = !isNew && parameter?.name === FEATURE_FOR_VARIATIONS;
+    const disabled = !!refusal || fixed;
     const name = el("input", { type: "text", class: "name", "aria-label": "Parameter", placeholder: isNew ? "New parameter" : "", value: parameter?.name ?? "", disabled });
     const value = el("textarea", { class: "value", "aria-label": "Value", rows: 1, disabled }, [isNew ? "" : formatGlyphsValue(parameter.value)]);
     const off = el("input", { type: "checkbox", class: "disabled-parameter", checked: !!num(parameter?.disabled), disabled });
@@ -2169,8 +2177,11 @@ export class HiveGlyphsAppPanel extends HTMLElement {
           ? el("button", { class: "add-parameter", disabled, onclick: save }, ["Add"])
           : el("button", { class: "delete", disabled, onclick: () => setParameters(parametersWith(list, index, null)) }, ["Delete"]),
       ]),
+      fixed
+        ? el("div", { class: "note" }, ["Font info's Rule processing (Rules): kept as the .glyphs has it, for the brackets."])
+        : null,
       error,
-    ]);
+    ].filter(Boolean));
     if (!isNew) {
       name.addEventListener("change", save);
       value.addEventListener("change", save);

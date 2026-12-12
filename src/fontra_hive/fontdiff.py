@@ -845,6 +845,38 @@ def package_template(package):
     return load
 
 
+def backend_template(backend):
+    """A loader of the template of the version a backend holds: the Glyphs
+    source of its branch's head (Hive's git backend), or of its package on
+    disk (a ``.fontra`` backend: tools, tests). Read only when asked."""
+    store, tree = getattr(backend, "store", None), getattr(backend, "tree", None)
+    if store is not None and tree is not None and hasattr(store, "folder_files"):
+
+        def load():
+            files = template_files(store.folder_files(tree.commit_sha, GLYPHS_SOURCE_FOLDER))
+            return template_of_files(files, store.read_blob)
+
+        return load
+    path = getattr(backend, "path", None)
+    if path is not None:
+        return package_template(path)
+    return lambda: None
+
+
+def template_parameters(template):
+    """A loader of the font's custom parameters as its template has them
+    (``template``: a loader of :class:`GlyphsTemplate`): None without a
+    template (G3R2-3, ``bracketsync.bracket_feature_tags``)."""
+
+    def load():
+        found = _loaded(template)
+        if found is None or found is UNKNOWN:
+            return None
+        return found.keys.get(SOURCE_PARAMETERS_KEY)
+
+    return load
+
+
 def without_interpolations(instances):
     """Instances as compared: GlyphsApp's ``instanceInterpolations`` out of
     each instance without ``manualInterpolation`` (recomputed from its

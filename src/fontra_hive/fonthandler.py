@@ -394,7 +394,7 @@ class HiveFontHandler(FontHandler):
         nothing to write."""
         if not placed:
             return None
-        want = bracketsync.bracket_feature_tags(dict(await self.getData("customData") or {}))
+        want = bracketsync.bracket_feature_tags(dict(await self.getData("customData") or {}), self._templateParameters())
         if list(tags or []) == want:
             return None
         if not self._mayWriteSettings(connection):
@@ -420,6 +420,15 @@ class HiveFontHandler(FontHandler):
         task = asyncio.get_running_loop().create_task(go())
         tasks.add(task)
         task.add_done_callback(tasks.discard)
+
+    def _templateParameters(self):
+        """A loader of the font's custom parameters as the ``.glyphs`` it was
+        imported from has them (its template, read once per version of it):
+        the brackets' feature of a project imported before G2, whose kept
+        parameters are absent (G3R2-3)."""
+        from . import fontdiff
+
+        return fontdiff.template_parameters(fontdiff.backend_template(self.backend))
 
     def _tell(self, connection, headline, message) -> None:
         """An information to the person on ``connection`` (Fontra's
@@ -628,7 +637,7 @@ class HiveFontHandler(FontHandler):
             after.get("featureTags") or []
         ):
             tags = list(after.get("featureTags") or [])
-            want = bracketsync.bracket_feature_tags(dict(await self.getData("customData") or {}))
+            want = bracketsync.bracket_feature_tags(dict(await self.getData("customData") or {}), self._templateParameters())
             brackets = bracketsync.brackets_in_rules(after.get("rules")) + [
                 tuple(pair.split(" → ", 1)) for pair in placed
             ]

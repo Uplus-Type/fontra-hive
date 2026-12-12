@@ -230,7 +230,10 @@ def test_a_font_imported_before_the_keys(page):
 
 def test_feature_for_feature_variations_is_font_infos_rule_processing(page):
     """Audit G3-10: the rules' feature has one place, Font info's Rule
-    processing, which the export writes as this parameter."""
+    processing. G3R2-3 (g3-corr5): the parameter a .glyphs had is the
+    brackets' feature for the server and the export alike; the panel
+    neither adds it nor takes it out nor changes it."""
     error = js_error(page, "G.parametersWith([], -1, {name: 'Feature for Feature Variations', value: 'rclt'})")
     assert "Rule processing" in error
-    assert js(page, "G.parametersWith([{name: 'Feature for Feature Variations', value: 'rclt'}], 0, null)") == []
+    error = js_error(page, "G.parametersWith([{name: 'Feature for Feature Variations', value: 'rclt'}], 0, null)")
+    assert "Rule processing" in error

@@ -1784,38 +1784,51 @@ def hand_rules_said(rules, glyphNames) -> list[str]:
     return said
 
 
-def write_feature_tags(rawFont: dict, substitutions, template: dict | None = None) -> list[str]:
+def write_feature_tags(
+    rawFont: dict, substitutions, template: dict | None = None, kept: list | None = None
+) -> list[str]:
     """*Feature for Feature Variations* of the file (Jérémie's decision of
     11 December 2026, g3-corr4, point 3): a bracket goes with rvrn, as in
     GlyphsApp, so the file says rvrn, GlyphsApp's default: no parameter,
     whatever the rules' ``featureTags`` (Font info's *Rule processing*)
-    say; when they say another, it is said. Unless the original ``.glyphs``
-    (``template``, the file as it was imported) had the parameter itself:
-    its choice is kept as it has it, so that the round trip stays the same
-    file; a rule processing other than it is said. Returns what is said."""
+    say; when they say another, it is said. Unless the font's brackets go
+    with another feature, read as the server reads it
+    (``bracketsync.bracket_feature_tags``, G3R2-3): the parameter Hive keeps
+    (``kept``: ``com.fontrahive.glyphs.customParameters``), else the one of
+    the original ``.glyphs`` (``template``, the file as it was imported).
+    The original's parameter is written as it has it, at its place, when it
+    says the same (or Hive keeps none): the round trip stays the same file;
+    Hive's otherwise. A rule processing other than the brackets' feature is
+    said. Returns what is said."""
     rules = getattr(substitutions, "rules", None)
     tags = [t for t in getattr(substitutions, "featureTags", None) or [] if isinstance(t, str)]
     words = " ".join(tags) if tags else "none"
     parameters = [p for p in rawFont.get("customParameters") or []]
 
     def ffv(items):
-        return [p for p in items if isinstance(p, dict) and p.get("name") == FEATURE_FOR_VARIATIONS]
+        return [p for p in items or [] if isinstance(p, dict) and p.get("name") == FEATURE_FOR_VARIATIONS]
 
     found = ffv(parameters)
-    chosen = ffv((template or {}).get("customParameters") or [])
+    chosen = ffv((template or {}).get("customParameters"))
+    keptValue = bracketsync.ffv_value(kept)
+    value = bracketsync.bracket_feature_tags(
+        {bracketsync.CUSTOM_PARAMETERS: kept or []}, (template or {}).get("customParameters")
+    )[0]
+    if chosen and (keptValue is None or keptValue == bracketsync.ffv_value(chosen)):
+        entries, whose = chosen, "kept as the original .glyphs has it"
+    elif keptValue is not None:
+        entries, whose = ffv(kept), "written as Hive keeps it"
+    else:
+        entries, whose = [], None
     said = []
-    if chosen:
-        if found != chosen:
+    if entries:
+        if found != entries:
             first = parameters.index(found[0]) if found else len(parameters)
             parameters = [p for p in parameters if p not in found]
-            parameters[first:first] = copy.deepcopy(chosen)
+            parameters[first:first] = copy.deepcopy(entries)
             _put(rawFont, "customParameters", parameters)
-        value = next((str(p.get("value") or "").strip() for p in chosen if not p.get("disabled")), "") or "rvrn"
         if rules and tags != [value]:
-            said.append(
-                f"rules: Feature for Feature Variations kept as the original .glyphs has it ({value}); "
-                f"Hive's Rule processing is {words}"
-            )
+            said.append(f"rules: Feature for Feature Variations {whose} ({value}); Hive's Rule processing is {words}")
         return said
     if found:
         parameters = [p for p in parameters if p not in found]
@@ -2624,10 +2637,14 @@ async def export(
                 f"{', '.join(sorted(set(said)))} (fontra-glyphs writes these itself)"
             )
         # The rule processing of the file (g3-corr4, point 3): rvrn, as
-        # GlyphsApp writes bracket layers, unless the original .glyphs chose
-        # Feature for Feature Variations itself (kept as it has it).
+        # GlyphsApp writes bracket layers, unless the font's brackets go with
+        # another feature, read as the server reads it (G3R2-3: the parameter
+        # Hive keeps, else the original's, kept as it has it).
         problems += write_feature_tags(
-            rawFont, await source.getConditionalSubstitutions(), None if skeleton else originalFont
+            rawFont,
+            await source.getConditionalSubstitutions(),
+            None if skeleton else originalFont,
+            fontCustom.get(bracketsync.CUSTOM_PARAMETERS) if isinstance(fontCustom, dict) else None,
         )
         # New glyphs in place, and the glyphOrder parameter.
         placed = {}

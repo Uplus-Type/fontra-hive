@@ -569,12 +569,10 @@ class Font:
         self.glyph = glyph
 
 
-def first_feature_tags(customData) -> list:
-    """The feature of a font's brackets: rvrn, or what the kept parameter
-    *Feature for Feature Variations* says (glyphsimport.feature_tags): the
-    one a ``.glyphs`` imported with that parameter chose, which its export
-    keeps (g3-corr4, point 3). Hive's panel never adds that parameter."""
-    for parameter in customData.get(CUSTOM_PARAMETERS) or []:
+def ffv_value(parameters) -> str | None:
+    """The value of the first *Feature for Feature Variations* of a list of
+    custom parameters that is not off and says something; None without."""
+    for parameter in parameters or []:
         if (
             isinstance(parameter, dict)
             and parameter.get("name") == FEATURE_FOR_VARIATIONS
@@ -582,11 +580,29 @@ def first_feature_tags(customData) -> list:
         ):
             value = str(parameter.get("value") or "").strip()
             if value:
-                return [value]
-    return ["rvrn"]
+                return value
+    return None
 
 
-bracket_feature_tags = first_feature_tags
+def bracket_feature_tags(customData, template=None) -> list:
+    """The feature of a font's brackets, one function for the server, its
+    warning and the export (G3R2-3, audit g3-reverif2): rvrn, or what the
+    parameter *Feature for Feature Variations* says (glyphsimport.feature_tags):
+    the one Hive keeps (``com.fontrahive.glyphs.customParameters`` of the
+    font's ``customData``), else the one of the ``.glyphs`` the font was
+    imported from (``template``: its custom parameters, or a loader of
+    them), which its export keeps (g3-corr4, point 3). A project imported
+    before G2 has no kept parameters: its file's choice counts all the same.
+    Hive's panel neither adds nor takes out that parameter: it is Font
+    info's Rule processing."""
+    value = ffv_value((customData or {}).get(CUSTOM_PARAMETERS))
+    if value is None and template is not None:
+        parameters = template() if callable(template) else template
+        value = ffv_value(parameters)
+    return [value or "rvrn"]
+
+
+first_feature_tags = bracket_feature_tags
 
 # The rule processing of brackets (Jérémie's decision of 11 December 2026,
 # 13 h 19, g3-corr4): a bracket goes with rvrn, as in GlyphsApp.
@@ -1375,9 +1391,11 @@ async def apply_to_backend(backend, change) -> None:
 async def sync_backend(backend, touched, rulesBefore=None, rulesAfter=None) -> dict | None:
     """:func:`derive` and :func:`apply_to_backend` on a backend: what the
     server does after an edit, for a package written without it."""
+    from . import fontdiff
+
     font = await font_of_backend(backend)
     change = await derive(font, touched, rulesBefore, rulesAfter)
-    want = bracket_feature_tags(font.customData)
+    want = bracket_feature_tags(font.customData, fontdiff.template_parameters(fontdiff.backend_template(backend)))
     rules = next(
         (
             c["a"][1]
