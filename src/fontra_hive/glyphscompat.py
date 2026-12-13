@@ -20,9 +20,11 @@ export and a deployment without hive-api:
   default branch) keeps the project's;
 - a font that keeps none (a project from before the option, a branch
   only the pull writes, ``upstream/…``) is read by the rule of the
-  fallback: on when the project's **default branch** has the Glyphs source
-  of an import (``hive/glyphs/``) at its head, off otherwise
-  (:func:`on_at`, :func:`project_template`). Nothing is written for it,
+  fallback: on when the **first commit** of the project's default branch
+  (the import that made the project) has the Glyphs source of an import
+  (``hive/glyphs/``), off otherwise (:func:`on_at`, :func:`project_template`;
+  lot g3-corr7: no longer its head, which a merge or a *Restore* moves).
+  Nothing is written for it,
   ever: not at its first loading, nor anywhere else (Jérémie's decision of
   13 December 2026, lot g3-s5b). The option is written only by an admin's
   ``PUT`` and by the import that makes a project;
@@ -132,15 +134,63 @@ def kept_at(store, commit: str) -> bool | None:
     return kept(custom_data_of(data))
 
 
+# The rule of the fallback, once per project (lot g3-corr7): ``{(repository,
+# default branch): (first commit, whether it has the Glyphs source)}``.
+_ORIGINS: dict[tuple[str, str], tuple[str, bool]] = {}
+_ORIGINS_ENTRIES = 4096
+
+
+def _first_commit(store, sha: str) -> str:
+    first = getattr(store, "first_commit", None)
+    return first(sha) if first is not None else sha
+
+
+def _known(store, sha: str) -> bool:
+    """Whether the repository still holds the commit ``sha`` (a project
+    removed and made again under the same name does not)."""
+    repo = getattr(store, "repo", None)
+    if repo is None:
+        return False
+    try:
+        return sha.encode("utf-8") in repo.object_store
+    except Exception:
+        return False
+
+
 def project_template(store, default: str | None, commit: str | None = None) -> bool:
-    """The rule of the fallback (lot g3-s5b): whether the head of the
-    project's default branch ``default`` has the Glyphs source of an import.
-    Without that branch (none given, or not there), the version ``commit``
-    itself is read (False without one either)."""
+    """The rule of the fallback: whether the **first commit** of the
+    project's default branch ``default`` (the import that made the project)
+    has the Glyphs source of an import (``hive/glyphs/``).
+
+    A fact that no longer moves (audit G3R4-2, piste (a), Jérémie's decision
+    of 13 December 2026): a merge, a *Restore* of the whole font or an import
+    into the default branch change its head, never its first commit; only
+    an admin's ``PUT`` changes the option of a project that keeps none. Read
+    once per project and kept (the server reads it at each change of the
+    font, ``editIncremental`` included). Nothing is written.
+
+    Without that branch (none given, or not there), the first commit of the
+    version ``commit`` itself is read (False without one either)."""
+    key = None
+    path = getattr(store, "path", None)
+    if default and path is not None:
+        key = (str(path), default)
+        found = _ORIGINS.get(key)
+        if found is not None and _known(store, found[0]):
+            return found[1]
     head = store.head(default) if default else None
     if head is None:
+        key = None  # not the default branch's: not kept
         head = commit
-    return head is not None and store.glyphs_template(head) is not None
+    if head is None:
+        return False
+    first = _first_commit(store, head)
+    value = store.glyphs_template(first) is not None
+    if key is not None:
+        if len(_ORIGINS) >= _ORIGINS_ENTRIES:
+            _ORIGINS.pop(next(iter(_ORIGINS)))
+        _ORIGINS[key] = (first, value)
+    return value
 
 
 def on_at(store, commit: str, default: str | None = None) -> bool:

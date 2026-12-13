@@ -871,7 +871,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
             accessForToken=accessForToken,
             branchRefusalFor=branchRefusalFor,
             # The rule of the fallback of the option GlyphsApp-compatible
-            # (lot g3-s5b): the Glyphs source of the default branch.
+            # (lots g3-s5b, g3-corr7): the Glyphs source of the first commit
+            # of the default branch, read once per project.
             projectTemplate=lambda: glyphscompat.project_template(
                 store, defaultBranch, backend.tree.commit_sha
             ),

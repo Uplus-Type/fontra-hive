@@ -854,8 +854,9 @@ class HiveArtifact:
 
 def _compatibleFallback(backend: ReadableFontBackend) -> bool | None:
     """The rule of the fallback of the option GlyphsApp-compatible for a
-    project read by ``hive-read`` alone (lot g3-s5b): whether the project's
-    default branch has the Glyphs source of an import. None for anything
+    project read by ``hive-read`` alone (lots g3-s5b, g3-corr7): whether the
+    first commit of the project's default branch has the Glyphs source of an
+    import. None for anything
     else (the export reads the font's own)."""
     from . import glyphscompat
 

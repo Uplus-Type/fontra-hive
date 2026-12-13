@@ -264,9 +264,11 @@ class HiveFontHandler(FontHandler):
 
     async def _glyphsCompatible(self) -> bool:
         """The project's option GlyphsApp-compatible (lot g3-s5): as the
-        font keeps it, else the rule of the fallback, whether the project's
-        default branch has the Glyphs source of an import (lot g3-s5b;
-        :func:`fontra_hive.glyphscompat.is_on`). Nothing is written."""
+        font keeps it, else the rule of the fallback, whether the first
+        commit of the project's default branch has the Glyphs source of an
+        import (lots g3-s5b, g3-corr7; read once per project and kept:
+        :func:`fontra_hive.glyphscompat.project_template`). Nothing is
+        written."""
         customData = await self.getData("customData") or {}
         fallback = self.projectTemplate or (
             lambda: glyphscompat.backend_has_template(self.backend)
