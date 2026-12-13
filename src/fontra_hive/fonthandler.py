@@ -280,7 +280,9 @@ class HiveFontHandler(FontHandler):
         touches, its part in the conditional substitutions read on what it
         writes (the rules: ``edit``, every pair being a bracket; the rule
         processing and anything else there: *Font settings*). ``rules``: the
-        state it applies to (now, if None)."""
+        state it applies to (now, if None). ``compat``: the project is
+        GlyphsApp-compatible; without the option, the conditional
+        substitutions are *Font settings*, as before G3 (lot g3-s5)."""
         if change is None:
             return set(), None, None
         pattern = {"conditionalSubstitutions": None}
@@ -295,7 +297,8 @@ class HiveFontHandler(FontHandler):
         except Exception:
             domains.add(FONTSETTINGS)  # not a change of rules this reads: the strict domain
             return domains, before, None
-        domains |= bracketsync.substitutions_domains(before, after)
+        changed = bracketsync.substitutions_domains(before, after)
+        domains |= changed if compat else ({FONTSETTINGS} if changed else set())
         return domains, before, after
 
     async def _checkBracketsKept(self, before, after) -> None:
@@ -559,7 +562,8 @@ class HiveFontHandler(FontHandler):
     @remoteMethod
     async def editIncremental(self, liveChange, *, connection) -> None:
         self._checkShape(liveChange)
-        domains, _, _ = await self._domainsOf(liveChange)
+        compat = await self._glyphsCompatible()
+        domains, _, _ = await self._domainsOf(liveChange, compat=compat)
         self._checkCanEdit(connection, liveChange, touched=domains)
         self._checkNames(liveChange)
         await self._checkOption(liveChange)
@@ -597,20 +601,29 @@ class HiveFontHandler(FontHandler):
         self, finalChange, rollbackChange, editLabel, broadcast, connection, confirmed=None
     ) -> None:
         """:meth:`editFinal` inside the font's critical section."""
-        domains, before, after = await self._domainsOf(finalChange)
+        compat = await self._glyphsCompatible()
+        domains, before, after = await self._domainsOf(finalChange, compat=compat)
         if after is not None and rollbackChange is not None:
-            undoDomains, _, _ = await self._domainsOf(rollbackChange, after)
+            undoDomains, _, _ = await self._domainsOf(rollbackChange, after, compat=compat)
         else:
-            undoDomains, _, _ = await self._domainsOf(rollbackChange)
+            undoDomains, _, _ = await self._domainsOf(rollbackChange, compat=compat)
         self._checkCanEdit(connection, finalChange, rollbackChange, touched=domains | undoDomains)
         # The new names only: the rollback may hold an old name being fixed.
         self._checkNames(finalChange)
         await self._checkOption(finalChange)
         if after is not None:
-            # The rules are drawing: their shape first (audit G3R-11).
+            # The rules' shape first (audit G3R-11), with the option or
+            # without: what the server and the export read.
             shape = bracketsync.shape_refusal(after)
             if shape:
                 raise ReadOnlyError(shape)
+        if not compat:
+            # Without the option (lot g3-s5): a rule stays a rule. Nothing
+            # derived, no guard of GlyphsApp's, the rule processing free.
+            await super().editFinal(
+                finalChange, rollbackChange, editLabel, broadcast, connection=connection
+            )
+            return
         again = bracketsync.made_again_refusal(finalChange, await self.getData("glyphMap"))
         if again:
             raise ReadOnlyError(again)
@@ -737,6 +750,8 @@ class HiveFontHandler(FontHandler):
             return await self._makeItABracketHeld(ruleIndex, parent, target, connection)
 
     async def _makeItABracketHeld(self, ruleIndex, parent, target, connection) -> bool:
+        if not await self._glyphsCompatible():
+            raise ReadOnlyError(glyphscompat.OFF)
         rules = (await self._rulesNow()).get("rules") or []
         if not (
             isinstance(ruleIndex, int)

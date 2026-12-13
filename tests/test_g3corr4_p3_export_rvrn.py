@@ -28,6 +28,7 @@ from test_g3corr4_p1_bracket_rvrn import born_in_hive  # noqa: E402
 from test_g3corr_export import feature_tags_of, ffv, set_feature_tags  # noqa: E402
 from test_glyphs_export import HIVETEST, export_to, imported  # noqa: E402
 
+from fontra_hive import glyphscompat  # noqa: E402
 from fontra_hive.fonthandler import ReadOnlyError  # noqa: E402
 from fontra_hive.glyphsexport import write_feature_tags  # noqa: E402
 
@@ -110,6 +111,9 @@ def test_the_round_trip_of_a_font_born_in_hive(tmp_path):
     again: rvrn, the bracket, exported again: the same file."""
     package = born_in_hive(tmp_path)
     shutil.rmtree(package / "hive" / "glyphs")  # no template: a font born in Hive
+    # GlyphsApp-compatible turned on by an admin (lot g3-s5): born in Hive,
+    # the project is not, by default.
+    glyphscompat.stamp_package(package, True)
     state = {}
 
     async def go():

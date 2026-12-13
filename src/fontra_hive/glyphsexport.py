@@ -90,7 +90,7 @@ import shutil
 import time
 from dataclasses import dataclass, field, replace
 
-from . import bracketsync, glyphsfeatures, glyphsimport, glyphssettings
+from . import bracketsync, glyphscompat, glyphsfeatures, glyphsimport, glyphssettings
 
 logger = logging.getLogger(__name__)
 
@@ -1756,12 +1756,15 @@ def braces_back(glyph, original: dict, model: GlyphsModel, problems: list):
 FEATURE_FOR_VARIATIONS = "Feature for Feature Variations"
 
 
-def hand_rules_said(rules, glyphNames) -> list[str]:
+def hand_rules_said(rules, glyphNames, compatible: bool = True) -> list[str]:
     """The pairs of rules made by hand (before every pair was a bracket,
     Jérémie's decision of 9 December 2026, point 4): a pair whose
     replacement is not one of its parent's bracket glyphs is no bracket
     layer, and GlyphsApp has nothing else for it: not written into the
-    ``.glyphs``. One sentence per rule, with what to do."""
+    ``.glyphs``. One sentence per rule, with what to do. ``compatible``:
+    the project is GlyphsApp-compatible (lot g3-s5); without the option, a
+    rule stays a rule, as in G2: the sentence says so, with no *Make it a
+    bracket*."""
     said = []
     for rule in rules or []:
         pairs = [
@@ -1780,6 +1783,10 @@ def hand_rules_said(rules, glyphNames) -> list[str]:
             said.append(
                 f"rule {name} ({', '.join(pairs)}): made by hand, not written into the .glyphs; "
                 "Make it a bracket in the GlyphsApp panel of its glyph"
+                if compatible
+                else f"rule {name} ({', '.join(pairs)}): not written into the .glyphs as bracket layers "
+                "(only the bracket layers that came from GlyphsApp go back as such; "
+                "the project is not GlyphsApp-compatible)"
             )
     return said
 
@@ -2421,7 +2428,10 @@ async def export(
             ),
         )
         problems += glyphssettings.made_by_the_export(fontCustom, sourceSources)
-        problems += hand_rules_said(model.rules, sourceMap)
+        # The project's option GlyphsApp-compatible (lot g3-s5): as the font
+        # keeps it, else whether it has its Glyphs source.
+        compatible = glyphscompat.is_on(fontCustom, not skeleton)
+        problems += hand_rules_said(model.rules, sourceMap, compatible)
         # A replacement is believed only when it is what the pass made and
         # sends its layers to free places of its parent (accept_replacements):
         # a glyph made or duplicated in Hive never writes over another.
@@ -2648,12 +2658,16 @@ async def export(
         # GlyphsApp writes bracket layers, unless the font's brackets go with
         # another feature, read as the server reads it (G3R2-3: the parameter
         # Hive keeps, else the original's, kept as it has it).
-        problems += write_feature_tags(
-            rawFont,
-            await source.getConditionalSubstitutions(),
-            None if skeleton else originalFont,
-            fontCustom.get(bracketsync.CUSTOM_PARAMETERS) if isinstance(fontCustom, dict) else None,
-        )
+        # Without the option GlyphsApp-compatible (lot g3-s5), as in G2: the
+        # custom parameters as Hive keeps them (written with the font's
+        # level), the rule processing not touched.
+        if compatible:
+            problems += write_feature_tags(
+                rawFont,
+                await source.getConditionalSubstitutions(),
+                None if skeleton else originalFont,
+                fontCustom.get(bracketsync.CUSTOM_PARAMETERS) if isinstance(fontCustom, dict) else None,
+            )
         # New glyphs in place, and the glyphOrder parameter.
         placed = {}
         if newNames and originalGlyphs:

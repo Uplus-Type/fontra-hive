@@ -282,6 +282,20 @@ class DevHiveProjectManager(CommentRoutesMixin):
             return None
         return self.accessFor(await self.authorize(request), name)
 
+    async def _glyphsCompatibleOfView(self, request: web.Request, name: str) -> bool:
+        """The option GlyphsApp-compatible of the branch a view page opens
+        (``project=<name>@<branch>``; the default branch without one). True
+        when it cannot be read: the server checks each edit anyway."""
+        _, branch = splitProjectIdentifier(request.query.get("project", ""))
+        if "@" not in request.query.get("project", ""):
+            branch = await self._defaultBranch(request, name)
+        try:
+            repoPath, _ = await self._project(request, name, "read")
+            on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch)
+        except Exception:
+            return True
+        return True if on is None else on
+
     async def _mayOpen(self, request: web.Request, name: str) -> bool:
         """Whether the requester may read a project, for its pages (always,
         without a directory)."""
@@ -399,6 +413,22 @@ class DevHiveProjectManager(CommentRoutesMixin):
         # 2026): its zone of the bracket rules is theirs. The page keeps the
         # other panels read-only (hive-views.js, keepFontInfoToTheBracketRules);
         # the server refuses what goes beyond, read on what a change writes.
+        # That is the GlyphsApp-compatible projects' (lot g3-s5): without the
+        # option, the rules are font settings, as before G3, and Font info
+        # opens read-only (Fontra's own read-only mode) for that designer.
+        if (
+            view == "fontinfo"
+            and name
+            and request.query.get("read-only", "").lower() != "true"
+        ):
+            access = await self._accessForView(request, name)
+            if (
+                access is not None
+                and access.can("edit")
+                and not access.can("fontsettings")
+                and not await self._glyphsCompatibleOfView(request, name)
+            ):
+                raise web.HTTPFound(str(request.rel_url.update_query({"read-only": "true"})))
         try:
             text = self.fontraClientFile(f"{view}.html").read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -527,10 +557,21 @@ class DevHiveProjectManager(CommentRoutesMixin):
     async def accessHandler(self, request: web.Request) -> web.Response:
         """The requester's role and capabilities on a project."""
         name = request.match_info["name"]
-        _, access = await self._project(request, name, "read")
+        repoPath, access = await self._project(request, name, "read")
+        # The option GlyphsApp-compatible of the branch (lot g3-s5): the
+        # pages show the GlyphsApp model only where it is on.
+        branch = request.query.get("branch") or await self._defaultBranch(request, name)
+        try:
+            on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch)
+        except Exception:
+            on = None
         if access is None:
-            return web.json_response({"role": None, "capabilities": ["*"]})
-        return web.json_response(access.to_json())
+            body = {"role": None, "capabilities": ["*"]}
+        else:
+            body = access.to_json()
+        if on is not None:
+            body["glyphsappCompatible"] = on
+        return web.json_response(body)
 
     def _repoPath(self, name: str) -> pathlib.Path | None:
         if not name or "/" in name or name.startswith("."):

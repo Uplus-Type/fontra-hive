@@ -1438,9 +1438,12 @@ export class HiveViews {
         );
       } else if (this.access?.role) {
         // Beyond the glyph: what this project keeps to some people.
-        const closed = closedDomainBadge(this.view, this.access.capabilities);
+        const compatible = this.access.glyphsappCompatible !== false;
+        const closed = closedDomainBadge(this.view, this.access.capabilities, compatible);
         if (closed) topBar.append(el("span", { class: "hive-badge", title: closed.title }, [closed.label]));
-        if (this.view === "fontinfo" && !this.access.capabilities.includes("fontsettings")) mountBracketRulesOnly();
+        // The Rules are the designer's in a GlyphsApp-compatible project
+        // only (lot g3-s5); otherwise Font info opens read-only (the server).
+        if (this.view === "fontinfo" && compatible && !this.access.capabilities.includes("fontsettings")) mountBracketRulesOnly();
         if (this.view === "editor" && !this.access.capabilities.includes("kerning")) this.closeKerningTool();
         if (!this.access.capabilities.includes("plugindata")) closeProjectGlyphSets();
       }
@@ -2426,9 +2429,17 @@ export const GLYPH_SETS_CLOSED =
 // The badge of a view whose domain the project keeps closed to this person
 // (null: none). Font info is font settings, but for its Rules, which are
 // drawing (audit G3-1; Jérémie's decision of 9 Dec 2026: every rule is the
-// designer's, each pair a bracket; the Rule processing stays font settings).
-export function closedDomainBadge(view, capabilities) {
+// designer's, each pair a bracket; the Rule processing stays font settings)
+// in a GlyphsApp-compatible project (`compatible`, lot g3-s5); without the
+// option, Font info is all font settings, as before G3.
+export function closedDomainBadge(view, capabilities, compatible = true) {
   if (!capabilities?.includes("edit")) return null; // "Read only" says it already
+  if (view === "fontinfo" && !capabilities.includes("fontsettings") && !compatible) {
+    return {
+      label: "Font settings · ask a manager",
+      title: "On this project, the font settings are kept to some people: you can look at them, not change them",
+    };
+  }
   if (view === "fontinfo" && !capabilities.includes("fontsettings")) {
     return {
       label: "Font settings · ask a manager",
@@ -3256,7 +3267,9 @@ export async function start() {
   let access = null;
   if (project) {
     try {
-      access = await api(`/api/hive/projects/${encodeURIComponent(project.name)}/access`);
+      // The branch's option GlyphsApp-compatible comes with it (lot g3-s5).
+      const branch = project.identifier.includes("@") ? `?branch=${encodeURIComponent(project.branch)}` : "";
+      access = await api(`/api/hive/projects/${encodeURIComponent(project.name)}/access${branch}`);
     } catch (error) {
       access = null;
     }

@@ -498,6 +498,24 @@ export function unbracketChanges({ name, glyph }) {
 // off is null (the export takes it off the file); the import's key ({}
 // without any property) says it knew the file's lock.
 export const GLYPH_PROPERTIES = "com.fontrahive.glyphs.glyph";
+
+// The project's option GlyphsApp-compatible (lot g3-s5, glyphscompat.py):
+// kept in the font's custom data, changed in Project settings by the
+// project's admins only. With it, a pair of a rule is a bracket (Add
+// bracket layer, Delete, Make it a bracket); without it, a rule stays a
+// rule, as before G3.
+export const GLYPHSAPP_COMPATIBLE = "com.fontrahive.glyphsappCompatible";
+
+// The option as the font keeps it, else as the server said it (null:
+// unknown, the server still refuses what it must).
+export function glyphsappCompatibleOf(customData, answer = null) {
+  const kept = customData?.[GLYPHSAPP_COMPATIBLE];
+  if (typeof kept === "boolean") return kept;
+  return typeof answer === "boolean" ? answer : null;
+}
+
+export const NOT_COMPATIBLE =
+  "this project is not GlyphsApp-compatible: its rules stay rules. An admin of the project can turn GlyphsApp-compatible on in Project settings.";
 export const GLYPH_PROPERTY_FIELDS = [
   { key: "category", label: "Category", kind: "text", suggestions: ["Letter", "Number", "Separator", "Punctuation", "Symbol", "Mark", "Other"] },
   { key: "subCategory", label: "Subcategory", kind: "text", suggestions: ["Uppercase", "Lowercase", "Smallcaps", "Ligature", "Nonspacing", "Spacing", "Decimal Digit", "Fraction", "Currency", "Math", "Space"] },
@@ -1306,6 +1324,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.fontResult = ""; // what the whole-font preview or update said: a line, no button
     this.preview = null; // the whole-font preview: {loading} | {answer}
     this.parameterScope = "font"; // the custom parameters shown: the font's, or a master's (its source id)
+    this.compatibleAnswer = null; // GlyphsApp-compatible as the access route said it (lot g3-s5)
 
     const shadow = this.attachShadow({ mode: "open" });
     shadow.append(el("style", {}, [STYLES]));
@@ -1364,11 +1383,10 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     try {
       const response = await fetch(this.apiURL("access"));
       if (!response.ok) return;
-      const { capabilities } = await response.json();
-      if (Array.isArray(capabilities)) {
-        this.capabilities = capabilities;
-        this.scheduleRender();
-      }
+      const { capabilities, glyphsappCompatible } = await response.json();
+      if (typeof glyphsappCompatible === "boolean") this.compatibleAnswer = glyphsappCompatible;
+      if (Array.isArray(capabilities)) this.capabilities = capabilities;
+      this.scheduleRender();
     } catch (error) {
       // unknown: the server still says no if it must
     }
@@ -1434,6 +1452,12 @@ export class HiveGlyphsAppPanel extends HTMLElement {
 
   glyphNames() {
     return Object.keys(this.fontController?.glyphMap || {});
+  }
+
+  // GlyphsApp-compatible (lot g3-s5): true, false, or null (unknown: the
+  // panel offers what it did, the server refuses what it must).
+  compatible() {
+    return glyphsappCompatibleOf(this.fontController?.customData, this.compatibleAnswer);
   }
 
   async glyph(name) {
@@ -1510,8 +1534,11 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       if (components) parts.push(components);
     }
 
-    // Brackets of a parent, and a new one (G3): the designer's (edit).
+    // Brackets of a parent, and a new one (G3): the designer's (edit), in a
+    // GlyphsApp-compatible project; without the option (lot g3-s5), the
+    // brackets that came from a .glyphs, their range only (G2).
     const bracketRefusal = glyphRefusal(this.capabilities);
+    const compatible = this.compatible() !== false;
     if (!isReplacement) {
       const mapped = new Set(this.axes().filter((a) => a?.mapping?.length).map((a) => a.name));
       const hand = handPairsOf(name, rules, axes, mapped);
@@ -1528,17 +1555,19 @@ export class HiveGlyphsAppPanel extends HTMLElement {
               el("span", { class: "label" }, [range ? `${label} · ${range}` : label]),
               el("span", { class: "technical" }, [bracket.name]),
             ]),
-            el(
-              "button",
-              {
-                class: "delete-bracket",
-                "data-glyph": bracket.name,
-                title: `Delete ${bracket.name}, its sources and its rule`,
-                disabled: !!bracketRefusal,
-                onclick: () => this.deleteBracket(name, bracket.name),
-              },
-              ["Delete"]
-            ),
+            compatible
+              ? el(
+                  "button",
+                  {
+                    class: "delete-bracket",
+                    "data-glyph": bracket.name,
+                    title: `Delete ${bracket.name}, its sources and its rule`,
+                    disabled: !!bracketRefusal,
+                    onclick: () => this.deleteBracket(name, bracket.name),
+                  },
+                  ["Delete"]
+                )
+              : null,
           ])
         );
       }
@@ -1548,24 +1577,28 @@ export class HiveGlyphsAppPanel extends HTMLElement {
           el("div", { class: "hand-rule-row", "data-rule": String(h.index) }, [
             el("span", { class: "label" }, [`${name} → ${h.target}${range ? ` · ${range}` : ""}`]),
             el("span", { class: "note" }, [
-              `Rule ${h.name ? `“${h.name}”` : "without name"}, made by hand: not written into the .glyphs.` +
+              (compatible
+                ? `Rule ${h.name ? `“${h.name}”` : "without name"}, made by hand: not written into the .glyphs.`
+                : `Rule ${h.name ? `“${h.name}”` : "without name"}: not written into the .glyphs as bracket layers.`) +
                 (h.openEnd ? " Fontra's editor reads its empty end wrong: there it stops before the end of the axis." : ""),
             ]),
-            el(
-              "button",
-              {
-                class: "make-bracket",
-                "data-glyph": h.target,
-                title: `Make ${name} → ${h.target} a bracket of ${name}: ${h.target} stays as it is, the bracket holds a component of it`,
-                disabled: !!bracketRefusal,
-                onclick: () => this.makeItABracket(h.index, name, h.target),
-              },
-              ["Make it a bracket"]
-            ),
+            compatible
+              ? el(
+                  "button",
+                  {
+                    class: "make-bracket",
+                    "data-glyph": h.target,
+                    title: `Make ${name} → ${h.target} a bracket of ${name}: ${h.target} stays as it is, the bracket holds a component of it`,
+                    disabled: !!bracketRefusal,
+                    onclick: () => this.makeItABracket(h.index, name, h.target),
+                  },
+                  ["Make it a bracket"]
+                )
+              : null,
           ])
         );
       }
-      const canHave = glyph && !name.includes(BRACKET_INFIX) && axes.length;
+      const canHave = compatible && glyph && !name.includes(BRACKET_INFIX) && axes.length;
       if (rows.length || canHave) {
         parts.push(
           el("section", { class: "brackets" }, [
@@ -1576,7 +1609,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
         );
       }
     } else {
-      parts.push(this.bracketBanner(name, parent, glyph, rules, axes, skip.includes(parent)));
+      parts.push(this.bracketBanner(name, parent, glyph, rules, axes, skip.includes(parent), compatible));
     }
     return parts;
   }
@@ -1812,7 +1845,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     ]);
   }
 
-  bracketBanner(name, parent, glyph, rules, axes, parentSkipped) {
+  bracketBanner(name, parent, glyph, rules, axes, parentSkipped, compatible = true) {
     const ruled = bracketsOf(parent, rules, [], axes).find((b) => b.name === name);
     const box = ruled?.box || infoBox(glyph?.customData?.[BRACKET], axes) || {};
     const narrowed = axes.filter((a) => box[a.name]);
@@ -1822,23 +1855,27 @@ export class HiveGlyphsAppPanel extends HTMLElement {
         : narrowed.length
         ? `used where ${bracketRange(box, axes)}`
         : "used everywhere";
-    const refusal = glyphRefusal(this.capabilities);
+    // Without the option (lot g3-s5), the range is the rule's, a font
+    // setting, as in G2; with it, the bracket's info (edit).
+    const refusal = compatible ? glyphRefusal(this.capabilities) : settingsRefusal(this.capabilities);
     const banner = el("section", { class: "banner" }, [
       el("div", {}, [`Bracket of ${parent}, ${used}`]),
       el("div", { class: "row" }, [
         el("button", { class: "back", onclick: () => this.openGlyph(parent) }, [`← ${parent}`]),
         el("span", { class: "note" }, [`${parent} ${bracketLabel(box, axes)}`]),
-        el(
-          "button",
-          {
-            class: "delete-bracket",
-            "data-glyph": name,
-            title: `Delete ${name}, its sources and its rule`,
-            disabled: !!refusal,
-            onclick: () => this.deleteBracket(parent, name),
-          },
-          ["Delete this bracket"]
-        ),
+        compatible
+          ? el(
+              "button",
+              {
+                class: "delete-bracket",
+                "data-glyph": name,
+                title: `Delete ${name}, its sources and its rule`,
+                disabled: !!refusal,
+                onclick: () => this.deleteBracket(parent, name),
+              },
+              ["Delete this bracket"]
+            )
+          : null,
       ]),
     ]);
     if (parentSkipped) {
@@ -1875,7 +1912,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
                 this.showProblem(overlap);
                 return;
               }
-              this.setRange(parent, name, newBox, axes);
+              this.setRange(parent, name, newBox, axes, compatible);
             },
           },
           ["Change the range"]
@@ -2668,7 +2705,22 @@ export class HiveGlyphsAppPanel extends HTMLElement {
 
   // The range of a bracket: a change of its glyph (its info), one undo on
   // the bracket; the server moves its pair into the rule of that range.
-  async setRange(parent, replacement, box, axes) {
+  // Without the option GlyphsApp-compatible (lot g3-s5), as in G2: the
+  // pair moves in the rules (a font setting); the server derives nothing.
+  async setRange(parent, replacement, box, axes, compatible = true) {
+    if (!compatible) {
+      const next = rulesWithRange(await this.rules(), parent, replacement, box, axes);
+      try {
+        await this.editFont(`range of ${replacement}`, "conditionalSubstitutions", (root) => {
+          root.conditionalSubstitutions.rules = next;
+        });
+      } catch (error) {
+        this.showProblem(`Not changed: ${error.message || error}`);
+      }
+      this.scheduleRender();
+      this.editor.canvasController?.requestUpdate();
+      return;
+    }
     const now = await this.glyph(replacement);
     if (isLocked(now)) return this.showProblem(`Not changed: ${replacement} is locked.`);
     await this.editGlyph(replacement, (glyph) => {
@@ -2685,6 +2737,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   // with the same guards, in one change it sends to every page.
   async makeItABracket(index, parent, target) {
     this.showProblem("");
+    if (this.compatible() === false) return this.showProblem(`Not made: ${NOT_COMPATIBLE}`);
     try {
       await this.fontController.font.hiveMakeItABracket(index, parent, target);
     } catch (error) {
@@ -2746,6 +2799,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   // (or the bracket in the list of glyphs not exported).
   async addBracket(parent, values) {
     this.showProblem("");
+    if (this.compatible() === false) return this.showProblem(`Not made: ${NOT_COMPATIBLE}`);
     const fc = this.fontController;
     const axes = designAxes(this.axes());
     const { box, problem } = rangeFrom(values, axes);
@@ -2789,6 +2843,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   // pair out of the rules, and it out of the list of glyphs not exported).
   async deleteBracket(parent, name) {
     this.showProblem("");
+    if (this.compatible() === false) return this.showProblem(`Not deleted: ${NOT_COMPATIBLE}`);
     const fc = this.fontController;
     if (!this.canChangeGlyphs(fc)) {
       return this.showProblem("Not deleted: this version of Fontra cannot delete a glyph from this panel.");
