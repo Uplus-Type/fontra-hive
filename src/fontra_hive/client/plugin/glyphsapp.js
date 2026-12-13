@@ -514,6 +514,14 @@ export function glyphsappCompatibleOf(customData, answer = null) {
   return typeof answer === "boolean" ? answer : null;
 }
 
+// The read-only line at the head of the panel.
+export function glyphsappCompatibleLine(on) {
+  if (on === null) return "";
+  return on
+    ? "GlyphsApp-compatible: on. A pair of a rule is a bracket, as in GlyphsApp. Changed in Project settings, by the project's admins."
+    : "GlyphsApp-compatible: off. Rules stay rules; brackets that came from a .glyphs keep their range. Changed in Project settings, by the project's admins.";
+}
+
 export const NOT_COMPATIBLE =
   "this project is not GlyphsApp-compatible: its rules stay rules. An admin of the project can turn GlyphsApp-compatible on in Project settings.";
 export const GLYPH_PROPERTY_FIELDS = [
@@ -1475,7 +1483,8 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     const content = name ? await this.glyphView(name) : await this.fontView();
     this.subjectElement.textContent = name ? `· ${name}` : "· font";
     this.problemElement.textContent = this.problem;
-    this.body.replaceChildren(...content);
+    const line = glyphsappCompatibleLine(this.compatible());
+    this.body.replaceChildren(line ? el("div", { class: "note compatible-line" }, [line]) : "", ...content);
   }
 
   refusalBadge(refusal) {

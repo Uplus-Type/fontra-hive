@@ -1581,6 +1581,11 @@ async function projectSection(projectId) {
     }
     if (writers?.defaultBranch) content.push(defaultBranchPanel(base, writers));
     if (writers) content.push(writersPanel(base, writers));
+    // GlyphsApp-compatible (lot g3-s5): the project's admins only.
+    if (admin && withFont) {
+      const compatible = await glyphsCompatiblePanel(project.id);
+      if (compatible) content.push(compatible);
+    }
     const presets = await projectPresetsPanel(project, withFont);
     if (presets) content.push(presets);
   }
@@ -1913,6 +1918,74 @@ function settingsPanel(panel, base, data, message, { title, note, fieldsets, ren
     ok,
     save ? el("div", { class: "row" }, [save]) : null,
   );
+}
+
+// --- GlyphsApp-compatible (lot g3-s5) --------------------------------------------------
+//
+// The project's option, kept in the font (every branch, glyphscompat.py):
+// the Fontra server reads it and writes it, for the project's admins only
+// (/api/hive/projects/<id>/glyphsapp-compatible). The panel is shown to them
+// only; the GlyphsApp panel of the editor says it to everyone.
+
+export const GLYPHSAPP_COMPATIBLE_NOTE =
+  "On: Hive follows GlyphsApp for the conditional substitutions. Each pair of a rule is a bracket " +
+  "layer (Add bracket layer and Make it a bracket in the editor's GlyphsApp panel), a bracket goes " +
+  "with rvrn, and a rule GlyphsApp cannot write as one bracket is refused. " +
+  "Off: rules stay rules, as in Fontra, and the rules are Font settings; the .glyphs download writes " +
+  "only the bracket layers that came from GlyphsApp. " +
+  "Turning it on or off changes nothing in the font: rules and brackets stay as they are.";
+
+export function glyphsCompatiblePath(projectId) {
+  return `/api/hive/projects/${encodeURIComponent(projectId)}/glyphsapp-compatible`;
+}
+
+async function glyphsCompatibleCall(path, body) {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "PUT",
+    credentials: "same-origin",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error((await response.text()) || `Error ${response.status}`);
+  return response.json();
+}
+
+export async function glyphsCompatiblePanel(projectId) {
+  const path = glyphsCompatiblePath(projectId);
+  let data = null;
+  try {
+    data = await glyphsCompatibleCall(path);
+  } catch (error) {
+    return null; // an older server, or none: nothing to show
+  }
+  if (!data?.mayChange) return null;
+  const panel = el("div", { class: "panel glyphsapp-compatible" });
+  const render = (data, message = "", problem = "") => {
+    const box = el("input", {
+      type: "checkbox",
+      class: "glyphsapp-compatible-box",
+      checked: !!data.on,
+      onchange: async (event) => {
+        box.disabled = true;
+        const on = event.target.checked;
+        try {
+          const answer = await glyphsCompatibleCall(path, { on });
+          render(answer, answer.changed?.length ? `Saved: ${on ? "on" : "off"} in every branch.` : "Saved.");
+        } catch (error) {
+          render(data, "", error.message);
+        }
+      },
+    });
+    panel.replaceChildren(
+      el("h3", { style: "margin-top:0" }, ["GlyphsApp-compatible"]),
+      el("label", { class: "row" }, [box, "GlyphsApp-compatible"]),
+      el("p", { class: "note" }, [GLYPHSAPP_COMPATIBLE_NOTE, " Only the project's admins change it."]),
+      el("div", { class: "error" }, [problem]),
+      el("div", { class: "ok" }, [message]),
+    );
+  };
+  render(data);
+  return panel;
 }
 
 // Who can edit the default branch directly: the others work on branches.
