@@ -2,13 +2,25 @@
 Chromium): the read-only line at the head of the GlyphsApp panel (against
 the fake editor of glyphsapp_bench.py), and the switch *GlyphsApp-compatible*
 of Project settings (client/account/home.js, against a mocked server), for
-the project's admins only, read and written by the server's route."""
+the project's admins only, read and written by the server's route.
+
+One Playwright per module, as the other browser tests of the repository
+(test_glyphs_brackets_js.py, test_g3s5_p2_panel_js.py): the panel's page and
+the browser of Project settings come from the same ``sync_playwright()``. A
+second one, opened while the first still runs (the fixture
+``browser_and_url`` of test_account_js.py next to the module's ``page``),
+fails on its set-up: "Playwright Sync API inside the asyncio loop" (lot
+g3-s5b)."""
 
 from __future__ import annotations
 
 import copy
+import functools
+import http.server
+import os
 import pathlib
 import sys
+import threading
 
 import pytest
 
@@ -17,7 +29,7 @@ playwright_sync = pytest.importorskip("playwright.sync_api")
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
 from glyphsapp_bench import DESIGNER, HIVETEST, MANAGER, browser_page, font_now, open_panel, settle  # noqa: E402
-from test_account_js import browser_and_url  # noqa: E402,F401
+from test_account_js import CHROMIUM, CLIENT_DIR  # noqa: E402
 from test_home_import_branch_js import settings  # noqa: E402
 from test_home_js import open_home  # noqa: E402
 
@@ -26,12 +38,40 @@ GLYPH = "com.fontrahive.glyphs.glyph"
 
 
 @pytest.fixture(scope="module")
-def page():
+def playwright():
+    """The module's one Playwright."""
     with playwright_sync.sync_playwright() as p:
-        browser, page = browser_page(p)
-        yield page
-        assert not page.errors, page.errors
+        yield p
+
+
+@pytest.fixture(scope="module")
+def page(playwright):
+    browser, page = browser_page(playwright)
+    yield page
+    assert not page.errors, page.errors
+    browser.close()
+
+
+@pytest.fixture(scope="module")
+def browser_and_url(playwright):
+    """As test_account_js.browser_and_url (a browser, and the client's
+    folder served), from the module's Playwright."""
+    handler = functools.partial(
+        http.server.SimpleHTTPRequestHandler, directory=os.fspath(CLIENT_DIR)
+    )
+    handler.log_message = lambda *args: None
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        options = {"executable_path": CHROMIUM} if os.path.exists(CHROMIUM) else {}
+        try:
+            browser = playwright.chromium.launch(**options)
+        except Exception as error:
+            pytest.skip(f"no Chromium for Playwright: {error}")
+        yield browser, f"http://127.0.0.1:{server.server_address[1]}"
         browser.close()
+    finally:
+        server.shutdown()
 
 
 PANEL = "hive-glyphsapp-panel"
