@@ -287,11 +287,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
         (``project=<name>@<branch>``; the default branch without one). True
         when it cannot be read: the server checks each edit anyway."""
         _, branch = splitProjectIdentifier(request.query.get("project", ""))
+        default = await self._defaultBranch(request, name)
         if "@" not in request.query.get("project", ""):
-            branch = await self._defaultBranch(request, name)
+            branch = default
         try:
             repoPath, _ = await self._project(request, name, "read")
-            on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch)
+            on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch, default)
         except Exception:
             return True
         return True if on is None else on
@@ -560,9 +561,10 @@ class DevHiveProjectManager(CommentRoutesMixin):
         repoPath, access = await self._project(request, name, "read")
         # The option GlyphsApp-compatible of the branch (lot g3-s5): the
         # pages show the GlyphsApp model only where it is on.
-        branch = request.query.get("branch") or await self._defaultBranch(request, name)
+        default = await self._defaultBranch(request, name)
+        branch = request.query.get("branch") or default
         try:
-            on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch)
+            on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch, default)
         except Exception:
             on = None
         if access is None:
@@ -729,7 +731,13 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 else None
             ),
             readOnly=readOnly,
-            defaultBranch=DEFAULT_BRANCH,
+            # The project's default branch, as the development file says it
+            # (the rule of the fallback of GlyphsApp-compatible reads it,
+            # lot g3-s5b).
+            defaultBranch=(
+                (self.directory.defaultBranch(name) if self.directory is not None else None)
+                or DEFAULT_BRANCH
+            ),
         )
 
     @staticmethod
@@ -797,8 +805,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
             if store.head(branch) is None:
                 store.close()
                 return None
-            if not (self.readOnly or readOnly or follows_remote(branch)):
-                _stampGlyphsCompatible(store, defaultBranch, self.author)
+            # Nothing is written for the option GlyphsApp-compatible at a
+            # loading (lot g3-s5b): a font that keeps none is read by the
+            # rule of the fallback (projectTemplate below).
             try:
                 return GitFontraBackend(
                     store,
@@ -861,6 +870,11 @@ class DevHiveProjectManager(CommentRoutesMixin):
             allConnectionsClosedCallback=closeFontHandler,
             accessForToken=accessForToken,
             branchRefusalFor=branchRefusalFor,
+            # The rule of the fallback of the option GlyphsApp-compatible
+            # (lot g3-s5b): the Glyphs source of the default branch.
+            projectTemplate=lambda: glyphscompat.project_template(
+                store, defaultBranch, backend.tree.commit_sha
+            ),
             # "File › Export as" lists these; Hive's page script turns the
             # choice into a download from /api/hive/projects/<id>/export.
             exportManager=self.makeExportManager(backend),
@@ -987,7 +1001,9 @@ class DevHiveProjectManager(CommentRoutesMixin):
         """The project's option GlyphsApp-compatible (lot g3-s5,
         :mod:`fontra_hive.glyphscompat`). ``GET`` (whoever may read the
         project): ``{on, branch, mayChange}``, as the default branch has it
-        (``?branch=``: that branch). ``PUT`` with ``{"on": true|false}``:
+        (``?branch=``: that branch); a font that keeps none is read by the
+        rule of the fallback (the default branch's Glyphs source), nothing
+        written (lot g3-s5b). ``PUT`` with ``{"on": true|false}``:
         the project's admins only (``administer``); written into every
         branch but those that follow the remote repository (Jérémie's answer
         of 13 December 2026, 11 h 18), one commit each, in the admin's
@@ -1025,7 +1041,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 if await self._setGlyphsCompatible(repoPath, branch, on, author):
                     changed.append(branch)
         branch = request.query.get("branch") or default
-        on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch)
+        on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch, default)
         if on is None:
             raise web.HTTPNotFound(text=f"No branch {branch!r}.")
         body: dict[str, Any] = {"on": on, "branch": branch, "mayChange": mayChange}
@@ -4446,12 +4462,14 @@ def _branchesOf(repoPath) -> list[str]:
         store.close()
 
 
-def _glyphsCompatibleAt(repoPath, branch: str) -> bool | None:
+def _glyphsCompatibleAt(repoPath, branch: str, default: str) -> bool | None:
     """The option GlyphsApp-compatible at the head of ``branch`` (None: no
-    such branch). For a thread."""
+    such branch): as its font keeps it, else by the rule of the fallback,
+    read on the default branch ``default`` (lot g3-s5b). For a thread;
+    nothing written."""
     store = GitRepoStore.open(repoPath)
     try:
-        return glyphscompat.on_at_branch(store, branch)
+        return glyphscompat.on_at_branch(store, branch, default)
     finally:
         store.close()
 
@@ -4470,54 +4488,6 @@ def _fontDataAtHead(repoPath, branch: str):
             return None
     finally:
         store.close()
-
-
-def _stampGlyphsCompatible(store, default: str, author) -> None:
-    """The option GlyphsApp-compatible set once in a project that keeps none,
-    as one of its branches is first loaded (lot g3-s5): on when its default
-    branch has the Glyphs source of an import, off otherwise; written into
-    every branch that keeps none (but those that follow the remote
-    repository), so that the branches never differ by it (a merge would
-    show it). One commit per branch, by the server; a branch that moved
-    meanwhile is left for the next loading."""
-    try:
-        branches = [b for b in store.branches() if not follows_remote(b)]
-        heads = {b: store.head(b) for b in branches}
-        missing = [b for b in branches if heads[b] is not None and _keptGlyphsCompatible(store, heads[b]) is None]
-        if not missing:
-            return
-        source = default if store.head(default) is not None else missing[0]
-        on = bool(glyphscompat.on_at_branch(store, source))
-        message = f"GlyphsApp-compatible: {glyphscompat.words(on)}\n\n" + (
-            "Set once: the project comes from a .glyphs."
-            if on
-            else "Set once: the project does not come from a .glyphs."
-        )
-        for branch in missing:
-            try:
-                data = store.read_file(heads[branch], glyphscompat.FONT_DATA)
-            except KeyError:
-                continue
-            try:
-                store.commit(
-                    {glyphscompat.FONT_DATA: glyphscompat.font_data_with(data, on)},
-                    branch=branch,
-                    message=message,
-                    author=author or SERVER_SIGNATURE,
-                    expected_head=heads[branch],
-                )
-            except RefMovedError:
-                pass
-    except Exception:
-        logger.exception("GlyphsApp-compatible: could not set it")
-
-
-def _keptGlyphsCompatible(store, head):
-    """The option as a commit keeps it (False when unreadable: nothing set)."""
-    try:
-        return glyphscompat.kept_at(store, head)
-    except Exception:
-        return False  # unreadable: nothing set
 
 
 def _refuseFollowsRemote(branch: str) -> None:

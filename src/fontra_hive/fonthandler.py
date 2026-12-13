@@ -154,6 +154,11 @@ class HiveFontHandler(FontHandler):
     # the default branch without "editdefault", a branch kept to some people
     # (fontra_hive.branchaccess). Called at each edit: must be cheap.
     branchRefusalFor: Callable[[Access], str | None] | None = None
+    # The rule of the fallback of the option GlyphsApp-compatible (lot
+    # g3-s5b): whether the project's default branch has the Glyphs source
+    # of an import. None: the version the backend holds is read (a font
+    # alone: tools, tests).
+    projectTemplate: Callable[[], bool] | None = None
 
     def _editSection(self) -> asyncio.Lock:
         """One critical section per font (audit G3R-3): a final edit is
@@ -259,12 +264,14 @@ class HiveFontHandler(FontHandler):
 
     async def _glyphsCompatible(self) -> bool:
         """The project's option GlyphsApp-compatible (lot g3-s5): as the
-        font keeps it, else whether its version has the Glyphs source of an
-        import (:func:`fontra_hive.glyphscompat.is_on`)."""
+        font keeps it, else the rule of the fallback, whether the project's
+        default branch has the Glyphs source of an import (lot g3-s5b;
+        :func:`fontra_hive.glyphscompat.is_on`). Nothing is written."""
         customData = await self.getData("customData") or {}
-        return glyphscompat.is_on(
-            dict(customData), lambda: glyphscompat.backend_has_template(self.backend)
+        fallback = self.projectTemplate or (
+            lambda: glyphscompat.backend_has_template(self.backend)
         )
+        return glyphscompat.is_on(dict(customData), fallback)
 
     async def _checkOption(self, change) -> None:
         """The option is changed in Project settings, by the project's

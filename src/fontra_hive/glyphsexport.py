@@ -2226,13 +2226,17 @@ async def export(
     out: pathlib.Path,
     *,
     force: bool = False,
+    compatibleFallback: bool | None = None,
 ) -> ExportReport:
     """Write the font of ``package`` (a ``.fontra`` folder) into a copy of
     ``template`` (a ``.glyphs`` file or a ``.glyphspackage`` folder) at
     ``out`` (same kind). ``force``: write every glyph, the kerning and the
     features, even unchanged (for the tests: the result must be the same).
     ``template`` None: into a skeleton built from the package's settings
-    (``out`` is then a ``.glyphs``).
+    (``out`` is then a ``.glyphs``). ``compatibleFallback``: the project's
+    option GlyphsApp-compatible when the font keeps none, by the rule of
+    the fallback (lot g3-s5b: whether the project's default branch has its
+    Glyphs source); None: whether this font has one (a font alone).
 
     The template's feature code is checked first, read as data
     (:func:`fontra_hive.glyphsfeatures.check_glyphs_file`): fontra-glyphs
@@ -2429,8 +2433,11 @@ async def export(
         )
         problems += glyphssettings.made_by_the_export(fontCustom, sourceSources)
         # The project's option GlyphsApp-compatible (lot g3-s5): as the font
-        # keeps it, else whether it has its Glyphs source.
-        compatible = glyphscompat.is_on(fontCustom, not skeleton)
+        # keeps it, else the rule of the fallback (lot g3-s5b: the default
+        # branch's Glyphs source, as the caller read it; else this font's).
+        compatible = glyphscompat.is_on(
+            fontCustom, (not skeleton) if compatibleFallback is None else compatibleFallback
+        )
         problems += hand_rules_said(model.rules, sourceMap, compatible)
         # A replacement is believed only when it is what the pass made and
         # sends its layers to free places of its parent (accept_replacements):

@@ -5,8 +5,10 @@ custom data (``com.fontrahive.glyphsappCompatible``, Jérémie's decisions of
 - off by default; on for a project made by the import of a ``.glyphs``; an
   import into a project (a new branch, the default branch) keeps the
   project's;
-- set once at the first loading of a branch that keeps none: on with the
-  Glyphs source of an import (``hive/glyphs/``), off otherwise;
+- a font that keeps none is read by the rule of the fallback (on with the
+  Glyphs source of an import on the default branch, ``hive/glyphs/``; off
+  otherwise), and nothing is written for it, not at its first loading
+  either (lot g3-s5b: tests/test_g3s5b_nothing_written.py);
 - changed by the project's admins only, by a route of the server, in every
   branch but ``upstream/…`` (Jérémie's answer of 13 December 2026, 11 h 18);
   a change of the font that writes it is refused for everyone; a *Restore*
@@ -97,7 +99,7 @@ def test_a_change_that_writes_the_option_is_seen():
     assert not gc.written({"p": ["glyphs", "A"], "f": "=", "a": ["name", "A"]}, before)
 
 
-# --- a project: the first loading, the route, the guard -------------------------
+# --- a project: the route, the guard --------------------------------------------
 
 
 @pytest.fixture
@@ -165,53 +167,6 @@ async def answer(manager, request):
     except web.HTTPException as error:
         return error.status, error.text
     return response.status, json.loads(response.body)
-
-
-def test_a_project_from_before_the_option_has_it_set_once_at_its_first_loading(tmp_path, fixture_fontra, directory):
-    """No Glyphs source: off, set once, in a commit of its own on each
-    branch; a second loading sets nothing; upstream/… is never written."""
-    manager = project(tmp_path, fixture_fontra, directory)
-    before = heads(manager)
-
-    async def go():
-        handler = await manager.getRemoteSubject("Mutator", token_for("ana"))
-        await handler.finishWriting()
-        await manager.aclose()
-
-    run(go())
-    assert option_at(manager, "main") is False
-    assert message_at(manager, "main").startswith("GlyphsApp-compatible: off")
-    once = heads(manager)
-    # Every branch at once (but upstream/…): they never differ by it.
-    assert once["main"] != before["main"] and once["draft"] != before["draft"]
-    assert option_at(manager, "draft") is False
-    assert once["upstream/main"] == before["upstream/main"]
-    manager2 = DevHiveProjectManager(manager.rootPath, directory=directory, commitDelay=0.05)
-
-    async def again():
-        await manager2.getRemoteSubject("Mutator", token_for("ana"))
-        await manager2.getRemoteSubject("Mutator@upstream/main", token_for("ana"))
-        await manager2.aclose()
-
-    run(again())
-    assert heads(manager2) == once  # nothing set again, upstream/… untouched
-    assert option_at(manager2, "upstream/main") is None
-
-
-def test_with_the_glyphs_source_of_an_import_it_is_set_on(tmp_path, directory):
-    from test_glyphs_export import imported
-
-    package = imported(tmp_path / "hivetest")
-    assert gc.package_on(package) is True
-    manager = project(tmp_path, package, directory, branches=())
-
-    async def go():
-        await manager.getRemoteSubject("Mutator", token_for("ana"))
-        await manager.aclose()
-
-    run(go())
-    assert option_at(manager, "main") is True
-    assert "comes from a .glyphs" in message_at(manager, "main")
 
 
 def test_only_the_admins_change_it_in_every_branch(tmp_path, fixture_fontra, directory):
@@ -358,6 +313,9 @@ def test_an_import_makes_the_project_with_it_and_an_import_into_it_keeps_it(tmp_
 
 
 def test_a_project_started_empty_is_off(tmp_path):
+    """Off by the rule of the fallback (no Glyphs source); nothing written
+    (lot g3-s5b: only an admin's PUT and the import that makes a project
+    write it)."""
     from test_import_limits import FakeApi, make_manager
 
     manager = make_manager(tmp_path, FakeApi())
@@ -365,7 +323,8 @@ def test_a_project_started_empty_is_off(tmp_path):
     path = manager._ensureRepo(access)
     store = GitRepoStore.open(path)
     try:
-        assert gc.kept_at(store, store.head("main")) is False
+        assert gc.kept_at(store, store.head("main")) is None
+        assert gc.on_at_branch(store, "main", "main") is False
     finally:
         store.close()
 

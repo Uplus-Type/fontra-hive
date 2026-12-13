@@ -196,12 +196,13 @@ def _importChanges(path, branch: str, files: dict[str, bytes]):
         store.close()
 
 
-def _glyphsCompatibleOfBranch(path, branch: str) -> bool:
-    """The option GlyphsApp-compatible of a project, as ``branch`` has it
-    (off for a project without that branch). For a thread."""
+def _glyphsCompatibleKeptBy(path, branch: str) -> bool | None:
+    """The option GlyphsApp-compatible as the font of ``branch`` keeps it
+    (None: it keeps none, or no such branch). For a thread."""
     store = GitRepoStore.open(path)
     try:
-        return bool(glyphscompat.on_at_branch(store, branch))
+        head = store.head(branch)
+        return None if head is None else glyphscompat.kept_at(store, head)
     finally:
         store.close()
 
@@ -450,8 +451,10 @@ class HiveProjectManager(DevHiveProjectManager):
             if font is None:
                 font = pathlib.Path(tmp) / "font.fontra"
                 importer.newFont(font)
-                # A font born in Hive: not GlyphsApp-compatible (lot g3-s5).
-                glyphscompat.stamp_package(font, False)
+                # A font born in Hive keeps no option GlyphsApp-compatible:
+                # off by the rule of the fallback (no Glyphs source), and
+                # written only by an admin's PUT or by the import that
+                # makes a project (lot g3-s5b).
             building = pathlib.Path(tmp) / projectAccess.repo
             store = GitRepoStore.create(building)
             try:
@@ -834,17 +837,18 @@ class HiveProjectManager(DevHiveProjectManager):
             author = projectAccess.access.user.signature
             path = self._repoPathFor(projectAccess)
             branch = _newBranchOf(request)
-            # GlyphsApp-compatible (lot g3-s5): a project made by the import
-            # of a .glyphs has it; an import into a project (a new branch,
-            # the default branch) keeps the project's, as its default branch
-            # has it.
+            # GlyphsApp-compatible (lot g3-s5, g3-s5b): a project made by
+            # the import of a .glyphs has it; an import into a project (a
+            # new branch, the default branch) keeps the project's as its
+            # default branch keeps it, and writes nothing for a project
+            # that keeps none (the rule of the fallback reads it).
             if path.is_dir():
                 on = await asyncio.to_thread(
-                    _glyphsCompatibleOfBranch, path, projectAccess.defaultBranch
+                    _glyphsCompatibleKeptBy, path, projectAccess.defaultBranch
                 )
             else:
                 on = await asyncio.to_thread(glyphscompat.package_on, font)
-            await asyncio.to_thread(glyphscompat.stamp_package, font, bool(on))
+            await asyncio.to_thread(glyphscompat.stamp_package, font, on)
             if branch is not None:
                 if not path.is_dir():
                     raise web.HTTPNotFound(

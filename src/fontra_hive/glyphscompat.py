@@ -18,12 +18,14 @@ export and a deployment without hive-api:
 - off by default; on when a project is made by the import of a ``.glyphs``
   (or ``.glyphspackage``); an import into an existing project (a branch, the
   default branch) keeps the project's;
-- a project from before the option has it set once, when one of its
-  branches is first loaded: on when its default branch has the Glyphs
-  source of an import (``hive/glyphs/``), off otherwise, written into every
-  branch (``projectmanager._stampGlyphsCompatible``). Until then, and on a
-  branch only the pull writes (``upstream/…``), the same rule is read
-  (:func:`is_on`);
+- a font that keeps none (a project from before the option, a branch
+  only the pull writes, ``upstream/…``) is read by the rule of the
+  fallback: on when the project's **default branch** has the Glyphs source
+  of an import (``hive/glyphs/``) at its head, off otherwise
+  (:func:`on_at`, :func:`project_template`). Nothing is written for it,
+  ever: not at its first loading, nor anywhere else (Jérémie's decision of
+  13 December 2026, lot g3-s5b). The option is written only by an admin's
+  ``PUT`` and by the import that makes a project;
 - only the project's admins change it, in *Project settings*, by a route of
   the server that checks it (``/api/hive/projects/<name>/glyphsapp-compatible``),
   written into every branch but those that follow the remote repository
@@ -127,19 +129,33 @@ def kept_at(store, commit: str) -> bool | None:
     return kept(custom_data_of(data))
 
 
-def on_at(store, commit: str) -> bool:
-    """The option of the font at ``commit``."""
+def project_template(store, default: str | None, commit: str | None = None) -> bool:
+    """The rule of the fallback (lot g3-s5b): whether the head of the
+    project's default branch ``default`` has the Glyphs source of an import.
+    Without that branch (none given, or not there), the version ``commit``
+    itself is read (False without one either)."""
+    head = store.head(default) if default else None
+    if head is None:
+        head = commit
+    return head is not None and store.glyphs_template(head) is not None
+
+
+def on_at(store, commit: str, default: str | None = None) -> bool:
+    """The option of the font at ``commit``: as it keeps it, else the rule
+    of the fallback, read on the project's default branch ``default``."""
     try:
         data = store.read_file(commit, FONT_DATA)
     except KeyError:
         data = None
-    return is_on(custom_data_of(data), lambda: store.glyphs_template(commit) is not None)
+    return is_on(custom_data_of(data), lambda: project_template(store, default, commit))
 
 
-def on_at_branch(store, branch: str) -> bool | None:
-    """The option at the head of ``branch`` (None: no such branch)."""
+def on_at_branch(store, branch: str, default: str | None = None) -> bool | None:
+    """The option at the head of ``branch`` (None: no such branch), the
+    rule of the fallback read on ``default`` (the project's default
+    branch; ``branch`` itself when not given)."""
     head = store.head(branch)
-    return None if head is None else on_at(store, head)
+    return None if head is None else on_at(store, head, default or branch)
 
 
 def kept_as_head(changes: dict, headData: bytes | None) -> dict:
@@ -175,19 +191,23 @@ def package_on(package) -> bool:
     return is_on(custom_data_of(data), lambda: package_template(package))
 
 
-def stamp_package(package, value: bool) -> None:
-    """Set the option in a package's ``font-data.json`` (blocking)."""
+def stamp_package(package, value: bool | None) -> None:
+    """Set the option in a package's ``font-data.json`` (blocking); None:
+    taken out (an import into a project that keeps none: nothing is
+    written for it, lot g3-s5b)."""
     path = pathlib.Path(package) / FONT_DATA
     data = path.read_bytes() if path.is_file() else None
-    if kept(custom_data_of(data)) == bool(value) and data is not None:
+    want = None if value is None else bool(value)
+    if kept(custom_data_of(data)) == want and (data is not None or want is None):
         return
-    path.write_bytes(font_data_with(data, bool(value)))
+    path.write_bytes(font_data_with(data, want))
 
 
 def backend_has_template(backend) -> bool:
     """Whether the version a backend holds has the Glyphs source of an
     import: Hive's git backend (its branch's head), or a ``.fontra`` package
-    on disk (tools, tests)."""
+    on disk (tools, tests). The server reads the project's default branch
+    instead (:func:`project_template`); this is for a font alone."""
     store, tree = getattr(backend, "store", None), getattr(backend, "tree", None)
     if store is not None and tree is not None and hasattr(store, "glyphs_template"):
         return store.glyphs_template(tree.commit_sha) is not None

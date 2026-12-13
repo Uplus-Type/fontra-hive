@@ -362,7 +362,10 @@ async def _fontc_input(source: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
 
 
 async def _glyphs_input(
-    source: pathlib.Path, out: pathlib.Path, stem: str
+    source: pathlib.Path,
+    out: pathlib.Path,
+    stem: str,
+    compatibleFallback: bool | None = None,
 ) -> pathlib.Path | None:
     """What fontc is given for a version that has its Glyphs source (the
     template under ``hive/glyphs/``): the font written into it
@@ -387,7 +390,9 @@ async def _glyphs_input(
     out.mkdir(parents=True, exist_ok=True)
     suffix = ".glyphspackage" if template.suffix.lower() == ".glyphspackage" else ".glyphs"
     written = out / f"{safe_stem(stem)}{suffix}"
-    report = await glyphsexport.export(source, template, written)
+    report = await glyphsexport.export(
+        source, template, written, compatibleFallback=compatibleFallback
+    )
     glyphsfeatures.check_glyphs_file(written)
     logger.info("fontc reads the Glyphs source: %s", report.summary())
     return written
@@ -519,6 +524,7 @@ async def _build_font(
     stem: str,
     format: str,
     progress=None,
+    compatibleFallback: bool | None = None,
 ) -> pathlib.Path:
     """``otf`` or ``ttf`` in ``out`` (``woff2`` starts from the ``ttf``). A
     TrueType font is made by fontc, then by fontmake if fontc cannot; an
@@ -534,7 +540,9 @@ async def _build_font(
         for way in ("glyphs", "fontra"):
             try:
                 if way == "glyphs":
-                    given = await _glyphs_input(source, out / "glyphs", stem)
+                    given = await _glyphs_input(
+                        source, out / "glyphs", stem, compatibleFallback
+                    )
                     if given is None:
                         continue
                 else:
@@ -601,10 +609,14 @@ async def build(
     stem: str,
     format: str,
     progress=None,
+    *,
+    compatibleFallback: bool | None = None,
 ) -> pathlib.Path:
     """``source``: a ``.fontra`` folder. Returns the file to download, in
     ``work``. ``progress``: called with one dict per build event (see
-    :func:`_announce`) while a font is built. The sources as ``designspace``
+    :func:`_announce`) while a font is built. ``compatibleFallback``: the
+    project's option GlyphsApp-compatible when the font keeps none (lot
+    g3-s5b, :func:`fontra_hive.glyphsexport.export`). The sources as ``designspace``
     of a font without axes and with a single source are its UFO alone, in
     ``<stem>-ufo.zip``."""
     out = work / "out"
@@ -628,16 +640,16 @@ async def build(
             result = work / download_name(stem, format)
             _zip(designspace, result, *ufos)
     elif format == "glyphs":
-        result = await _build_glyphs(source, work, out, stem, progress)
+        result = await _build_glyphs(source, work, out, stem, progress, compatibleFallback)
     elif format in ("otf", "ttf"):
         result = work / download_name(stem, format)
-        built = await _build_font(source, out, stem, format, progress)
+        built = await _build_font(source, out, stem, format, progress, compatibleFallback)
         shutil.move(built, result)
     elif format == "woff2":
         from fontTools.ttLib import woff2
 
         result = work / download_name(stem, format)
-        ttf = await _build_font(source, out, stem, format, progress)
+        ttf = await _build_font(source, out, stem, format, progress, compatibleFallback)
         woff2.compress(str(ttf), str(result))
     else:
         raise ValueError(f"unknown format {format!r}")
@@ -898,7 +910,12 @@ async def instantiated(source: pathlib.Path, location: dict, destination: pathli
     return destination
 
 
-async def _write_glyphs(package: pathlib.Path, folder: pathlib.Path, stem: str):
+async def _write_glyphs(
+    package: pathlib.Path,
+    folder: pathlib.Path,
+    stem: str,
+    compatibleFallback: bool | None = None,
+):
     """The font of ``package`` as a Glyphs source in ``folder``: written
     into its template (``<stem>.glyphs`` or ``<stem>.glyphspackage``), or
     into a skeleton (``<stem>.glyphs``). Returns ``(path, report)``."""
@@ -910,7 +927,9 @@ async def _write_glyphs(package: pathlib.Path, folder: pathlib.Path, stem: str):
         written = folder / f"{stem}.glyphspackage"
     else:
         written = folder / f"{stem}.glyphs"
-    report = await glyphsexport.export(package, template, written)
+    report = await glyphsexport.export(
+        package, template, written, compatibleFallback=compatibleFallback
+    )
     return written, report
 
 
@@ -920,6 +939,7 @@ async def _build_glyphs(
     out: pathlib.Path,
     stem: str,
     progress=None,
+    compatibleFallback: bool | None = None,
 ) -> pathlib.Path:
     """The font as a Glyphs source: written into the template the package
     holds (``<stem>.glyphs``, or ``<stem>.glyphspackage.zip``), or into a
@@ -931,6 +951,8 @@ async def _build_glyphs(
     from fontra.backends import getFileSystemBackend
 
     _announce(progress, stage="build", engine="glyphs")
+    # Given only when the caller read one (lot g3-s5b).
+    fallback = {} if compatibleFallback is None else {"compatibleFallback": compatibleFallback}
     backend = getFileSystemBackend(source)
     try:
         axes = (await backend.getAxes()).axes
@@ -945,7 +967,7 @@ async def _build_glyphs(
             name = combination_stem(stem, combination, single)
             package = await instantiated(source, combination, out / "discrete" / f"{name}.fontra")
             try:
-                written, report = await _write_glyphs(package, out / "glyphs", name)
+                written, report = await _write_glyphs(package, out / "glyphs", name, **fallback)
             finally:
                 # Each copy is a whole package, template included: gone
                 # once its file is written, not at the end (audit G2-1).
@@ -961,7 +983,7 @@ async def _build_glyphs(
             + reports[0].summary()[len("Glyphs: ") :]
         )
     else:
-        written, report = await _write_glyphs(source, out / "glyphs", stem)
+        written, report = await _write_glyphs(source, out / "glyphs", stem, **fallback)
         if written.suffix.lower() == ".glyphspackage":
             result = work / download_name(stem, "glyphs", package=True)
             _zip(written, result)

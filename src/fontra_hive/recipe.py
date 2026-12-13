@@ -809,7 +809,12 @@ class HiveArtifact:
             source = work / "source" / f"{stem}.fontra"
             await self._writeSource(source, continueOnError)
             result = await export.build(
-                source, work, stem, self.format, context.notify
+                source,
+                work,
+                stem,
+                self.format,
+                context.notify,
+                compatibleFallback=_compatibleFallback(self.input),
             )
             # The sources of a font without axes are its UFO alone, named so.
             if result.name != fileName:
@@ -837,6 +842,19 @@ class HiveArtifact:
         output = FontraBackend.createFromPath(path)
         async with aclosing(output):
             await copyFont(self.input, output, continueOnError=continueOnError)
+
+
+def _compatibleFallback(backend: ReadableFontBackend) -> bool | None:
+    """The rule of the fallback of the option GlyphsApp-compatible for a
+    project read by ``hive-read`` alone (lot g3-s5b): whether the project's
+    default branch has the Glyphs source of an import. None for anything
+    else (the export reads the font's own)."""
+    from . import glyphscompat
+
+    stored = _storedBackend(backend)
+    if stored is None:
+        return None
+    return glyphscompat.project_template(stored.store, stored.branch, stored.fixed_commit)
 
 
 def _storedBackend(backend: ReadableFontBackend) -> GitFontraBackend | None:

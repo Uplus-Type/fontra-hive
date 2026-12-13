@@ -56,10 +56,12 @@ def fontra_without_axes(tmp_path, fixture_fontra):
 
 def as_imported(package) -> pathlib.Path:
     """A package as Hive's import makes it now (lot g3-s5): with the option
-    GlyphsApp-compatible set, as the import sets it (on with the Glyphs
-    source of a .glyphs, off otherwise), so that the first loading of its
-    branch has nothing to set (no commit of the server). A package of
-    ``tests/data`` is never written: a copy is made aside."""
+    GlyphsApp-compatible set, as the import that makes a project sets it (on
+    with the Glyphs source of a .glyphs, off otherwise). Since lot g3-s5b a
+    project that keeps none gets no commit for it either (the rule of the
+    fallback reads it): the benches keep the pose because they imitate a
+    project made by the import. A package of ``tests/data`` is never
+    written: a copy is made aside."""
     import tempfile
 
     from fontra_hive import glyphscompat
