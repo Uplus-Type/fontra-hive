@@ -282,20 +282,23 @@ class DevHiveProjectManager(CommentRoutesMixin):
             return None
         return self.accessFor(await self.authorize(request), name)
 
-    async def _glyphsCompatibleOfView(self, request: web.Request, name: str) -> bool:
+    async def _glyphsCompatibleOfView(self, request: web.Request, name: str) -> bool | None:
         """The option GlyphsApp-compatible of the branch a view page opens
-        (``project=<name>@<branch>``; the default branch without one). True
-        when it cannot be read: the server checks each edit anyway."""
+        (``project=<name>@<branch>``; the default branch without one). None
+        when the branch is not there or cannot be read (note of § 4 of
+        g3-reverif4): the page opens as for a project without the option,
+        and the server checks each edit anyway."""
         _, branch = splitProjectIdentifier(request.query.get("project", ""))
-        default = await self._defaultBranch(request, name)
         if "@" not in request.query.get("project", ""):
-            branch = default
+            branch = None
         try:
+            default = await self._defaultBranch(request, name)
             repoPath, _ = await self._project(request, name, "read")
-            on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch, default)
+            return await asyncio.to_thread(
+                _glyphsCompatibleAt, repoPath, branch or default, default
+            )
         except Exception:
-            return True
-        return True if on is None else on
+            return None
 
     async def _mayOpen(self, request: web.Request, name: str) -> bool:
         """Whether the requester may read a project, for its pages (always,
@@ -427,7 +430,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 access is not None
                 and access.can("edit")
                 and not access.can("fontsettings")
-                and not await self._glyphsCompatibleOfView(request, name)
+                and await self._glyphsCompatibleOfView(request, name) is not True
             ):
                 raise web.HTTPFound(str(request.rel_url.update_query({"read-only": "true"})))
         try:
