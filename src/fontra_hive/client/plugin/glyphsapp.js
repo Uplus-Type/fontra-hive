@@ -563,6 +563,32 @@ export function glyphPropertiesWith(properties, key, text) {
   return next;
 }
 
+// What GlyphsApp deduces of a glyph from its name and its Unicode (glyphsLib's
+// glyphdata, the server's glyph-deduced route, glyphdeduced.py): shown in grey
+// in the empty fields (lot g3-s5, point 4). The deduced value of a field.
+export function deducedText(deduced, key) {
+  const value = deduced?.[key];
+  return typeof value === "string" ? value : "";
+}
+
+// The code points of a glyph as the route reads them ("0041,0061").
+export function unicodesParameter(codePoints) {
+  return (codePoints || [])
+    .filter((c) => Number.isInteger(c) && c >= 0)
+    .map((c) => c.toString(16).toUpperCase().padStart(4, "0"))
+    .join(",");
+}
+
+// As glyphPropertiesWith, but a value typed into an empty field that is what
+// GlyphsApp deduces writes nothing: nothing is written until another value
+// is typed (lot g3-s5, point 4).
+export function glyphPropertiesWithDeduced(properties, key, text, deduced) {
+  const absent = !(properties && key in properties && properties[key] !== null);
+  const typed = String(text ?? "").trim();
+  if (absent && typed && typed === deducedText(deduced, key)) return undefined;
+  return glyphPropertiesWith(properties, key, text);
+}
+
 // --- a component's alignment and attachment anchor (g3-s4, decision e) ------------
 // fontra-glyphs' keys of a component's customData: -1 is GlyphsApp's
 // automatic alignment turned off; 0 (or none) automatic; 1 forced.
@@ -1281,6 +1307,8 @@ const STYLES = `
   .component-row input.component-anchor { flex: 1; }
   .glyph-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0.3em 0.5em; }
   .glyph-field { display: grid; gap: 0.1em; font-size: 0.85em; }
+  .glyph-property::placeholder { color: var(--hive-glyphsapp-muted); }
+  select.glyph-property.deduced, option.deduced { color: var(--hive-glyphsapp-muted); }
   .glyph-field:has(textarea), .glyph-field:has(.property-tags) { grid-column: 1 / span 2; }
   button[disabled], input[disabled], select[disabled], textarea[disabled] { opacity: 0.55; }
 `;
@@ -1333,6 +1361,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.preview = null; // the whole-font preview: {loading} | {answer}
     this.parameterScope = "font"; // the custom parameters shown: the font's, or a master's (its source id)
     this.compatibleAnswer = null; // GlyphsApp-compatible as the access route said it (lot g3-s5)
+    this.deducedCache = new Map(); // "name|unicodes" -> what GlyphsApp deduces (null: being asked)
 
     const shadow = this.attachShadow({ mode: "open" });
     shadow.append(el("style", {}, [STYLES]));
@@ -1623,25 +1652,58 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     return parts;
   }
 
+  // What GlyphsApp deduces of ``name`` (lot g3-s5, point 4): from the
+  // cache, else asked of the server once (the panel is drawn again then).
+  deducedOf(name) {
+    const unicodes = unicodesParameter(this.fontController?.glyphMap?.[name]);
+    const key = `${name}|${unicodes}`;
+    if (this.deducedCache.has(key)) return this.deducedCache.get(key);
+    if (this.deducedCache.size > 2000) this.deducedCache.clear();
+    this.deducedCache.set(key, null);
+    (async () => {
+      let found = {};
+      try {
+        const url = this.apiURL("glyph-deduced");
+        url.searchParams.set("name", name);
+        url.searchParams.set("unicodes", unicodes);
+        const response = await fetch(url);
+        found = response.ok ? (await response.json()).deduced || {} : {};
+      } catch (error) {
+        found = {};
+      }
+      this.deducedCache.set(key, found);
+      this.scheduleRender();
+    })();
+    return null;
+  }
+
   glyphPropertiesSection(name, glyph) {
     const refusal = glyphRefusal(this.capabilities);
     const locked = isLocked(glyph);
     const properties = glyph.customData?.[GLYPH_PROPERTIES] || {};
     const off = !!refusal || locked;
+    const deduced = this.deducedOf(name) || {};
     const fields = GLYPH_PROPERTY_FIELDS.map((field) => {
       const value = glyphPropertyText(properties, field.key);
+      const grey = deducedText(deduced, field.key);
       const common = {
-        class: `glyph-property property-${field.key}`,
+        class: `glyph-property property-${field.key}${!value && grey ? " deduced" : ""}`,
         "data-key": field.key,
         disabled: off,
         "aria-label": field.label,
-        onchange: (event) => this.setGlyphProperty(name, field.key, event.target.value),
+        onchange: (event) => this.setGlyphProperty(name, field.key, event.target.value, deduced),
       };
       let input;
       if (field.kind === "choice") {
         const known = field.choices.some(([v]) => v === value);
+        // The empty choice says, in grey, what GlyphsApp deduces.
+        const greyLabel = grey ? field.choices.find(([v]) => v === grey)?.[1] || grey : "";
         input = el("select", common, [
-          ...field.choices.map(([v, label]) => el("option", { value: v, selected: v === value }, [label])),
+          ...field.choices.map(([v, label]) =>
+            el("option", { value: v, selected: v === value, ...(v === "" && greyLabel ? { class: "deduced" } : {}) }, [
+              v === "" && greyLabel ? greyLabel : label,
+            ])
+          ),
           known ? null : el("option", { value, selected: true }, [value]),
         ]);
       } else if (field.kind === "long") {
@@ -1649,7 +1711,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
         input.value = value;
       } else {
         const list = field.suggestions ? `hive-glyphs-${field.key}` : null;
-        input = el("input", { ...common, type: "text", value, spellcheck: "false", placeholder: field.kind === "tags" ? "tag, tag" : "", ...(list ? { list } : {}) });
+        input = el("input", { ...common, type: "text", value, spellcheck: "false", placeholder: field.kind === "tags" ? "tag, tag" : grey, ...(list ? { list } : {}) });
       }
       const datalist = field.suggestions
         ? el("datalist", { id: `hive-glyphs-${field.key}` }, field.suggestions.map((v) => el("option", { value: v })))
@@ -1661,16 +1723,18 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       el("div", { class: "glyph-fields" }, fields),
       locked
         ? el("div", { class: "note locked" }, [`${name} is locked (Fontra's lock): written locked = 1 in the .glyphs. Unlock it to change its properties.`])
-        : el("div", { class: "note" }, ["Empty: as GlyphsApp makes it from the name."]),
+        : el("div", { class: "note" }, [
+            "In grey: what GlyphsApp makes of the name and the Unicode. Nothing is written until you type another value.",
+          ]),
       this.refusalBadge(refusal),
     ]);
   }
 
   // One property of the glyph: one change, one undo (edit).
-  async setGlyphProperty(name, key, text) {
+  async setGlyphProperty(name, key, text, deduced = null) {
     const now = await this.glyph(name);
     if (isLocked(now)) return this.showProblem(`Not changed: ${name} is locked.`);
-    const next = glyphPropertiesWith(now?.customData?.[GLYPH_PROPERTIES], key, text);
+    const next = glyphPropertiesWithDeduced(now?.customData?.[GLYPH_PROPERTIES], key, text, deduced);
     if (next === undefined) return;
     await this.editGlyph(name, (glyph) => {
       glyph.customData ??= {};

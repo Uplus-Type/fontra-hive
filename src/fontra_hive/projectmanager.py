@@ -953,6 +953,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 "/api/hive/projects/{name}/glyphsapp-compatible",
                 self.glyphsCompatibleHandler,
             ),
+            web.get("/api/hive/projects/{name}/glyph-deduced", self.glyphDeducedHandler),
             web.get("/api/hive/projects/{name}/metrics", self.metricsHandler),
             web.post(
                 "/api/hive/projects/{name}/metrics/update", self.metricsUpdateHandler
@@ -1031,6 +1032,20 @@ class DevHiveProjectManager(CommentRoutesMixin):
         if request.method == "PUT":
             body["changed"] = changed
         return web.json_response(body)
+
+    async def glyphDeducedHandler(self, request: web.Request) -> web.Response:
+        """What GlyphsApp deduces of a glyph from its name (``name``) and its
+        code points (``unicodes``: hexadecimal, comma-separated), as glyphsLib
+        reads GlyphsApp's GlyphData (:mod:`fontra_hive.glyphdeduced`): the
+        grey placeholders of the GlyphsApp panel's glyph properties (lot
+        g3-s5, point 4). Whoever may read the project; nothing written."""
+        from . import glyphdeduced
+
+        await self._project(request, request.match_info["name"], "read")
+        name = request.query.get("name", "")
+        unicodes = [u for u in request.query.get("unicodes", "").split(",") if u]
+        found = await asyncio.to_thread(glyphdeduced.deduced, name, unicodes)
+        return web.json_response({"name": name, "deduced": found})
 
     async def _setGlyphsCompatible(self, repoPath, branch: str, on: bool, author) -> bool:
         """The option written at the head of ``branch`` (False: it had it
