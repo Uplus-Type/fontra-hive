@@ -596,8 +596,7 @@ class HiveWrite:
             else:
                 base = head
 
-            changes = _changes(store.list_tree(base), files)
-            self._checkDomains(store, hiveProject, base, changes)
+            changes = self._checkedChanges(store, hiveProject, base, files)
             size = sum(len(data) for data in changes.values() if data is not None)
             context.addOutput(size)
             author = hiveProject.author(context.fallbackAuthor)
@@ -655,13 +654,22 @@ class HiveWrite:
             if not moved:
                 raise ActionError(f"hive-write: branch {branch!r} is gone")
             base = moved
-            changes = _changes(store.list_tree(base), files)
-            self._checkDomains(store, hiveProject, base, changes)
+            changes = self._checkedChanges(store, hiveProject, base, files)
             message = self._commitMessage(context.recipe, changes)
         raise ActionError(
             f"hive-write: branch {branch!r} kept moving while the font was written; "
             "run the recipe again"
         )
+
+    @classmethod
+    def _checkedChanges(cls, store, hiveProject, base: str, files) -> dict:
+        """What to commit on ``base``, once the person may: the domains are
+        those of the recipe's font as it is, the option GlyphsApp-compatible
+        of its custom data included (a font that carries another one is a
+        change of *Font settings*, as before); what is committed keeps the
+        option as ``base`` has it (audit G3R4-1, :func:`_branchChanges`)."""
+        cls._checkDomains(store, hiveProject, base, _changes(store.list_tree(base), files))
+        return _branchChanges(store, base, files)
 
     @staticmethod
     def _checkDomains(store, hiveProject, base: str, changes) -> None:
@@ -912,6 +920,23 @@ def _fontFilesAt(store, sha: str) -> dict[str, bytes | None]:
         blob = store.file_sha(sha, path)
         files[path] = store.read_blob(blob) if blob else None
     return files
+
+
+def _branchChanges(store, base: str, files: Mapping[str, bytes]) -> dict[str, bytes | None]:
+    """What to commit on ``base`` for its tree to hold ``files`` as the
+    font, the option GlyphsApp-compatible kept as ``base`` has it, presence
+    included: a recipe's font never turns it on or off, only the project's
+    admins do, in Project settings (audit G3R4-1)."""
+    from . import glyphscompat
+
+    changes = _changes(store.list_tree(base), files)
+    if glyphscompat.FONT_DATA not in changes:
+        return changes
+    try:
+        headData = store.read_file(base, glyphscompat.FONT_DATA)
+    except KeyError:
+        headData = None
+    return glyphscompat.kept_as_head(changes, headData)
 
 
 def _changes(

@@ -500,6 +500,7 @@ class UnitMerge:
         self._read = read
         self._extra: dict[str, bytes] = {}
         self.base = dict(base)
+        self._keepTheOption()
         for path, values in (baseValues or {}).items():
             data = self.read_path(self.base, path)
             new = mergeunits.apply(
@@ -513,6 +514,21 @@ class UnitMerge:
             )
             self._put(self.base, path, new)
         self._memo: dict = {}  # path -> (glyph name, keyed), the trees now set
+
+    def _keepTheOption(self) -> None:
+        """The branch's ``font-data.json`` read with the option
+        GlyphsApp-compatible as the target has it, presence included (audit
+        G3R4-1): a merge, whole or of a part, never brings it, never offers
+        it as a unit, never shows it as a change; only the project's admins
+        change it, in Project settings."""
+        from . import glyphscompat
+
+        data = self.read_path(self.theirs, FONT_DATA_FILE)
+        if data is None or FONT_DATA_FILE not in self.ours:
+            return
+        new = glyphscompat.as_target(data, self.read_path(self.ours, FONT_DATA_FILE))
+        if new is not data:
+            self._put(self.theirs, FONT_DATA_FILE, new)
 
     # reading
 

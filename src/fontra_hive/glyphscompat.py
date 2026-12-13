@@ -30,8 +30,11 @@ export and a deployment without hive-api:
   the server that checks it (``/api/hive/projects/<name>/glyphsapp-compatible``),
   written into every branch but those that follow the remote repository
   (Jérémie's answer of 13 December 2026, 11 h 18). A change of the font
-  that writes it is refused for everyone (:func:`written`), a *Restore* of
-  the whole font keeps the head's (:func:`kept_as_head`).
+  that writes it is refused for everyone (:func:`written`); wherever Hive
+  writes ``font-data.json`` outside the editor (a *Restore* of the whole
+  font, a recipe's ``hive-write``, a merge whole or of a part, the pull of
+  the remote repository), the file written keeps it as the target has it,
+  presence included (:func:`kept_as_head`, :func:`as_target`; audit G3R4-1).
 
 Turning it on or off changes nothing else in the font: the rules stay as
 they are, the brackets already made stay glyphs and rules.
@@ -158,18 +161,41 @@ def on_at_branch(store, branch: str, default: str | None = None) -> bool | None:
     return None if head is None else on_at(store, head, default or branch)
 
 
+def as_target(data: bytes | None, targetData: bytes | None) -> bytes | None:
+    """``font-data.json`` ``data`` with the option as ``targetData`` (the
+    target's ``font-data.json``) has it, presence included (audit G3R4-1):
+    the same bytes when it already has, or when ``data`` is not a font's
+    ``font-data.json`` (None stays None)."""
+    if data is None:
+        return None
+    want = kept(custom_data_of(targetData))
+    if kept(custom_data_of(data)) == want:
+        return data
+    try:
+        return font_data_with(data, want)
+    except ValueError:
+        return data
+
+
 def kept_as_head(changes: dict, headData: bytes | None) -> dict:
-    """The changes of a *Restore* of the whole font, the option kept as the
-    head has it: an older version of ``font-data.json`` does not turn it on
-    or off (only the admins do, in Project settings)."""
+    """``changes`` (``{path: bytes or None}``) with ``font-data.json`` keeping
+    the option as the head has it, presence included: an older version of
+    it (a *Restore* of the whole font), a recipe's font (``hive-write``), the
+    remote repository's (a pull) does not turn it on or off; only the
+    admins do, in Project settings (audit G3R4-1). Without a change of
+    ``font-data.json``, or once it is the head's own, nothing else moves:
+    a ``font-data.json`` that becomes the head's is left out."""
     data = changes.get(FONT_DATA)
     if data is None:
         return changes
-    want = kept(custom_data_of(headData))
-    if kept(custom_data_of(data)) == want:
+    new = as_target(data, headData)
+    if new is data:
         return changes
     out = dict(changes)
-    out[FONT_DATA] = font_data_with(data, want)
+    if headData is not None and new == headData:
+        del out[FONT_DATA]
+    else:
+        out[FONT_DATA] = new
     return out
 
 

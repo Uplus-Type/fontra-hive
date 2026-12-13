@@ -570,6 +570,28 @@ def _glyph_names(
     return sorted(names)
 
 
+def _option_kept(store: GitRepoStore, base_branch: str, files: dict) -> dict:
+    """The remote's font with the option GlyphsApp-compatible as the
+    project's default branch (``base_branch``) has it, presence included
+    (audit G3R4-1): ``upstream/…`` never brings another one, by a merge nor
+    by the first pull a fresh project adopts. Only the project's admins
+    change it, in Project settings; the push sends it as Hive has it."""
+    from . import glyphscompat
+
+    data = files.get(glyphscompat.FONT_DATA)
+    head = store.head(base_branch)
+    if data is None or head is None:
+        return files
+    try:
+        target = store.read_file(head, glyphscompat.FONT_DATA)
+    except KeyError:
+        target = None
+    new = glyphscompat.as_target(data, target)
+    if new is data:
+        return files
+    return {**files, glyphscompat.FONT_DATA: new}
+
+
 def pull(
     store: GitRepoStore,
     remote: Remote,
@@ -587,7 +609,7 @@ def pull(
     if remote_sha is None or remote_sha == state.remote_sha:
         return PullResult(remote_sha, None, branch)
 
-    files = remote_as_fontra(store, remote, remote_sha)
+    files = _option_kept(store, base_branch, remote_as_fontra(store, remote, remote_sha))
     if state.head is None:
         if store.head(base_branch) is None:
             raise RemoteError(f"No branch {base_branch!r} in this project.")

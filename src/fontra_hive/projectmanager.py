@@ -2246,6 +2246,12 @@ class DevHiveProjectManager(CommentRoutesMixin):
         # A partial merge that counts makes the next merge one of units.
         if kept:
             state["fastForward"] = False
+        # The target keeps its option GlyphsApp-compatible (audit G3R4-1):
+        # a branch that has another never moves it there by a fast-forward.
+        if state["fastForward"] and glyphscompat.kept_at(store, theirs) != glyphscompat.kept_at(
+            store, ours
+        ):
+            state["fastForward"] = False
         state["partialMerges"] = [
             {k: r.get(k) for k in ("commit", "from", "into", "head", "at", "by")}
             for r in kept
