@@ -1,0 +1,225 @@
+"""The project's option *GlyphsApp-compatible* (Jérémie's decisions of
+13 December 2026, 9 h 23 – 9 h 57, ``claude/brief-g3-creer-depuis-hive.md``
+§ 3, lot g3-s5).
+
+Hive does not impose GlyphsApp's model on a font that does not come from
+GlyphsApp, and an export never changes nor loses a setting of the font. So
+the model of G3 (a pair of a rule is a bracket, a bracket goes with rvrn, a
+rule GlyphsApp cannot write as a bracket is refused, *Add bracket layer* and
+*Make it a bracket* in the GlyphsApp panel) is the projects' that have this
+option. Without it, the behaviour before G3: a rule stays a rule (the rules
+are *Font settings*, Jérémie's answer of 13 December 2026, 11 h 18), the
+rule processing is free, and the export writes as G2 did.
+
+The option is kept **in the font** (:data:`KEY` in the font's
+``customData``), so that it follows the branches, the Git repository, the
+export and a deployment without hive-api:
+
+- off by default; on when a project is made by the import of a ``.glyphs``
+  (or ``.glyphspackage``); an import into an existing project (a branch, the
+  default branch) keeps the project's;
+- a project from before the option has it set once, when one of its
+  branches is first loaded: on when its default branch has the Glyphs
+  source of an import (``hive/glyphs/``), off otherwise, written into every
+  branch (``projectmanager._stampGlyphsCompatible``). Until then, and on a
+  branch only the pull writes (``upstream/…``), the same rule is read
+  (:func:`is_on`);
+- only the project's admins change it, in *Project settings*, by a route of
+  the server that checks it (``/api/hive/projects/<name>/glyphsapp-compatible``),
+  written into every branch but those that follow the remote repository
+  (Jérémie's answer of 13 December 2026, 11 h 18). A change of the font
+  that writes it is refused for everyone (:func:`written`), a *Restore* of
+  the whole font keeps the head's (:func:`kept_as_head`).
+
+Turning it on or off changes nothing else in the font: the rules stay as
+they are, the brackets already made stay glyphs and rules.
+
+Copyright (c) 2026 Jérémie Hornus / U+Type — GPLv3, see LICENSE.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import pathlib
+from typing import Callable
+
+KEY = "com.fontrahive.glyphsappCompatible"
+FONT_DATA = "font-data.json"
+
+# Said when a change of the font writes the option.
+REFUSED = (
+    "GlyphsApp-compatible is changed in Project settings, by the project's admins: nothing changed."
+)
+# Said when the GlyphsApp model is asked of a project without the option.
+OFF = (
+    "This project is not GlyphsApp-compatible: its rules stay rules. "
+    "An admin of the project can turn GlyphsApp-compatible on in Project settings."
+)
+
+
+def kept(customData) -> bool | None:
+    """The option as the font keeps it (None: not set yet)."""
+    if not isinstance(customData, dict):
+        return None
+    value = customData.get(KEY)
+    return value if isinstance(value, bool) else None
+
+
+def is_on(customData, hasTemplate: bool | Callable[[], bool]) -> bool:
+    """The option of a font: as it keeps it, else whether its version has
+    the Glyphs source of an import (``hasTemplate``: a value, or a function
+    asked only when the font keeps nothing)."""
+    value = kept(customData)
+    if value is not None:
+        return value
+    return bool(hasTemplate() if callable(hasTemplate) else hasTemplate)
+
+
+def words(on: bool) -> str:
+    return "on" if on else "off"
+
+
+# --- font-data.json ----------------------------------------------------------------
+
+
+def _serialize(data) -> bytes:
+    # The same serialisation as Fontra's .fontra backend (_writeFontData).
+    return (json.dumps(data, indent=0, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def font_data_with(data: bytes | None, value: bool | None) -> bytes:
+    """``font-data.json`` with the option set to ``value`` (None: taken
+    out); nothing else changed."""
+    font = json.loads(data) if data else {}
+    if not isinstance(font, dict):
+        raise ValueError("font-data.json is not an object")
+    customData = font.get("customData")
+    customData = dict(customData) if isinstance(customData, dict) else {}
+    if value is None:
+        customData.pop(KEY, None)
+    else:
+        customData[KEY] = bool(value)
+    if customData:
+        font["customData"] = customData
+    else:
+        font.pop("customData", None)
+    return _serialize(font)
+
+
+def custom_data_of(data: bytes | None) -> dict:
+    try:
+        font = json.loads(data) if data else {}
+    except ValueError:
+        return {}
+    customData = font.get("customData") if isinstance(font, dict) else None
+    return customData if isinstance(customData, dict) else {}
+
+
+# --- a version of a project (a git store) ------------------------------------------
+
+
+def kept_at(store, commit: str) -> bool | None:
+    try:
+        data = store.read_file(commit, FONT_DATA)
+    except KeyError:
+        return None
+    return kept(custom_data_of(data))
+
+
+def on_at(store, commit: str) -> bool:
+    """The option of the font at ``commit``."""
+    try:
+        data = store.read_file(commit, FONT_DATA)
+    except KeyError:
+        data = None
+    return is_on(custom_data_of(data), lambda: store.glyphs_template(commit) is not None)
+
+
+def on_at_branch(store, branch: str) -> bool | None:
+    """The option at the head of ``branch`` (None: no such branch)."""
+    head = store.head(branch)
+    return None if head is None else on_at(store, head)
+
+
+def kept_as_head(changes: dict, headData: bytes | None) -> dict:
+    """The changes of a *Restore* of the whole font, the option kept as the
+    head has it: an older version of ``font-data.json`` does not turn it on
+    or off (only the admins do, in Project settings)."""
+    data = changes.get(FONT_DATA)
+    if data is None:
+        return changes
+    want = kept(custom_data_of(headData))
+    if kept(custom_data_of(data)) == want:
+        return changes
+    out = dict(changes)
+    out[FONT_DATA] = font_data_with(data, want)
+    return out
+
+
+# --- a .fontra package (an import, a backend on disk) -------------------------------
+
+
+def package_template(package) -> bool:
+    from .glyphsexport import template_in
+
+    return template_in(pathlib.Path(package)) is not None
+
+
+def package_on(package) -> bool:
+    """The option a package brings: as it keeps it (a ``.fontra`` exported
+    from Hive), else whether it has the Glyphs source of an import (a
+    ``.glyphs`` imported: on; a UFO, a TTF…: off)."""
+    path = pathlib.Path(package) / FONT_DATA
+    data = path.read_bytes() if path.is_file() else None
+    return is_on(custom_data_of(data), lambda: package_template(package))
+
+
+def stamp_package(package, value: bool) -> None:
+    """Set the option in a package's ``font-data.json`` (blocking)."""
+    path = pathlib.Path(package) / FONT_DATA
+    data = path.read_bytes() if path.is_file() else None
+    if kept(custom_data_of(data)) == bool(value) and data is not None:
+        return
+    path.write_bytes(font_data_with(data, bool(value)))
+
+
+def backend_has_template(backend) -> bool:
+    """Whether the version a backend holds has the Glyphs source of an
+    import: Hive's git backend (its branch's head), or a ``.fontra`` package
+    on disk (tools, tests)."""
+    store, tree = getattr(backend, "store", None), getattr(backend, "tree", None)
+    if store is not None and tree is not None and hasattr(store, "glyphs_template"):
+        return store.glyphs_template(tree.commit_sha) is not None
+    path = getattr(backend, "path", None)
+    if path is not None:
+        try:
+            return package_template(path)
+        except OSError:
+            return False
+    return False
+
+
+# --- a change of the font -------------------------------------------------------------
+
+
+def written(change, customDataBefore) -> bool:
+    """Whether ``change`` (a change of Fontra, from the font) writes the
+    option: set, changed or taken out, alone or with the whole custom data."""
+    from fontra.core.changes import applyChange, filterChangePattern
+
+    if not change:
+        return False
+    part = filterChangePattern(change, {"customData": None})
+    if not part or ("f" not in part and not part.get("c")):
+        return False
+    before = dict(customDataBefore) if isinstance(customDataBefore, dict) else {}
+    root = {"customData": copy.deepcopy(before)}
+    try:
+        applyChange(root, part)
+    except Exception:
+        # Not a change this reads: the option might be in it.
+        return True
+    after = root.get("customData")
+    after = after if isinstance(after, dict) else {}
+    return (KEY in before, before.get(KEY)) != (KEY in after, after.get(KEY))

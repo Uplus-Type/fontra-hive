@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 
-from conftest import run
+from conftest import run, as_imported
 from fontra_hive.gitstore import GitRepoStore, Signature
 from fontra_hive.projectmanager import DevHiveProjectManager, glyphPath
 
@@ -20,7 +20,7 @@ def manager(tmp_path, fixture_fontra):
     root = tmp_path / "repos"
     root.mkdir()
     store = GitRepoStore.create(root / "Mutator.git")
-    store.import_directory(fixture_fontra, message="Import", author=ME)
+    store.import_directory(as_imported(fixture_fontra), message="Import", author=ME)
     store.commit({glyphPath("A"): b"{}\n"}, message="Edit A", author=ME)
     store.create_branch("bold")
     store.commit({glyphPath("B"): b"{}\n"}, branch="bold", message="bold B", author=ME)

@@ -4,6 +4,7 @@ Fontra's websocket makes them."""
 import json
 from types import SimpleNamespace
 
+from conftest import as_imported  # noqa: E402
 from fontra_hive.access import DevDirectory, token_for
 from fontra_hive.gitstore import GitRepoStore, Signature
 from fontra_hive.projectmanager import DEV_USER_COOKIE, DevHiveProjectManager
@@ -43,7 +44,7 @@ def make_manager(tmp_path, fontra_dir, users=USERS, **kw):
     root = tmp_path / "repos"
     root.mkdir()
     store = GitRepoStore.create(root / "Mutator.git")
-    store.import_directory(fontra_dir, message="Import", author=ME)
+    store.import_directory(as_imported(fontra_dir), message="Import", author=ME)
     store.close()
     return DevHiveProjectManager(root, directory=directory, commitDelay=0.05, **kw)
 

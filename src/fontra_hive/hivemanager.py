@@ -36,6 +36,7 @@ from aiohttp import web
 from fontra.core.fonthandler import FontHandler
 from multidict import CIMultiDict
 
+from . import glyphscompat
 from . import importer
 from . import remote as git_remote
 from .access import CAPABILITIES, Access, markReadOnlyConnection, splitReadOnlyMark
@@ -191,6 +192,16 @@ def _importChanges(path, branch: str, files: dict[str, bytes]):
     try:
         head = store.head(branch)
         return head, store.import_changes(files, head)
+    finally:
+        store.close()
+
+
+def _glyphsCompatibleOfBranch(path, branch: str) -> bool:
+    """The option GlyphsApp-compatible of a project, as ``branch`` has it
+    (off for a project without that branch). For a thread."""
+    store = GitRepoStore.open(path)
+    try:
+        return bool(glyphscompat.on_at_branch(store, branch))
     finally:
         store.close()
 
@@ -439,6 +450,8 @@ class HiveProjectManager(DevHiveProjectManager):
             if font is None:
                 font = pathlib.Path(tmp) / "font.fontra"
                 importer.newFont(font)
+                # A font born in Hive: not GlyphsApp-compatible (lot g3-s5).
+                glyphscompat.stamp_package(font, False)
             building = pathlib.Path(tmp) / projectAccess.repo
             store = GitRepoStore.create(building)
             try:
@@ -821,6 +834,17 @@ class HiveProjectManager(DevHiveProjectManager):
             author = projectAccess.access.user.signature
             path = self._repoPathFor(projectAccess)
             branch = _newBranchOf(request)
+            # GlyphsApp-compatible (lot g3-s5): a project made by the import
+            # of a .glyphs has it; an import into a project (a new branch,
+            # the default branch) keeps the project's, as its default branch
+            # has it.
+            if path.is_dir():
+                on = await asyncio.to_thread(
+                    _glyphsCompatibleOfBranch, path, projectAccess.defaultBranch
+                )
+            else:
+                on = await asyncio.to_thread(glyphscompat.package_on, font)
+            await asyncio.to_thread(glyphscompat.stamp_package, font, bool(on))
             if branch is not None:
                 if not path.is_dir():
                     raise web.HTTPNotFound(

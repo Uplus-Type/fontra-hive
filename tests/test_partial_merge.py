@@ -120,6 +120,10 @@ FONT_DATA = {
         BOLD: {"name": "Bold", "location": {"weight": 700}},
     },
 }
+# As Hive's import makes a project now (lot g3-s5): the option
+# GlyphsApp-compatible in the font, so that the versions of font-data.json
+# the tests write keep it (an import keeps it, a branch never differs by it).
+FONT_DATA.setdefault("customData", {})["com.fontrahive.glyphsappCompatible"] = False
 
 
 def cjk_files(n: int) -> dict[str, bytes]:

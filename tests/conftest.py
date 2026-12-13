@@ -52,3 +52,44 @@ def fontra_without_axes(tmp_path, fixture_fontra):
     (tmp_path / "reduced").mkdir()
     run(reduce())
     return tmp_path / "reduced" / "plain.fontra"
+
+
+def as_imported(package) -> pathlib.Path:
+    """A package as Hive's import makes it now (lot g3-s5): with the option
+    GlyphsApp-compatible set, as the import sets it (on with the Glyphs
+    source of a .glyphs, off otherwise), so that the first loading of its
+    branch has nothing to set (no commit of the server). A package of
+    ``tests/data`` is never written: a copy is made aside."""
+    import tempfile
+
+    from fontra_hive import glyphscompat
+
+    package = pathlib.Path(package)
+    if DATA_DIR.resolve() in package.resolve().parents:
+        copy = pathlib.Path(tempfile.mkdtemp(prefix="as-imported-")) / package.name
+        shutil.copytree(package, copy)
+        package = copy
+    glyphscompat.stamp_package(package, glyphscompat.package_on(package))
+    return package
+
+
+def set_glyphsapp_compatible(repo, on: bool, branch: str = "main") -> str:
+    """Turn the option GlyphsApp-compatible on or off at the head of a
+    branch of a project's repository, as Project settings does (lot g3-s5):
+    for the tests of G3 that suppose it (and those of g3-s5). The new head."""
+    from fontra_hive import glyphscompat
+    from fontra_hive.gitstore import GitRepoStore, Signature
+
+    store = GitRepoStore.open(pathlib.Path(repo))
+    try:
+        head = store.head(branch)
+        data = store.read_file(head, glyphscompat.FONT_DATA)
+        return store.commit(
+            {glyphscompat.FONT_DATA: glyphscompat.font_data_with(data, on)},
+            branch=branch,
+            message=f"GlyphsApp-compatible: {glyphscompat.words(on)}",
+            author=Signature("Admin", "admin@example.com"),
+            expected_head=head,
+        )
+    finally:
+        store.close()

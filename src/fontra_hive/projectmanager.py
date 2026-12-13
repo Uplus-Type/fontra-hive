@@ -47,6 +47,7 @@ from fontra.core.protocols import ProjectManager
 
 from . import fontdiff
 from . import fontrestore
+from . import glyphscompat
 from . import merge as merging
 from . import mergepresets
 from . import mergeselect
@@ -755,6 +756,8 @@ class DevHiveProjectManager(CommentRoutesMixin):
             if store.head(branch) is None:
                 store.close()
                 return None
+            if not (self.readOnly or readOnly or follows_remote(branch)):
+                _stampGlyphsCompatible(store, defaultBranch, self.author)
             try:
                 return GitFontraBackend(
                     store,
@@ -901,6 +904,14 @@ class DevHiveProjectManager(CommentRoutesMixin):
             web.get("/api/hive/projects/{name}/glyph", self.glyphHandler),
             web.get("/api/hive/projects/{name}/font-axes", self.fontAxesHandler),
             web.get("/api/hive/projects/{name}/glyphs-file", self.glyphsFileHandler),
+            web.get(
+                "/api/hive/projects/{name}/glyphsapp-compatible",
+                self.glyphsCompatibleHandler,
+            ),
+            web.put(
+                "/api/hive/projects/{name}/glyphsapp-compatible",
+                self.glyphsCompatibleHandler,
+            ),
             web.get("/api/hive/projects/{name}/metrics", self.metricsHandler),
             web.post(
                 "/api/hive/projects/{name}/metrics/update", self.metricsUpdateHandler
@@ -929,6 +940,78 @@ class DevHiveProjectManager(CommentRoutesMixin):
             ),
             *self.commentRoutes(),
         ]
+
+    async def glyphsCompatibleHandler(self, request: web.Request) -> web.Response:
+        """The project's option GlyphsApp-compatible (lot g3-s5,
+        :mod:`fontra_hive.glyphscompat`). ``GET`` (whoever may read the
+        project): ``{on, branch, mayChange}``, as the default branch has it
+        (``?branch=``: that branch). ``PUT`` with ``{"on": true|false}``:
+        the project's admins only (``administer``); written into every
+        branch but those that follow the remote repository (Jérémie's answer
+        of 13 December 2026, 11 h 18), one commit each, in the admin's
+        name, by the open font when there is one (what waits there goes
+        first, the editors reload). Nothing else of the font changes."""
+        name = request.match_info["name"]
+        repoPath, access = await self._project(request, name, "read")
+        default = await self._defaultBranch(request, name)
+        # The project's admins, who may write the font now (a read-only
+        # plan keeps their role, not the writing).
+        mayChange = access is None or (access.can("administer") and access.can("edit"))
+        changed: list[str] = []
+        if request.method == "PUT":
+            if access is not None and not access.can("administer"):
+                raise web.HTTPForbidden(
+                    text="Only the admins of a project turn GlyphsApp-compatible on or off."
+                )
+            if not mayChange:
+                notice = getattr(access, "notice", None) or {}
+                raise web.HTTPForbidden(text=notice.get("text") or "You cannot change this font now.")
+            if self.readOnly:
+                raise web.HTTPForbidden(text="read-only server")
+            try:
+                body = await request.json()
+            except Exception:
+                raise web.HTTPBadRequest(text="Not JSON.")
+            on = body.get("on") if isinstance(body, dict) else None
+            if not isinstance(on, bool):
+                raise web.HTTPBadRequest(text="on: true or false.")
+            author = _author(access, self.author)
+            branches = await asyncio.to_thread(_branchesOf, repoPath)
+            for branch in branches:
+                if follows_remote(branch):
+                    continue
+                if await self._setGlyphsCompatible(repoPath, branch, on, author):
+                    changed.append(branch)
+        branch = request.query.get("branch") or default
+        on = await asyncio.to_thread(_glyphsCompatibleAt, repoPath, branch)
+        if on is None:
+            raise web.HTTPNotFound(text=f"No branch {branch!r}.")
+        body: dict[str, Any] = {"on": on, "branch": branch, "mayChange": mayChange}
+        if request.method == "PUT":
+            body["changed"] = changed
+        return web.json_response(body)
+
+    async def _setGlyphsCompatible(self, repoPath, branch: str, on: bool, author) -> bool:
+        """The option written at the head of ``branch`` (False: it had it
+        already). By the open font's backend when there is one, else in a
+        commit thread; again on a head that moved meanwhile."""
+        message = f"GlyphsApp-compatible: {glyphscompat.words(on)}\n\nChanged in Project settings."
+        for attempt in range(5):
+            read = await asyncio.to_thread(_fontDataAtHead, repoPath, branch)
+            if read is None:
+                return False
+            head, data = read
+            if glyphscompat.kept(glyphscompat.custom_data_of(data)) is on:
+                return False
+            changes = {glyphscompat.FONT_DATA: glyphscompat.font_data_with(data, on)}
+            try:
+                await self._commitGesture(
+                    repoPath, branch, changes, message=message, author=author, expectedHead=head
+                )
+                return True
+            except RefMovedError:
+                continue
+        raise web.HTTPConflict(text=f"The branch {branch} kept moving. Try again.")
 
     async def exportFormatsHandler(self, request: web.Request) -> web.Response:
         """What this server can export: sources always, fonts when it can
@@ -4297,6 +4380,88 @@ def _partialAnswer(plan: dict, source: str, target: str) -> dict:
         "title": plan["message"].split("\n", 1)[0] if plan.get("message") else None,
         "left": plan["left"],
     }
+
+
+def _branchesOf(repoPath) -> list[str]:
+    store = GitRepoStore.open(repoPath)
+    try:
+        return list(store.branches())
+    finally:
+        store.close()
+
+
+def _glyphsCompatibleAt(repoPath, branch: str) -> bool | None:
+    """The option GlyphsApp-compatible at the head of ``branch`` (None: no
+    such branch). For a thread."""
+    store = GitRepoStore.open(repoPath)
+    try:
+        return glyphscompat.on_at_branch(store, branch)
+    finally:
+        store.close()
+
+
+def _fontDataAtHead(repoPath, branch: str):
+    """``(head, font-data.json)`` of ``branch`` (None: no such branch, or
+    no font). For a thread."""
+    store = GitRepoStore.open(repoPath)
+    try:
+        head = store.head(branch)
+        if head is None:
+            return None
+        try:
+            return head, store.read_file(head, glyphscompat.FONT_DATA)
+        except KeyError:
+            return None
+    finally:
+        store.close()
+
+
+def _stampGlyphsCompatible(store, default: str, author) -> None:
+    """The option GlyphsApp-compatible set once in a project that keeps none,
+    as one of its branches is first loaded (lot g3-s5): on when its default
+    branch has the Glyphs source of an import, off otherwise; written into
+    every branch that keeps none (but those that follow the remote
+    repository), so that the branches never differ by it (a merge would
+    show it). One commit per branch, by the server; a branch that moved
+    meanwhile is left for the next loading."""
+    try:
+        branches = [b for b in store.branches() if not follows_remote(b)]
+        heads = {b: store.head(b) for b in branches}
+        missing = [b for b in branches if heads[b] is not None and _keptGlyphsCompatible(store, heads[b]) is None]
+        if not missing:
+            return
+        source = default if store.head(default) is not None else missing[0]
+        on = bool(glyphscompat.on_at_branch(store, source))
+        message = f"GlyphsApp-compatible: {glyphscompat.words(on)}\n\n" + (
+            "Set once: the project comes from a .glyphs."
+            if on
+            else "Set once: the project does not come from a .glyphs."
+        )
+        for branch in missing:
+            try:
+                data = store.read_file(heads[branch], glyphscompat.FONT_DATA)
+            except KeyError:
+                continue
+            try:
+                store.commit(
+                    {glyphscompat.FONT_DATA: glyphscompat.font_data_with(data, on)},
+                    branch=branch,
+                    message=message,
+                    author=author or SERVER_SIGNATURE,
+                    expected_head=heads[branch],
+                )
+            except RefMovedError:
+                pass
+    except Exception:
+        logger.exception("GlyphsApp-compatible: could not set it")
+
+
+def _keptGlyphsCompatible(store, head):
+    """The option as a commit keeps it (False when unreadable: nothing set)."""
+    try:
+        return glyphscompat.kept_at(store, head)
+    except Exception:
+        return False  # unreadable: nothing set
 
 
 def _refuseFollowsRemote(branch: str) -> None:

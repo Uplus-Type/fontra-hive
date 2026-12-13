@@ -24,7 +24,7 @@ pytest.importorskip("fontra")
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
-from conftest import run  # noqa: E402
+from conftest import as_imported, run  # noqa: E402
 from fontra_hive.access import DevDirectory, token_for  # noqa: E402
 from fontra_hive.gitstore import GitRepoStore, Signature  # noqa: E402
 from fontra_hive.projectmanager import (  # noqa: E402
@@ -57,7 +57,7 @@ def make_hive(tmp_path):
     root = tmp_path / "repos"
     root.mkdir()
     store = GitRepoStore.create(root / "Metrics.git")
-    store.import_directory(write_package(tmp_path / "package.fontra"), message="Import", author=ME)
+    store.import_directory(as_imported(write_package(tmp_path / "package.fontra")), message="Import", author=ME)
     head = store.head("main")
     store.close()
     users = tmp_path / "hive-dev-users.json"

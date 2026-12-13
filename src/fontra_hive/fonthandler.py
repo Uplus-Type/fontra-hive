@@ -34,6 +34,14 @@ changing Fontra:
   a rule processing other than rvrn written into a font with brackets is
   refused with a warning (how many brackets, what changes) until the
   person confirms it (``hiveEditFinalConfirmed``: Hive's page asks);
+- **the option GlyphsApp-compatible** (lot g3-s5, Jérémie's decisions of
+  13 December 2026): what is said of brackets above is the projects' that
+  have it (:mod:`fontra_hive.glyphscompat`). Without it, the behaviour
+  before G3: the conditional substitutions are *Font settings*, a rule
+  stays a rule (nothing derived, no guard of GlyphsApp's), the rule
+  processing is free; *Make it a bracket* is refused. The option itself is
+  changed by the project's admins in Project settings only: a change of the
+  font that writes it is refused for everyone;
 - **names**: a name with a control character or a line break (a glyph, a
   source, an axis, a kerning group, a key of the custom data) is refused
   there too (:func:`fontra_hive.writedomains.nameWithControlCharacter`);
@@ -77,7 +85,7 @@ from fontra.core.changes import (
 from fontra.core.classes import unstructure
 from fontra.core.fonthandler import DictSetDelTracker, FontHandler, funcName, popFirstItem, remoteMethod
 
-from . import bracketsync
+from . import bracketsync, glyphscompat
 
 from .access import Access, splitReadOnlyMark
 from .backend_git import current_author
@@ -249,7 +257,25 @@ class HiveFontHandler(FontHandler):
         after = root["conditionalSubstitutions"]
         return unstructure(after) if not isinstance(after, dict) else after
 
-    async def _domainsOf(self, change, rules: dict | None = None):
+    async def _glyphsCompatible(self) -> bool:
+        """The project's option GlyphsApp-compatible (lot g3-s5): as the
+        font keeps it, else whether its version has the Glyphs source of an
+        import (:func:`fontra_hive.glyphscompat.is_on`)."""
+        customData = await self.getData("customData") or {}
+        return glyphscompat.is_on(
+            dict(customData), lambda: glyphscompat.backend_has_template(self.backend)
+        )
+
+    async def _checkOption(self, change) -> None:
+        """The option is changed in Project settings, by the project's
+        admins, by a route the server checks: a change of the font that
+        writes it is refused, whoever sends it."""
+        if change is None:
+            return
+        if glyphscompat.written(change, dict(await self.getData("customData") or {})):
+            raise ReadOnlyError(glyphscompat.REFUSED)
+
+    async def _domainsOf(self, change, rules: dict | None = None, compat: bool = True):
         """``(domains, rules before, rules after)``: the domains ``change``
         touches, its part in the conditional substitutions read on what it
         writes (the rules: ``edit``, every pair being a bracket; the rule
@@ -536,6 +562,7 @@ class HiveFontHandler(FontHandler):
         domains, _, _ = await self._domainsOf(liveChange)
         self._checkCanEdit(connection, liveChange, touched=domains)
         self._checkNames(liveChange)
+        await self._checkOption(liveChange)
         await super().editIncremental(liveChange, connection=connection)
 
     @remoteMethod
@@ -578,6 +605,7 @@ class HiveFontHandler(FontHandler):
         self._checkCanEdit(connection, finalChange, rollbackChange, touched=domains | undoDomains)
         # The new names only: the rollback may hold an old name being fixed.
         self._checkNames(finalChange)
+        await self._checkOption(finalChange)
         if after is not None:
             # The rules are drawing: their shape first (audit G3R-11).
             shape = bracketsync.shape_refusal(after)

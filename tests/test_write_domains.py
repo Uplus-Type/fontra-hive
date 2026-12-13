@@ -13,7 +13,7 @@ from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import make_mocked_request  # noqa: E402
 from fontra.core.classes import Font  # noqa: E402
 
-from conftest import run  # noqa: E402
+from conftest import as_imported, run, set_glyphsapp_compatible  # noqa: E402
 from fontra_hive.access import (  # noqa: E402
     CAPABILITIES,
     DevDirectory,
@@ -246,7 +246,7 @@ def manager(tmp_path, fixture_fontra, directory):
     root = tmp_path / "repos"
     root.mkdir()
     store = GitRepoStore.create(root / "Mutator.git")
-    store.import_directory(fixture_fontra, message="Import", author=ME)
+    store.import_directory(as_imported(fixture_fontra), message="Import", author=ME)
     store.close()
     return DevHiveProjectManager(root, directory=directory, commitDelay=0.05)
 
@@ -428,8 +428,11 @@ def test_font_info_opens_writable_without_font_settings(manager, directory):
     """Audit G3-1 (Jérémie's decision of 8 Dec 2026): Font info is no longer
     sent to its read-only address for a designer without Font settings, its
     zone of the bracket rules is theirs; the page keeps the other panels
-    read-only (hive-views.js) and the server refuses what goes beyond."""
+    read-only (hive-views.js) and the server refuses what goes beyond.
+    That is a GlyphsApp-compatible project's (lot g3-s5): the option is set
+    here; without it, test_g3s5_p2_without_the_option."""
     set_writers(directory, {"fontsettings": ["fabio"]})
+    set_glyphsapp_compatible(manager.rootPath / "Mutator.git", True)
 
     async def go():
         for user, query, view in [

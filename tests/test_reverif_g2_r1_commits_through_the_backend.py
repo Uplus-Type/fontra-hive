@@ -29,7 +29,7 @@ pytest.importorskip("fontra")
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
-from conftest import run  # noqa: E402
+from conftest import as_imported, run  # noqa: E402
 from fontra_hive import fontrestore  # noqa: E402
 from fontra_hive import metricskeys as mk  # noqa: E402
 from fontra_hive.access import DevDirectory, token_for  # noqa: E402
@@ -62,7 +62,7 @@ def make_hive(tmp_path, before=None):
     root = tmp_path / "repos"
     root.mkdir()
     store = GitRepoStore.create(root / "Metrics.git")
-    store.import_directory(write_package(tmp_path / "package.fontra"), message="Import", author=ME)
+    store.import_directory(as_imported(write_package(tmp_path / "package.fontra")), message="Import", author=ME)
     head = store.head("main")
     extra = before(store, head) if before else None
     store.close()

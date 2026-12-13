@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from . import fontdiff
+from . import glyphscompat
 from .fontdiff import (
     AREAS,
     FEATURES,
@@ -353,7 +354,11 @@ def restore_changes(store, head: str, old: str, parts: list[str] | None):
     whole font) from commit ``old`` on top of commit ``head``."""
     headTree, oldTree = Tree(store, head), Tree(store, old)
     if parts is None:
-        changes = whole_font_changes(headTree, oldTree)
+        # The option GlyphsApp-compatible stays as the head has it: only
+        # the project's admins change it, in Project settings (lot g3-s5).
+        changes = glyphscompat.kept_as_head(
+            whole_font_changes(headTree, oldTree), headTree.read(FONT_DATA)
+        )
     else:
         changes = part_changes(headTree, oldTree, parts)
     return changes, headTree, oldTree
