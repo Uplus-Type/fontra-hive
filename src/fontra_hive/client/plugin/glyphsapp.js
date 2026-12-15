@@ -100,12 +100,25 @@ export function interpolate(mapping, value, userToSource = true) {
 // The continuous axes of the font in source (design) coordinates, as the
 // rules and Glyphs use them: [{name, tag, min, default, max}].
 export function designAxes(axes) {
-  return (axes || [])
+  const mapped = (a, v) => (a.mapping?.length ? interpolate(a.mapping, v) : v);
+  const found = (axes || [])
     .filter((a) => a && !Array.isArray(a.values))
-    .map((a) => {
-      const map = (v) => (a.mapping?.length ? interpolate(a.mapping, v) : v);
-      return { name: a.name, tag: a.tag, min: map(a.minValue), default: map(a.defaultValue), max: map(a.maxValue) };
-    });
+    .map((a) => ({
+      name: a.name,
+      tag: a.tag,
+      min: mapped(a, a.minValue),
+      default: mapped(a, a.defaultValue),
+      max: mapped(a, a.maxValue),
+    }));
+  // The default of every axis, the discrete ones too: what a location that
+  // does not name an axis means (axisDefaults).
+  found.defaults = Object.fromEntries((axes || []).filter(Boolean).map((a) => [a.name, mapped(a, a.defaultValue)]));
+  return found;
+}
+
+// ``{name: value}``: the defaults of the axes designAxes gives.
+export function axisDefaults(axes) {
+  return axes?.defaults ?? Object.fromEntries((axes || []).map((a) => [a.name, a.default]));
 }
 
 // Glyphs' short name of an axis in a bracket layer's name ("[600‹wg]").
@@ -411,26 +424,41 @@ function isEmptyLocation(location) {
   return !location || Object.keys(location).length === 0;
 }
 
+// A location with every axis of the font: the default of each axis it does
+// not name; an axis the font does not have places nothing.
+function wholeLocation(location, defaults) {
+  return Object.fromEntries(Object.entries(defaults || {}).map(([axis, value]) => [axis, location?.[axis] ?? value]));
+}
+
+// Where a glyph's source is on the font's axes, whole: its font source's
+// location, its own over it, and the default of each axis neither names
+// (Fontra writes a location without the axes at their default: {Weight: 850}
+// is at the default width, not at any width; audit G3R5-2). Null when it is
+// not a place of the font (as bracketsync.source_location).
+function sourceLocation(glyph, source, fontSources, defaults) {
+  const own = source.location || {};
+  if ((glyph.axes || []).some((axis) => axis.name in own)) return null;
+  const base = source.locationBase;
+  if (base && !fontSources?.[base]) return null;
+  return wholeLocation({ ...(base ? fontSources[base].location : {}), ...own }, defaults);
+}
+
 // The glyph's source at a master: the one based on that font source with no
-// location of its own (as Fontra and the import make them), or, in a glyph
-// whose sources carry their own location (a font born in Hive), the one placed
-// at the master's position (lot g3-s5c; as bracketsync.master_source).
-export function masterSourceOf(glyph, sourceId, fontSource = null) {
+// location of its own (as Fontra and the import make them), else the one
+// placed there (a font born in Hive; lot g3-s5c; as bracketsync.master_source).
+// ``fontSources``: the font's, by id; ``defaults``: axisDefaults.
+export function masterSourceOf(glyph, sourceId, fontSources = null, defaults = null) {
   const sources = glyph?.sources || [];
   const based = sources.find((s) => s.locationBase === sourceId && isEmptyLocation(s.location));
   if (based) return based;
-  const where = fontSource?.location;
-  if (where && Object.keys(where).length) {
-    return (
-      sources.find(
-        (s) =>
-          !s.locationBase &&
-          !isEmptyLocation(s.location) &&
-          Object.entries(where).every(([axis, value]) => Math.abs((s.location[axis] ?? value) - value) <= 1e-6)
-      ) || null
-    );
-  }
-  return null;
+  if (!fontSources?.[sourceId] || !Object.keys(defaults || {}).length) return null;
+  const where = Object.entries(wholeLocation(fontSources[sourceId].location, defaults));
+  return (
+    sources.find((s) => {
+      const place = sourceLocation(glyph, s, fontSources, defaults);
+      return place && where.every(([axis, value]) => Math.abs(place[axis] - value) <= EPSILON);
+    }) || null
+  );
 }
 
 // The bracket glyph, as plain data: ``{glyph}`` or ``{problem}``.
@@ -445,7 +473,7 @@ export function bracketGlyph(name, parent, parentGlyph, fontSources, box, axes, 
   const layers = {};
   for (const [sourceId, fontSource] of Object.entries(fontSources || {})) {
     if (fontSource?.isSparse) continue;
-    let parentSource = masterSourceOf(parentGlyph, sourceId, fontSource);
+    let parentSource = masterSourceOf(parentGlyph, sourceId, fontSources, axisDefaults(axes));
     let parentLayer = parentSource ? parentGlyph.layers?.[parentSource.layerName] : null;
     if (!parentLayer && filled?.[sourceId]) {
       parentSource = filled[sourceId].source;
@@ -474,16 +502,21 @@ export function bracketGlyph(name, parent, parentGlyph, fontSources, box, axes, 
 // For each master the glyph has no source at (lot g3-s5c): ``{sourceId:
 // {glyph, source}}``, the drawing Hive interpolates at that master (the
 // glyph's own controller), else a copy of the glyph's source at its first
-// master or its only one. Empty when it has no drawing at all.
-export async function filledLayersOf(controller, fontSources) {
+// master or its only one. Empty when it has no drawing at all. ``axes``:
+// designAxes; without them, the controller's own (Fontra's, in design
+// coordinates).
+export async function filledLayersOf(controller, fontSources, axes = null) {
   const glyph = controller?.glyph;
+  const defaults = axes
+    ? axisDefaults(axes)
+    : Object.fromEntries((controller?.fontAxesSourceSpace || []).map((a) => [a.name, a.defaultValue]));
   const masters = Object.entries(fontSources || {}).filter(([, fontSource]) => !fontSource?.isSparse);
   const layerOf = (source) => (source ? glyph.layers?.[source.layerName] : null);
-  const have = masters.filter(([id, fontSource]) => layerOf(masterSourceOf(glyph, id, fontSource)));
+  const have = masters.filter(([id]) => layerOf(masterSourceOf(glyph, id, fontSources, defaults)));
   const lacking = masters.filter((m) => !have.includes(m));
   if (!glyph || !lacking.length) return {};
   const base = have.length
-    ? masterSourceOf(glyph, have[0][0], have[0][1])
+    ? masterSourceOf(glyph, have[0][0], fontSources, defaults)
     : (glyph.sources || []).find((s) => glyph.layers?.[s.layerName]);
   if (!base) return {};
   const filled = {};
@@ -2993,7 +3026,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     if (!parentGlyph) return this.showProblem(`Not made: ${parent} is not loaded.`);
     if (isLocked(parentGlyph)) return this.showProblem(`Not made: ${parent} is locked.`);
     const name = nextReplacementName(parent, this.glyphNames());
-    const filled = await filledLayersOf(controller, fc.sources);
+    const filled = await filledLayersOf(controller, fc.sources, axes);
     const made = bracketGlyph(name, parent, parentGlyph, fc.sources, box, axes, newLayerId, filled);
     if (made.problem) return this.showProblem(`Not made: ${made.problem}`);
     // A Fontra glyph (its class copies the layers), or plain data.

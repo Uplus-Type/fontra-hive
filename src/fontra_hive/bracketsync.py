@@ -110,15 +110,37 @@ def _number(value):
     return value
 
 
-def design_axes(axes) -> list:
+class DesignAxes(list):
+    """:func:`design_axes`' list, with ``defaults``: ``{name: value}``, the
+    default of every axis of the font, the discrete ones too, in design
+    coordinates (what a location that does not name an axis means)."""
+
+    defaults: dict
+
+    def __init__(self, items=(), defaults=None):
+        super().__init__(items)
+        self.defaults = dict(defaults or {})
+
+
+def axis_defaults(axes) -> dict:
+    """The defaults :func:`design_axes` read; {} for a plain list."""
+    return getattr(axes, "defaults", None) or {}
+
+
+def design_axes(axes) -> DesignAxes:
     """``[(name, min, max)]``: the font's continuous axes, in its order, in
-    design (source) coordinates, as the rules and the panel use them.
+    design (source) coordinates, as the rules and the panel use them; with
+    the defaults of all the axes (:class:`DesignAxes`).
     ``axes``: Fontra's axes (objects or their JSON)."""
     from fontTools.varLib.models import piecewiseLinearMap
 
-    found = []
+    found = DesignAxes()
     for axis in axes or []:
         get = axis.get if isinstance(axis, dict) else (lambda k, a=axis: getattr(a, k, None))
+        default = get("defaultValue")
+        if default is not None:
+            table = {a: b for a, b in get("mapping") or []}
+            found.defaults[get("name")] = _number(piecewiseLinearMap(default, table) if table else default)
         if get("values") is not None:
             continue  # a discrete axis
         lo, hi = get("minValue"), get("maxValue")
@@ -823,7 +845,7 @@ async def filled_layers(font: "Font", name: str, glyph: dict | None) -> dict:
     masters = all_masters(font.sources)
     have = {}
     for sourceId, fontSource in masters:
-        found = master_source(glyph, sourceId, fontSource)
+        found = master_source(glyph, sourceId, font.sources, axis_defaults(font.axes))
         if found is not None and found.get("layerName") in layers:
             have[sourceId] = found
     if have:
@@ -862,7 +884,7 @@ def bracket_glyph(name: str, parent: str, parentGlyph: dict, sources: dict, box:
     newSources, layers = [], {}
     parentLayers = parentGlyph.get("layers") or {}
     for sourceId, fontSource in all_masters(sources):
-        master = master_source(parentGlyph, sourceId, fontSource)
+        master = master_source(parentGlyph, sourceId, sources, axis_defaults(axes))
         layer = parentLayers.get(master.get("layerName")) if master else None
         if layer is not None:
             drawn = layer.get("glyph") or {}
@@ -895,25 +917,57 @@ def _get(obj, key, default=None):
     return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
 
 
-def master_source(glyph: dict | None, sourceId: str, fontSource=None) -> dict | None:
-    """The source of ``glyph`` at the master ``sourceId``: based on it with
-    no location of its own (as Fontra and the import make them), or, for a
-    glyph whose sources carry a location, the one at the master's place."""
-    sources = (glyph or {}).get("sources") or []
-    for source in sources:
-        if source.get("locationBase") == sourceId and not source.get("location"):
+def source_location(glyph, source, sources, defaults) -> dict | None:
+    """Where ``source`` of ``glyph`` is on the font's axes, whole: its font
+    source's location, its own over it, and the default of each axis neither
+    names (Fontra writes a location without the axes at their default:
+    ``{Weight: 850}`` is at the default width, not at any width; audit
+    G3R5-2). None when it is not a place of the font: a value on an axis of
+    the glyph itself, a font source that is gone."""
+    own = _get(source, "location") or {}
+    if any(_get(axis, "name") in own for axis in _get(glyph, "axes") or []):
+        return None
+    base = _get(source, "locationBase")
+    if base and base not in (sources or {}):
+        return None
+    under = (_get(sources[base], "location") or {}) if base else {}
+    return _whole_location({**under, **own}, defaults)
+
+
+def _whole_location(location, defaults) -> dict:
+    if not defaults:
+        return dict(location or {})
+    # An axis the font does not have (any more) places nothing.
+    return {name: (location or {}).get(name, value) for name, value in defaults.items()}
+
+
+def _same_location(a, b) -> bool:
+    return set(a) == set(b) and all(abs(a[k] - b[k]) <= EPSILON for k in a)
+
+
+def master_source(glyph, sourceId: str, sources, defaults):
+    """The source of ``glyph`` at the master ``sourceId``: the one based on it
+    with no location of its own (as Fontra and the import make them), else
+    the one placed there. ``sources``: the font's, by id; ``defaults``:
+    :func:`axis_defaults`. A glyph and sources as JSON or as Fontra's objects
+    (the server, the export)."""
+    glyphSources = _get(glyph, "sources") or [] if glyph is not None else []
+    for source in glyphSources:
+        if _get(source, "locationBase") == sourceId and not _get(source, "location"):
             return source
-    where = _get(fontSource, "location") if fontSource is not None else None
-    if where:
-        for source in sources:
-            if not source.get("locationBase") and source.get("location") and all(
-                abs((source["location"].get(k, v)) - v) <= EPSILON for k, v in where.items()
-            ):
-                return source
+    if sourceId not in (sources or {}):
+        return None
+    where = _whole_location(_get(sources[sourceId], "location"), defaults)
+    if not where:
+        return None
+    for source in glyphSources:
+        place = source_location(glyph, source, sources, defaults)
+        if place is not None and _same_location(place, where):
+            return source
     return None
 
 
-def parent_masters(parentGlyph: dict | None, sources: dict) -> list:
+def parent_masters(parentGlyph: dict | None, sources: dict, defaults=None) -> list:
     """``[(sourceId, parent's source)]``: the masters (not sparse) where the
     parent has a source with a layer, in the font's order: those a bracket
     copies."""
@@ -922,7 +976,7 @@ def parent_masters(parentGlyph: dict | None, sources: dict) -> list:
     for sourceId, fontSource in sources.items():
         if _get(fontSource, "isSparse", False):
             continue
-        master = master_source(parentGlyph, sourceId, fontSource)
+        master = master_source(parentGlyph, sourceId, sources, defaults)
         if master is not None and master.get("layerName") in layers:
             found.append((sourceId, master))
     return found
@@ -952,11 +1006,11 @@ def component_glyph(name, parent, parentGlyph, target, targetGlyph, sources, box
     newSources, layers = [], {}
     targetLayers = (targetGlyph or {}).get("layers") or {}
     parentStatus = {}
-    for sourceId, master in parent_masters(parentGlyph, sources):
+    for sourceId, master in parent_masters(parentGlyph, sources, axis_defaults(axes)):
         parentStatus[sourceId] = master
     default = next(iter(parentStatus.values()), None) or next(iter((parentGlyph or {}).get("sources") or []), None)
     for sourceId, fontSource in all_masters(sources):
-        found = master_source(targetGlyph, sourceId, fontSource)
+        found = master_source(targetGlyph, sourceId, sources, axis_defaults(axes))
         layer = targetLayers.get(found.get("layerName")) if found else None
         if layer is not None:
             drawn = layer.get("glyph") or {}

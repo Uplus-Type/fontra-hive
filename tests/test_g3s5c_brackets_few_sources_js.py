@@ -57,7 +57,7 @@ def advances(made):
 
 def test_a_source_placed_at_a_master_is_its_layer(page):
     born = glyph({"light": 500, "bold": 650}, base=False)
-    assert page.evaluate("([g, s]) => window.G.masterSourceOf(g, 'bold', s)", [born, MASTERS["bold"]])["layerName"] == "n-bold"
+    assert page.evaluate("([g, s]) => window.G.masterSourceOf(g, 'bold', s, {Weight: 300})", [born, MASTERS])["layerName"] == "n-bold"
     made = page.evaluate(MAKE, [born, None])
     assert [s["locationBase"] for s in made["glyph"]["sources"]] == ["light", "bold"] and advances(made) == [500, 650]
 
