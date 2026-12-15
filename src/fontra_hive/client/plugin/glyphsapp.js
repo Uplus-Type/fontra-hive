@@ -1287,6 +1287,8 @@ const STYLES = `
   .property .row input.value, .property .row input.new-value { flex: 1; }
   .instance, .parameter, .property { border: 1px solid rgba(128,128,128,0.3); border-radius: 0.4em; padding: 0.4em 0.5em; display: grid; gap: 0.3em; }
   .error { color: #d23; font-size: 0.9em; }
+  .error:not(:empty) { margin: 0.3em 0; }
+  .new-range input[type=number] { width: 7.5em; }
   .keys { display: grid; gap: 0.2em; }
   .keys .scope { font-size: 0.85em; color: var(--hive-glyphsapp-muted); }
   .fields { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.3em; }
@@ -1369,13 +1371,20 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.subjectElement = el("span", { class: "subject" });
     this.problemElement = el("div", { class: "error", role: "status" });
     this.body = el("div", { class: "body" });
-    shadow.append(
-      el("div", { class: "panel" }, [
-        el("div", { class: "header" }, [this.titleIcon, el("span", {}, ["GlyphsApp"]), this.subjectElement]),
-        this.problemElement,
-        this.body,
-      ])
-    );
+    this.panelElement = el("div", { class: "panel" }, [
+      el("div", { class: "header" }, [this.titleIcon, el("span", {}, ["GlyphsApp"]), this.subjectElement]),
+      this.problemElement,
+      this.body,
+    ]);
+    shadow.append(this.panelElement);
+    // The message of a gesture is shown right under the control that made it
+    // (lot g3-s5c): the control last used is remembered, and looked for again
+    // after each render. Without one, the message stays under the header.
+    this.problemAnchor = null;
+    this.problemFresh = false;
+    for (const type of ["click", "change"]) {
+      this.body.addEventListener(type, (event) => this.rememberAnchor(event), true);
+    }
 
     const settings = editor.sceneController?.sceneSettingsController;
     settings?.addKeyListener(["selectedGlyphName"], () => {
@@ -1514,6 +1523,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.problemElement.textContent = this.problem;
     const line = glyphsappCompatibleLine(this.compatible());
     this.body.replaceChildren(line ? el("div", { class: "note compatible-line" }, [line]) : "", ...content);
+    this.placeProblem();
   }
 
   refusalBadge(refusal) {
@@ -2715,7 +2725,44 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   showProblem(text) {
     this.problem = text;
     this.problemElement.textContent = text;
-    if (text) this.problemElement.scrollIntoView?.({ block: "nearest" });
+    this.problemFresh = !!text;
+    this.placeProblem();
+  }
+
+  // What identifies a control after the panel is drawn again: its tag, what
+  // it says and where it is, and its rank among those that look the same.
+  controlSignature(control) {
+    const get = (name) => control.getAttribute(name) ?? "";
+    return [control.tagName, get("class"), get("data-glyph"), get("data-axis"), get("data-end"), get("data-rule"), (control.textContent || "").trim()].join("|");
+  }
+
+  controlsLike(signature, tag) {
+    return [...this.body.querySelectorAll(tag.toLowerCase())].filter((c) => this.controlSignature(c) === signature);
+  }
+
+  rememberAnchor(event) {
+    const control = event.target?.closest?.("button, input, select, textarea");
+    if (!control) return;
+    const signature = this.controlSignature(control);
+    this.problemAnchor = { signature, tag: control.tagName, rank: this.controlsLike(signature, control.tagName).indexOf(control) };
+  }
+
+  // The message under the control that made the gesture (after its row, or
+  // after the control when it stands in the body itself); else, under the
+  // header. And brought into view: the panel is long, and it may be scrolled.
+  placeProblem() {
+    const anchor = this.problem ? this.problemAnchor : null;
+    const control = anchor ? this.controlsLike(anchor.signature, anchor.tag)[anchor.rank] : null;
+    if (control) {
+      const holder = control.closest(".row, .bracket-row, .hand-rule-row, .instance, .parameter, .property, .keys, .banner");
+      (holder && holder !== this.body && this.body.contains(holder) ? holder : control).after(this.problemElement);
+    } else if (this.problemElement.parentElement !== this.panelElement) {
+      this.panelElement.insertBefore(this.problemElement, this.body);
+    }
+    if (this.problemFresh && this.problem) {
+      this.problemFresh = false;
+      this.problemElement.scrollIntoView?.({ block: "nearest" });
+    }
   }
 
   // --- edits --------------------------------------------------------------------
@@ -2844,8 +2891,8 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     const grid = el("div", { class: "range new-range" });
     for (const axis of axes) {
       inputs[axis.name] = [
-        el("input", { type: "number", "data-axis": axis.name, "data-end": "min", placeholder: formatNumber(axis.min), min: axis.min, max: axis.max, disabled: !!refusal }),
-        el("input", { type: "number", "data-axis": axis.name, "data-end": "max", placeholder: formatNumber(axis.max), min: axis.min, max: axis.max, disabled: !!refusal }),
+        el("input", { type: "number", "data-axis": axis.name, "data-end": "min", placeholder: `start (${formatNumber(axis.min)})`, title: `${axis.name}: empty is the start of the axis (${formatNumber(axis.min)})`, min: axis.min, max: axis.max, disabled: !!refusal }),
+        el("input", { type: "number", "data-axis": axis.name, "data-end": "max", placeholder: `end (${formatNumber(axis.max)})`, title: `${axis.name}: empty is the end of the axis (${formatNumber(axis.max)})`, min: axis.min, max: axis.max, disabled: !!refusal }),
       ];
       grid.append(el("span", {}, [axis.name]), ...inputs[axis.name]);
     }
@@ -2867,7 +2914,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
         this.refusalBadge(refusal),
       ]),
       el("div", { class: "note" }, [
-        "A copy of each master, to draw, used in this range (an empty field: the end of the axis). As GlyphsApp's bracket layers.",
+        "A copy of each master, to draw, used in this range (an empty field is the start or the end of the axis, shown in grey between brackets). As GlyphsApp's bracket layers.",
       ]),
     ]);
   }
