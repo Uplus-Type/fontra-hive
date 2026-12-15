@@ -411,7 +411,7 @@ fontra --launch hive repos --api http://127.0.0.1:8001
   range, changed on the spot; on the canvas, a notice where a bracket is
   used. **Add bracket layer** makes a bracket in Hive as the import makes
   one: `<glyph>.BRACKET.varAltNN` (the first number free), a source per
-  master copied from the glyph's own layer there (to draw), its
+  master of the glyph, copied from its own layer there (to draw), its
   `com.fontrahive.bracket` (no `layers` yet: the export writes its sources
   as new bracket layers of the parent, with their layer ids, named by
   their range, `[600]` or `[600‹wg, wd‹50]`), and the parent's pair in the

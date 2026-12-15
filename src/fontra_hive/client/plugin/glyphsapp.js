@@ -3064,7 +3064,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
         this.refusalBadge(refusal),
       ]),
       el("div", { class: "note" }, [
-        "A copy of each master, to draw, used in this range (an empty field is the start or the end of the axis, shown in grey between brackets). As GlyphsApp's bracket layers.",
+        "A copy of each of the glyph's masters, to draw, used in this range (an empty field is the start or the end of the axis, shown in grey between brackets). As GlyphsApp's bracket layers.",
       ]),
     ]);
   }
