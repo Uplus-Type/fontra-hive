@@ -81,7 +81,7 @@ COMPILER_STOPPED = "The font compiler was stopped."
 FEATURES_REFUSED = "Feature code can only include files from the project."
 EXPORT_IN_PROGRESS = "You already have an export in progress."
 # The longest report of an export to Glyphs the Download panel is told.
-SUMMARY_CHARACTERS = 300
+SUMMARY_CHARACTERS = 700
 # A font with discrete axes is written as one Glyphs file per combination of
 # their values: at most this many (security audit G2-1). Beyond, the
 # Download, the glyphs-file route and the GlyphsApp panel say this sentence.

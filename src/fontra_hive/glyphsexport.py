@@ -189,6 +189,10 @@ class ExportReport:
     # What was not written as Hive has it ("name: why"): a replacement glyph
     # written as a glyph, a layer written as fontra-glyphs writes it…
     problems: list[str] = field(default_factory=list)
+    # What the Download says that is no problem (lot g3-s5c): the project is
+    # not GlyphsApp-compatible, so its rules are written as rules. Said before
+    # the problems; the export is made.
+    notes: list[str] = field(default_factory=list)
     seconds: float = 0.0
     package: bool = False  # a .glyphspackage
     # The parts of the settings written as Hive has them (glyphssettings.PARTS).
@@ -260,8 +264,10 @@ class ExportReport:
             text += f"; {len(self.decomposed)} decomposed: {names(self.decomposed)}"
         if self.refused:
             text += f"; {len(self.refused)} left out: {names(self.refused)}"
+        if self.notes:
+            text += ". " + " ".join(self.notes)
         if self.problems:
-            text += f"; {count(len(self.problems), 'problem')}: {names(self.problems)}"
+            text += (" " if self.notes else "; ") + f"{count(len(self.problems), 'problem')}: {names(self.problems)}"
         return text
 
     def to_json(self) -> dict:
@@ -279,6 +285,7 @@ class ExportReport:
             "layersKept": self.layersKept,
             "propertiesWritten": self.propertiesWritten,
             "problems": self.problems,
+            "notes": self.notes,
             "seconds": self.seconds,
             "package": self.package,
             "settingsWritten": self.settingsWritten,
@@ -1756,6 +1763,15 @@ def braces_back(glyph, original: dict, model: GlyphsModel, problems: list):
 FEATURE_FOR_VARIATIONS = "Feature for Feature Variations"
 
 
+# What the .glyphs export says of a project without the option (lot g3-s5c):
+# a note, no error: the export is made.
+NOT_COMPATIBLE_NOTE = (
+    "This project is not GlyphsApp-compatible: its conditional substitution rules are written as rules, "
+    "not as bracket layers (bracket layers that came from GlyphsApp are kept). "
+    "An admin can turn GlyphsApp-compatible on in Project settings."
+)
+
+
 def hand_rules_said(rules, glyphNames, compatible: bool = True) -> list[str]:
     """The pairs of rules made by hand (before every pair was a bracket,
     Jérémie's decision of 9 December 2026, point 4): a pair whose
@@ -2438,6 +2454,8 @@ async def export(
         compatible = glyphscompat.is_on(
             fontCustom, (not skeleton) if compatibleFallback is None else compatibleFallback
         )
+        if not compatible:
+            report.notes.append(NOT_COMPATIBLE_NOTE)
         problems += hand_rules_said(model.rules, sourceMap, compatible)
         # A replacement is believed only when it is what the pass made and
         # sends its layers to free places of its parent (accept_replacements):
