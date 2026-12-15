@@ -1927,13 +1927,16 @@ function settingsPanel(panel, base, data, message, { title, note, fieldsets, ren
 // (/api/hive/projects/<id>/glyphsapp-compatible). The panel is shown to them
 // only; the GlyphsApp panel of the editor says it to everyone.
 
+// The panel's words (lot g3-s5c): a short sentence, the two cases on a line each,
+// and what turning it on or off does not do.
+export const GLYPHSAPP_COMPATIBLE_SENTENCE = "Follow GlyphsApp's model for conditional substitutions.";
+export const GLYPHSAPP_COMPATIBLE_ON =
+  "On: a pair of a rule is a bracket layer, with rvrn; a rule GlyphsApp cannot write as one bracket is refused.";
+export const GLYPHSAPP_COMPATIBLE_OFF =
+  "Off: rules stay rules, and are Font settings; the .glyphs download writes only the bracket layers that came from GlyphsApp.";
 export const GLYPHSAPP_COMPATIBLE_NOTE =
-  "On: Hive follows GlyphsApp for the conditional substitutions. Each pair of a rule is a bracket " +
-  "layer (Add bracket layer and Make it a bracket in the editor's GlyphsApp panel), a bracket goes " +
-  "with rvrn, and a rule GlyphsApp cannot write as one bracket is refused. " +
-  "Off: rules stay rules, as in Fontra, and the rules are Font settings; the .glyphs download writes " +
-  "only the bracket layers that came from GlyphsApp. " +
-  "Turning it on or off changes nothing in the font: rules and brackets stay as they are.";
+  "Turning it on or off changes nothing in the font: rules and brackets stay as they are. " +
+  "Only the project's admins change it.";
 
 export function glyphsCompatiblePath(projectId) {
   return `/api/hive/projects/${encodeURIComponent(projectId)}/glyphsapp-compatible`;
@@ -1978,8 +1981,11 @@ export async function glyphsCompatiblePanel(projectId) {
     });
     panel.replaceChildren(
       el("h3", { style: "margin-top:0" }, ["GlyphsApp-compatible"]),
-      el("label", { class: "row" }, [box, "GlyphsApp-compatible"]),
-      el("p", { class: "note" }, [GLYPHSAPP_COMPATIBLE_NOTE, " Only the project's admins change it."]),
+      el("p", { class: "note" }, [GLYPHSAPP_COMPATIBLE_SENTENCE]),
+      el("div", { class: "choices" }, [el("label", {}, [box, "On for this project"])]),
+      el("p", { class: "note compatible-on" }, [GLYPHSAPP_COMPATIBLE_ON]),
+      el("p", { class: "note compatible-off" }, [GLYPHSAPP_COMPATIBLE_OFF]),
+      el("p", { class: "note" }, [GLYPHSAPP_COMPATIBLE_NOTE]),
       el("div", { class: "error" }, [problem]),
       el("div", { class: "ok" }, [message]),
     );

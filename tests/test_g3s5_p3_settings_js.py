@@ -117,6 +117,23 @@ def test_project_settings_has_the_switch_for_the_admins(browser_and_url):
     page.wait_for_selector(".glyphsapp-compatible input[type=checkbox]")
     text = page.inner_text(".glyphsapp-compatible")
     assert "GlyphsApp-compatible" in text and "changes nothing in the font" in text
+    # The look of the other panels (lot g3-s5c): the title, a short sentence,
+    # the box and its label on one line at the left, On and Off on a line each.
+    assert text.count("GlyphsApp-compatible") == 1  # the title only: the label is not repeated
+    assert page.inner_text(".glyphsapp-compatible h3") == "GlyphsApp-compatible"
+    assert "Follow GlyphsApp's model for conditional substitutions." in text
+    label = page.locator(".glyphsapp-compatible .choices label")
+    assert label.count() == 1 and label.inner_text().strip() == "On for this project"
+    box, line = page.locator(".glyphsapp-compatible input[type=checkbox]").bounding_box(), label.bounding_box()
+    assert box["x"] - line["x"] < 4  # at the left of its line, not centred
+    assert page.locator(".glyphsapp-compatible input[type=checkbox]").evaluate(
+        "e => e.parentElement === e.closest('label') && e.closest('label').getBoundingClientRect().height < 40"
+    )  # box and label on one line
+    on, off = page.locator(".glyphsapp-compatible .compatible-on"), page.locator(".glyphsapp-compatible .compatible-off")
+    assert on.inner_text().startswith("On: ") and off.inner_text().startswith("Off: ")
+    assert on.bounding_box()["y"] < off.bounding_box()["y"]  # two lines, not one block
+    assert len(on.inner_text()) < 120 and len(off.inner_text()) < 130
+    assert "Only the project's admins change it." in text
     assert not page.is_checked(".glyphsapp-compatible input[type=checkbox]")
     page.click(".glyphsapp-compatible input[type=checkbox]")
     page.wait_for_function("calls.some(c => c.method === 'PUT' && c.path.endsWith('/glyphsapp-compatible'))")
