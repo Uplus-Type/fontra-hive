@@ -258,8 +258,9 @@ class ExportReport:
         if not parts:
             parts.append("nothing changed")
         text = "Glyphs: " + ", ".join(parts)
-        if self.interpolated:
-            text += f"; {count(len(self.interpolated), 'layer')} interpolated for the masters: {names(self.interpolated)}"
+        # The layers Hive interpolates for the masters or the brackets are not
+        # listed (lot g3-s5d): the list can be very long. ``interpolated`` stays
+        # in ``to_json()``.
         if self.decomposed:
             text += f"; {len(self.decomposed)} decomposed: {names(self.decomposed)}"
         if self.refused:
