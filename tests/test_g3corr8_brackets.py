@@ -296,3 +296,26 @@ def test_the_anchors_of_a_filled_layer_keep_their_orientation(tmp_path, between)
     for made in (server_bracket(between, "A"), panel_bracket(tmp_path, between, "A")):
         anchors = drawn(made)[SEMIBOLD][3]
         assert anchors and all(a[3] == str({ORIENTATION: "center"}) for a in anchors), anchors
+
+
+def test_a_filled_layer_is_rounded_alike_by_the_server_the_panel_and_the_export(tmp_path, between):
+    """SemiBold is half way between Light and 700 on this axis: an odd
+    difference gives a half, which goes up everywhere."""
+    for name in ("A", "Aacute"):
+        server, panel = drawn(server_bracket(between, name)), drawn(panel_bracket(tmp_path, between, name))
+        assert server == panel, name
+        advance, coordinates, components, anchors = server[SEMIBOLD]
+        numbers = [advance, *coordinates, *(v for c in components for v in c[1:3]), *(v for a in anchors for v in a[1:3])]
+        assert all(v == int(v) for v in numbers), (name, numbers)
+        make_pair(between, name, f"{name}.new", name=f"Ces {name}")
+        out = tmp_path / f"{name}.glyphs"
+        export_to(between, out)
+        parent = next(L for L in raw_glyph(out, name)["layers"] if L["layerId"] == SEMIBOLD)
+        bracket = bracket_layers(out, name)[SEMIBOLD]
+        for key in ("width", "shapes", "anchors"):
+            assert bracket.get(key) == parent.get(key), (name, key)
+
+
+def test_a_half_goes_up_not_to_the_even_unit():
+    rounded = bs._rounded_glyph({"xAdvance": 690.5, "path": {"coordinates": [0.5, -0.5, 2.5, 1.49]}, "anchors": [{"name": "top", "x": 2.5, "y": 1}]})
+    assert (rounded["xAdvance"], rounded["path"]["coordinates"], rounded["anchors"][0]["x"]) == (691, [1, 0, 3, 1], 3)

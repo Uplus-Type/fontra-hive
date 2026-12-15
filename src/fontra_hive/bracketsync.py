@@ -841,11 +841,15 @@ def default_master(sources, axes) -> str | None:
 
 def _rounded_glyph(drawn: dict) -> dict:
     """A drawing interpolated by Hive, to whole units (as the export does for
-    the layers it fills: GlyphsApp's *Re-interpolate* works on its grid)."""
+    the layers it fills: GlyphsApp's *Re-interpolate* works on its grid), a
+    half up as the export and Fontra's panels round it, not to the even
+    unit as Python does (audit G3R5-5)."""
+    from fontTools.misc.roundTools import otRound
+
     out = copy.deepcopy(drawn)
 
     def whole(value):
-        return int(round(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
+        return otRound(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
 
     path = out.get("path")
     if isinstance(path, dict) and isinstance(path.get("coordinates"), list):
@@ -860,7 +864,7 @@ def _rounded_glyph(drawn: dict) -> dict:
         for key in ("x", "y"):
             if key in anchor:
                 anchor[key] = whole(anchor[key])
-    for key in ("xAdvance", "yAdvance"):
+    for key in ("xAdvance", "yAdvance", "verticalOrigin"):
         if key in out:
             out[key] = whole(out[key])
     return out

@@ -509,6 +509,21 @@ function keepComponentData(drawn, base) {
   });
 }
 
+// A drawing Hive interpolates, to whole units, as Fontra rounds a source it
+// interpolates (addSourceFromInterpolation: the path's roundCoordinates, the
+// components' origins), its anchors and advance too, as the server does
+// (bracketsync._rounded_glyph; audit G3R5-5).
+function roundDrawing(drawn) {
+  const round = (object, keys) => {
+    for (const key of keys) if (typeof object?.[key] === "number") object[key] = Math.round(object[key]);
+  };
+  if (drawn.path?.roundCoordinates) drawn.path = drawn.path.roundCoordinates();
+  else if (drawn.path?.coordinates) drawn.path.coordinates = Array.from(drawn.path.coordinates, Math.round);
+  for (const component of drawn.components || []) round(component.transformation, ["translateX", "translateY"]);
+  for (const anchor of drawn.anchors || []) round(anchor, ["x", "y"]);
+  round(drawn, ["xAdvance", "yAdvance", "verticalOrigin"]);
+}
+
 // For each master the glyph has no source at (lot g3-s5c): ``{sourceId:
 // {glyph, source}}``, the drawing Hive interpolates at that master (the
 // glyph's own controller), else a copy of the glyph's source at its first
@@ -539,7 +554,10 @@ export async function filledLayersOf(controller, fontSources, axes = null) {
     try {
       const answer = await controller.instantiate?.({ ...(fontSource?.location || {}) });
       drawn = answer?.instance ? answer.instance.copy?.() ?? structuredClone(answer.instance) : null;
-      if (drawn) keepComponentData(drawn, glyph.layers[base.layerName].glyph);
+      if (drawn) {
+        keepComponentData(drawn, glyph.layers[base.layerName].glyph);
+        roundDrawing(drawn);
+      }
     } catch (error) {
       drawn = null;
     }
