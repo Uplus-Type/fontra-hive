@@ -24,9 +24,9 @@ def test_the_server_makes_the_bracket_or_says_why(tmp_path, sequence):
     async def go():
         for opening in range(2 if sequence == "after a reload" else 1):
             async with Bench(package) as b:
-                glyph = await glyph_json(b, "A")
+                glyph = await glyph_json(b, "A")  # opened again, it has no sources any more (none in its JSON)
                 change = {"p": ["glyphs", "A"], "f": "=", "a": ["sources", []]}
-                back = {"p": ["glyphs", "A"], "f": "=", "a": ["sources", glyph["sources"]]}
+                back = {"p": ["glyphs", "A"], "f": "=", "a": ["sources", glyph.get("sources", [])]}
                 await b.edit(change, back)
                 rules, glyphMap = await b.rules(), await b.glyphMap()
                 index = [r["name"] for r in rules["rules"]].index("testrule")

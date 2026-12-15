@@ -1098,8 +1098,8 @@ async def rules_refusal(font: "Font", rules, touched) -> str | None:
       with a range, an empty range);
     - a pair from a glyph the font does not have, from a bracket glyph, to
       itself;
-    - a pair to a glyph of the font that has no source at one of the
-      parent's masters;
+    - a pair from a glyph without any drawing, or to a glyph of the font
+      without any;
     - a range that overlaps another bracket of the same glyph."""
     axes = font.axes
     extremes = {n: (lo, hi) for n, lo, hi in axes}
@@ -1157,9 +1157,17 @@ async def rules_refusal(font: "Font", rules, touched) -> str | None:
             def ownBracket(name, parent=parent):
                 return name == parent or parent_of(name) == parent
 
+            targetGlyph = await font.glyph(target) if target in glyphMap else None
+            info = ((targetGlyph or {}).get("customData") or {}).get(BRACKET)
+            # A bracket to make, of a glyph without a drawing: wherever the
+            # pair goes (audit G3R5-3). The parent's own bracket is made
+            # already: its range may change.
+            if not is_bracket_of(target, parent, info) and not has_drawing(parentGlyph):
+                return (
+                    f"{label}: {parent} has no drawing (no source with a layer) to copy: no bracket can be made. "
+                    f"Draw {parent} first. Nothing changed."
+                )
             if target in glyphMap:
-                targetGlyph = await font.glyph(target)
-                info = ((targetGlyph or {}).get("customData") or {}).get(BRACKET)
                 if is_bracket_of(target, parent, info) and is_locked(targetGlyph):
                     return f"{label}: {target} is locked (Fontra's lock): its range stays. Unlock it first."
                 if not is_bracket_of(target, parent, info):
@@ -1177,11 +1185,6 @@ async def rules_refusal(font: "Font", rules, touched) -> str | None:
                             f"would hold nothing. Draw {target} first, or write the pair to a new name "
                             f"({parent} → {parent}.alt): Hive then makes the bracket from {parent}'s drawing."
                         )
-            elif not has_drawing(parentGlyph):
-                return (
-                    f"{label}: {parent} has no drawing (no source with a layer) to copy: no bracket can be made. "
-                    f"Draw {parent} first."
-                )
             else:
                 # A copy of the parent's masters: one that uses a bracket of
                 # its own to be made would hold itself.

@@ -16,15 +16,18 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
 import glyphsdiff  # noqa: E402
 from g3corr8_bench import (  # noqa: E402
+    Bench,
     advances,
     font_sources,
+    keep_sources,
     make_pair,
     panel_bracket,
     place_sources,
     put_font_source,
+    run,
     server_bracket,
 )
-from test_g3corr2_rules import read  # noqa: E402
+from test_g3corr2_rules import ReadOnlyError, add_glyph_like, add_rules, read, rule, rules_change  # noqa: E402
 from test_glyphs_export import compile_with_fontc, export_to, find_fontc, imported  # noqa: E402
 from test_glyphs_skeleton import hiveborn, skeleton_export  # noqa: E402
 
@@ -184,3 +187,41 @@ def test_the_ttf_has_the_bracket_of_placed_sources(tmp_path):
     export_to(package, tmp_path / "o.glyphs")
     compile_with_fontc(fontc, tmp_path / "o.glyphs", tmp_path / "o.ttf")
     assert substitutions(tmp_path / "o.ttf").get("A") == A1
+
+
+# --- G3R5-3: a parent without any drawing is refused, wherever its pair goes ---------------
+
+
+@pytest.mark.parametrize("target", ["A.new", "A.alt"])
+def test_a_parent_without_drawing_is_refused_and_nothing_changed(tmp_path, target):
+    package = imported(tmp_path / "p")
+    keep_sources(package, "A", [])
+
+    async def go():
+        async with Bench(package) as b:
+            await add_glyph_like(b, "H", "A.alt")
+            before = await b.glyphMap(), await b.rules()
+            with pytest.raises(ReadOnlyError, match=r"A has no drawing .* Draw A first\. Nothing changed\."):
+                await add_rules(b, rule("Ces", {"A": target}, ("Weight", 650, 900)))
+            assert before == (await b.glyphMap(), await b.rules())
+
+    run(go())
+
+
+def test_the_range_of_a_bracket_made_before_may_still_change(tmp_path):
+    """The control: the bracket is there, its parent has lost its drawing since."""
+    package = imported(tmp_path / "p")
+    make_pair(package, "A", "A.new")
+    keep_sources(package, "A", [])
+
+    async def go():
+        async with Bench(package) as b:
+            before = await b.rules()
+            after = {**before, "rules": [dict(r) for r in before["rules"]]}
+            mine = next(r for r in after["rules"] if "A" in r["substitutions"])
+            mine["conditionSets"] = [{"conditions": [{"name": "Weight", "minValue": 700, "maxValue": 900}]}]
+            mine["substitutions"] = {"A": mine["substitutions"]["A"]}
+            await b.edit(*rules_change(before, after))
+            return [r["name"] for r in (await b.rules())["rules"] if "A" in r["substitutions"]]
+
+    assert run(go()) == ["BRACKET.Weight_700_900"]
