@@ -65,6 +65,8 @@ LOCKED = "fontra.glyph.locked"
 SKIP_EXPORT = "public.skipExportGlyphs"
 STATUS = "fontra.development.status"
 GLYPHS_LAYER_ID = "com.glyphsapp.layer.layerId"
+COMPONENT_ALIGNMENT = "com.glyphsapp.component.alignment"
+COMPONENT_ANCHOR = "com.glyphsapp.component.anchor"
 CUSTOM_PARAMETERS = "com.fontrahive.glyphs.customParameters"
 FEATURE_FOR_VARIATIONS = "Feature for Feature Variations"
 RULE_PREFIX = "BRACKET."
@@ -806,6 +808,37 @@ def all_masters(sources: dict) -> list:
     ]
 
 
+def filled_component_data(baseComponents, index: int) -> dict:
+    """The ``customData`` of the component ``index`` of a layer Hive
+    interpolates, which Fontra's interpolation does not give: the anchor it
+    is attached to, as the base source (``baseComponents``) says it, and the
+    automatic alignment off (GlyphsApp would move the component). One
+    function for a bracket's layers (:func:`filled_layers`, JSON) and the
+    file's (``glyphsexport.fill_masters``, Fontra's objects), audit G3R5-4."""
+    components = baseComponents or []
+    data = (_get(components[index], "customData") or {}) if index < len(components) else {}
+    kept = {COMPONENT_ANCHOR: data[COMPONENT_ANCHOR]} if COMPONENT_ANCHOR in data else {}
+    return {**kept, COMPONENT_ALIGNMENT: -1}
+
+
+def _with_base_data(drawn: dict, base: dict) -> dict:
+    """``drawn`` (an interpolated drawing, JSON) with what its components
+    keep of the drawing ``base``."""
+    out = copy.deepcopy(drawn)
+    for index, component in enumerate(out.get("components") or []):
+        component["customData"] = filled_component_data(base.get("components"), index)
+    return out
+
+
+def default_master(sources, axes) -> str | None:
+    """The master at the default of every axis, or None."""
+    defaults = axis_defaults(axes)
+    for sourceId, fontSource in all_masters(sources):
+        if defaults and _same_location(_whole_location(_get(fontSource, "location"), defaults), defaults):
+            return sourceId
+    return None
+
+
 def _rounded_glyph(drawn: dict) -> dict:
     """A drawing interpolated by Hive, to whole units (as the export does for
     the layers it fills: GlyphsApp's *Re-interpolate* works on its grid)."""
@@ -838,7 +871,7 @@ async def filled_layers(font: "Font", name: str, glyph: dict | None) -> dict:
     source: what a bracket holds there (lot g3-s5c, as the export's
     ``fill_masters`` does for the layers a master lacks): the drawing Hive
     interpolates at that master, else a copy of the glyph's source (the one
-    at its first master, or its only one). ``source``: the one the status
+    at the default master, or its first, or its only one). ``source``: the one the status
     comes from. Empty when the glyph has no drawing at all: that does not
     calculate."""
     layers = (glyph or {}).get("layers") or {}
@@ -849,7 +882,7 @@ async def filled_layers(font: "Font", name: str, glyph: dict | None) -> dict:
         if found is not None and found.get("layerName") in layers:
             have[sourceId] = found
     if have:
-        base = next(iter(have.values()))
+        base = have.get(default_master(font.sources, font.axes)) or next(iter(have.values()))
     else:
         base = next((s for s in (glyph or {}).get("sources") or [] if s.get("layerName") in layers), None)
         if base is None:
@@ -864,7 +897,8 @@ async def filled_layers(font: "Font", name: str, glyph: dict | None) -> dict:
                 drawn = await font.interpolate(name, sourceId, fontSource)
             except Exception:
                 drawn = None
-        drawn = _rounded_glyph(drawn) if drawn else copy.deepcopy(layers[base["layerName"]].get("glyph") or {})
+        baseDrawing = layers[base["layerName"]].get("glyph") or {}
+        drawn = _rounded_glyph(_with_base_data(drawn, baseDrawing)) if drawn else copy.deepcopy(baseDrawing)
         filled[sourceId] = (drawn, base)
     return filled
 

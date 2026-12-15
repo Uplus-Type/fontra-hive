@@ -1582,15 +1582,12 @@ async def fill_masters(glyph, target, interpolator, model: GlyphsModel, problems
         static = instance.glyph
         components = []
         for i, component in enumerate(static.components):
-            data = dict(defaultGlyph.components[i].customData) if i < len(defaultGlyph.components) else {}
-            data = {k: v for k, v in data.items() if k == "com.glyphsapp.component.anchor"}
-            data["com.glyphsapp.component.alignment"] = -1
             t = component.transformation
             components.append(
                 replace(
                     component,
                     transformation=replace(t, translateX=otRound(t.translateX), translateY=otRound(t.translateY)),
-                    customData=data,
+                    customData=bracketsync.filled_component_data(defaultGlyph.components, i),
                 )
             )
         byName = {}

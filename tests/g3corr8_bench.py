@@ -82,15 +82,18 @@ def place_sources(package, name, defaults=None):
     edit_glyph(package, name, change)
 
 
-def move_source(package, name, sourceId, location, edit=None):
-    """The source of ``name`` at the font source ``sourceId``, placed at
-    ``location`` instead; ``edit``: a change of its drawing."""
+def add_source(package, name, like, location, edit=None):
+    """A source of ``name`` placed at ``location`` (between the masters), a
+    copy of its drawing at the font source ``like``; ``edit``: a change of it."""
+    from fontra.core.classes import GlyphSource, Layer
 
     def change(glyph):
-        source = next(s for s in glyph.sources if s.locationBase == sourceId)
-        source.name, source.location, source.locationBase = "placed", location, None
+        source = next(s for s in glyph.sources if s.locationBase == like)
+        drawing = copy.deepcopy(glyph.layers[source.layerName].glyph)
         if edit is not None:
-            edit(glyph.layers[source.layerName].glyph)
+            edit(drawing)
+        glyph.sources.append(GlyphSource(name="between", layerName="between", location=location))
+        glyph.layers["between"] = Layer(glyph=drawing)
 
     edit_glyph(package, name, change)
 

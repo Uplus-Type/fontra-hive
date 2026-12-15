@@ -499,6 +499,16 @@ export function bracketGlyph(name, parent, parentGlyph, fontSources, box, axes, 
   };
 }
 
+// What the components of a layer Hive interpolates keep of the glyph's base
+// source, as bracketsync.filled_component_data (audit G3R5-4): the anchor
+// each is attached to; its automatic alignment off (GlyphsApp would move it).
+function keepComponentData(drawn, base) {
+  (drawn.components || []).forEach((component, index) => {
+    const anchor = base?.components?.[index]?.customData?.[COMPONENT_ANCHOR];
+    component.customData = { ...(anchor !== undefined ? { [COMPONENT_ANCHOR]: anchor } : {}), [COMPONENT_ALIGNMENT]: -1 };
+  });
+}
+
 // For each master the glyph has no source at (lot g3-s5c): ``{sourceId:
 // {glyph, source}}``, the drawing Hive interpolates at that master (the
 // glyph's own controller), else a copy of the glyph's source at its first
@@ -515,8 +525,12 @@ export async function filledLayersOf(controller, fontSources, axes = null) {
   const have = masters.filter(([id]) => layerOf(masterSourceOf(glyph, id, fontSources, defaults)));
   const lacking = masters.filter((m) => !have.includes(m));
   if (!glyph || !lacking.length) return {};
+  // The default master's source, else the first master's it has.
+  const atDefault = have.find(([, fontSource]) =>
+    Object.entries(wholeLocation(fontSource?.location, defaults)).every(([axis, v]) => Math.abs(v - defaults[axis]) <= EPSILON)
+  );
   const base = have.length
-    ? masterSourceOf(glyph, have[0][0], fontSources, defaults)
+    ? masterSourceOf(glyph, (atDefault ?? have[0])[0], fontSources, defaults)
     : (glyph.sources || []).find((s) => glyph.layers?.[s.layerName]);
   if (!base) return {};
   const filled = {};
@@ -524,7 +538,8 @@ export async function filledLayersOf(controller, fontSources, axes = null) {
     let drawn = null;
     try {
       const answer = await controller.instantiate?.({ ...(fontSource?.location || {}) });
-      drawn = answer?.instance || null;
+      drawn = answer?.instance ? answer.instance.copy?.() ?? structuredClone(answer.instance) : null;
+      if (drawn) keepComponentData(drawn, glyph.layers[base.layerName].glyph);
     } catch (error) {
       drawn = null;
     }

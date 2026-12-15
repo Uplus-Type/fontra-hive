@@ -17,7 +17,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import glyphsdiff  # noqa: E402
 from g3corr8_bench import (  # noqa: E402
     Bench,
+    add_source,
     advances,
+    drawn,
+    edit_glyph,
     font_sources,
     keep_sources,
     make_pair,
@@ -28,6 +31,7 @@ from g3corr8_bench import (  # noqa: E402
     server_bracket,
 )
 from test_g3corr2_rules import ReadOnlyError, add_glyph_like, add_rules, read, rule, rules_change  # noqa: E402
+from test_g3s4_masters import SEMIBOLD, add_semibold  # noqa: E402
 from test_glyphs_export import compile_with_fontc, export_to, find_fontc, imported  # noqa: E402
 from test_glyphs_skeleton import hiveborn, skeleton_export  # noqa: E402
 
@@ -225,3 +229,70 @@ def test_the_range_of_a_bracket_made_before_may_still_change(tmp_path):
             return [r["name"] for r in (await b.rules())["rules"] if "A" in r["substitutions"]]
 
     assert run(go()) == ["BRACKET.Weight_700_900"]
+
+
+# --- G3R5-4, G3R5-5: a layer Hive interpolates for a bracket is the export's ----------------
+
+
+ALIGNMENT, ATTACHED = "com.glyphsapp.component.alignment", "com.glyphsapp.component.anchor"
+ORIENTATION = "com.fontrahive.glyphs.orientation"
+
+
+@pytest.fixture
+def between(tmp_path):
+    """HiveTest with a third master, SemiBold (500), where A and Aacute have no
+    source, and a source of theirs between the masters (700): SemiBold is
+    filled for their bracket."""
+    package = imported(tmp_path / "p")
+    add_semibold(package)
+    light, bold = [k for k in font_sources(package) if k != SEMIBOLD]
+
+    def wider(drawing):
+        drawing.xAdvance += 51
+        for component in drawing.components:
+            component.transformation.translateX += 31
+
+    for name in ("A", "Aacute"):
+        add_source(package, name, bold, {"Weight": 700}, wider)
+    return package
+
+
+def test_the_components_of_a_filled_layer_keep_their_place_in_glyphsapp(tmp_path, between):
+    """The automatic alignment off and the anchor kept, in the server's layer,
+    the panel's, and the one the export writes for the parent: the same."""
+    light = next(k for k, v in font_sources(between).items() if v.name == "Light")
+
+    def automatic(glyph):
+        for source in glyph.sources:
+            for component in glyph.layers[source.layerName].glyph.components:
+                component.customData = {ATTACHED: "top"} if component.name == "acutecomb" else {}
+
+    edit_glyph(between, "Aacute", automatic)
+    made = server_bracket(between, "Aacute")
+    components = {c[0]: c[3] for c in drawn(made)[SEMIBOLD][2]}
+    assert components == {"A": {ALIGNMENT: -1}, "acutecomb": {ATTACHED: "top", ALIGNMENT: -1}}
+    # A layer copied, not interpolated, stays as it is.
+    assert {c[0]: c[3] for c in drawn(made)[light][2]} == {"A": {}, "acutecomb": {ATTACHED: "top"}}
+    assert [c[3] for c in drawn(panel_bracket(tmp_path, between, "Aacute"))[SEMIBOLD][2]] == list(components.values())
+    make_pair(between, "Aacute", "Aacute.new")
+    out = tmp_path / "o.glyphs"
+    export_to(between, out)
+
+    def shapes(layer):
+        return [(s["ref"], s.get("alignment"), s.get("anchor")) for s in layer["shapes"]]
+
+    parent = next(L for L in raw_glyph(out, "Aacute")["layers"] if L["layerId"] == SEMIBOLD)
+    assert shapes(bracket_layers(out, "Aacute")[SEMIBOLD]) == shapes(parent)
+    assert [s[1] for s in shapes(parent)] == [-1, -1]
+
+
+def test_the_anchors_of_a_filled_layer_keep_their_orientation(tmp_path, between):
+    def turn(glyph):
+        for source in glyph.sources:
+            for anchor in glyph.layers[source.layerName].glyph.anchors:
+                anchor.customData = {ORIENTATION: "center"}
+
+    edit_glyph(between, "A", turn)
+    for made in (server_bracket(between, "A"), panel_bracket(tmp_path, between, "A")):
+        anchors = drawn(made)[SEMIBOLD][3]
+        assert anchors and all(a[3] == str({ORIENTATION: "center"}) for a in anchors), anchors
