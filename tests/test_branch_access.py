@@ -514,7 +514,7 @@ def test_who_may_change_the_list_and_whom_it_may_hold(manager):
         # The default branch has its own setting; an unknown branch is absent.
         assert await refused("jeremie", {"writers": []}, branch="main") == (
             409,
-            "main has its own setting, in the project's settings.",
+            "main has its own setting, in Project settings.",
         )
         assert (await refused("jeremie", None, branch="nope", method="GET"))[0] == 404
         # Who can be ticked: the designers (managers and admins always write).

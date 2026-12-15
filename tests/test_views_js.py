@@ -1237,7 +1237,7 @@ def test_share_says_who_changes_what_goes_beyond_the_glyph(browser_and_url):
     line = page.query_selector(".hive-dialog .writers-line")
     assert line.text_content() == (
         "Beyond the glyph: Font settings: managers and admins only · Kerning: all"
-        " designers · Plug-in data: all designers. Change in the project's settings"
+        " designers · Plug-in data: all designers. Change in Project settings"
     )
     assert (
         line.query_selector("a").get_attribute("href") == "/#project/uplustype/Mutator"

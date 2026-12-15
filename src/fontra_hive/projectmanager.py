@@ -1770,7 +1770,7 @@ class DevHiveProjectManager(CommentRoutesMixin):
                 _refuseFollowsRemote(branch)
                 if isDefaultBranch(branch, default):
                     raise web.HTTPConflict(
-                        text=f"{default} has its own setting, in the project's settings."
+                        text=f"{default} has its own setting, in Project settings."
                     )
                 if not mayChangeWriters(access, meta):
                     raise web.HTTPForbidden(

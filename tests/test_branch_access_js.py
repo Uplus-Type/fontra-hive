@@ -340,7 +340,7 @@ def test_share_says_who_edits_main(browser_and_url):
     assert page.inner_text(".hive-dialog .writers-line") == (
         "Editing main: managers and admins only. Beyond the glyph: Font settings: all"
         " designers · Kerning: all designers · Plug-in data: all designers."
-        " See the project's settings"
+        " See Project settings"
     )
     page.close()
 

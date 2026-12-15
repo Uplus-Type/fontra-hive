@@ -2658,7 +2658,7 @@ export function openShareDialog(projectName, { onClose, free = false, billingUrl
         writersSummary(data.writers.domains),
         ". ",
         el("a", { href: projectSettingsURL(projectName), target: "_blank" }, [
-          data.writers.canChange ? "Change in the project's settings" : "See the project's settings",
+          data.writers.canChange ? "Change in Project settings" : "See Project settings",
         ]),
       ]));
     }

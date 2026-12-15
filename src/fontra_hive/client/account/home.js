@@ -258,7 +258,7 @@ function projectCard(p) {
           event.preventDefault();
           location.hash = projectHash(p.id);
         },
-      }, ["Settings"]),
+      }, ["Project settings"]),
     ]),
   ]);
 }
@@ -795,7 +795,7 @@ const GITHUB_NOTICES = {
   cancelled: "GitHub was not connected.",
   failed: "GitHub did not complete the connection. Please try again.",
   "wrong-account": "That GitHub connection was started from another Hive account.",
-  restart: "Start the GitHub connection from a project's settings in Hive.",
+  restart: "Start the GitHub connection from Project settings in Hive.",
 };
 
 // The trip to GitHub runs in a tab of its own (GitHub does not always send
@@ -1480,7 +1480,7 @@ async function commentsSection(projectId, issueNumber = null) {
             onclick: () => card.startFontTopic(),
           }, ["New topic"])
         : null,
-      el("a", { href: projectHash(projectId) }, [el("button", { class: "secondary" }, ["Back to the project"])]),
+      el("a", { href: projectHash(projectId) }, [el("button", { class: "secondary" }, ["Back to Project settings"])]),
     ]),
     el("div", { class: "panel" }, [filters, count, table]),
   );
@@ -1515,7 +1515,7 @@ async function projectSection(projectId) {
   notice = null;
   const content = [
     el("h2", {}, [
-      el("span", { class: "grow" }, [project.id, project.trashed ? " (in the trash)" : ""]),
+      el("span", { class: "grow" }, [`${project.id} — Project settings`, project.trashed ? " (in the trash)" : ""]),
       project.trashed || !withFont ? null : el("a", { href: openURL(project.id) }, [el("button", {}, ["Open"])]),
     ]),
     el("p", { class: "note" }, [`Your role: ${project.role}.`]),
