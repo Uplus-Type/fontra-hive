@@ -319,3 +319,98 @@ def test_a_filled_layer_is_rounded_alike_by_the_server_the_panel_and_the_export(
 def test_a_half_goes_up_not_to_the_even_unit():
     rounded = bs._rounded_glyph({"xAdvance": 690.5, "path": {"coordinates": [0.5, -0.5, 2.5, 1.49]}, "anchors": [{"name": "top", "x": 2.5, "y": 1}]})
     assert (rounded["xAdvance"], rounded["path"]["coordinates"], rounded["anchors"][0]["x"]) == (691, [1, 0, 3, 1], 3)
+
+
+# --- G3R5-6: a bracket has sources at its parent's masters (Jérémie, 15 December 2026, b) ---
+
+
+def masters_of(glyph) -> list:
+    return [s.get("locationBase") for s in glyph["sources"]]
+
+
+def both(tmp_path, package, name):
+    server, panel = server_bracket(package, name), panel_bracket(tmp_path, package, name)
+    assert drawn(server) == drawn(panel)
+    return server
+
+
+@pytest.mark.parametrize("kept", [0, 1])
+def test_one_source_one_bracket_source_the_same_drawing(tmp_path, kept):
+    package = imported(tmp_path / "p")
+    mine = list(font_sources(package))[kept]
+    keep_sources(package, "A", [mine])
+    made = both(tmp_path, package, "A")
+    assert masters_of(made) == [mine] and advances(made)[mine] == [650, 730][kept]
+
+
+def test_a_master_only_a_few_glyphs_have_is_not_in_the_bracket(tmp_path):
+    package = imported(tmp_path / "p")
+    add_semibold(package)
+    made = both(tmp_path, package, "A")
+    assert masters_of(made) == [k for k in font_sources(package) if k != SEMIBOLD]
+    assert SEMIBOLD in masters_of(both(tmp_path, package, "H"))  # H has a source there
+
+
+def test_a_source_between_the_masters_has_the_bracket_at_all_of_them(tmp_path, between):
+    made = both(tmp_path, between, "A")
+    assert masters_of(made) == list(font_sources(between))
+
+
+def test_an_only_source_between_the_masters_is_copied_at_the_default_one(tmp_path):
+    package = imported(tmp_path / "p")
+    light, bold = font_sources(package)
+    add_source(package, "A", bold, {"Weight": 700})
+
+    def only(glyph):
+        glyph.sources = [s for s in glyph.sources if s.layerName == "between"]
+        glyph.layers = {"between": glyph.layers["between"]}
+
+    edit_glyph(package, "A", only)
+    made = both(tmp_path, package, "A")
+    assert masters_of(made) == [light] and advances(made)[light] == 730
+
+
+def test_a_pole_of_the_glyphs_own_axis_is_no_place_between_the_masters():
+    axes = bs.design_axes(AXES)
+    glyph = {
+        "axes": [{"name": "pole"}],
+        "sources": [
+            {"layerName": "a", "locationBase": "regular", "location": {}},
+            {"layerName": "b", "locationBase": "regular", "location": {"pole": 1}},
+        ],
+        "layers": {"a": {}, "b": {}},
+    }
+    assert bs.bracket_masters(glyph, MASTERS, axes) == ["regular"]
+
+
+@pytest.mark.parametrize("case", ["one source", "a third master", "a component"])
+def test_a_file_not_touched_comes_back_as_the_font_it_was(tmp_path, case):
+    """The export gives the parent and its bracket a layer at each master; an
+    import of the file, nothing changed, has the sources the font had."""
+    package = imported(tmp_path / "p")
+    target = "A.new"
+    if case == "a third master":
+        add_semibold(package)
+    else:
+        keep_sources(package, "A", [list(font_sources(package))[0]])
+    if case == "a component":
+        target = "A.alt"
+
+        async def alt():
+            async with Bench(package) as b:
+                await add_glyph_like(b, "H", "A.alt")
+
+        run(alt())
+    make_pair(package, "A", target)
+    out = tmp_path / "o.glyphs"
+    report = export_to(package, out)
+    assert not report.problems, report.problems
+    masters = {m["id"] for m in glyphsdiff.load(out)["fontMaster"]}
+    layers = raw_glyph(out, "A")["layers"]
+    assert {L["layerId"] for L in layers if not L.get("associatedMasterId")} == masters
+    assert set(bracket_layers(out, "A")) == masters
+    before, _, _ = read(package, ["A", A1])
+    after, _, _ = read(imported(tmp_path / "again", source=out), ["A", A1])
+    for name in ("A", A1):
+        assert advances(after[name]) == advances(before[name]), name
+        assert sorted(masters_of(after[name])) == sorted(masters_of(before[name])), name

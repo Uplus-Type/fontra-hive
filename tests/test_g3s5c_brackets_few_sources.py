@@ -5,11 +5,13 @@ master to copy »; *Make it a bracket* on « Ces » (C → C.alt) did nothing).
 
 - a source placed at the position of a master (no ``locationBase``, as a font
   born in Hive makes them) counts as the layer of that master;
-- a master the glyph has no source at takes, for the bracket, the drawing Hive
-  interpolates there, else a copy of the glyph's source (what the export's
-  ``fill_masters`` does for a master a glyph lacks);
-- the same for the target of a pair to a glyph of the font (the component's
-  source);
+- the bracket has a source at the masters where the glyph has one (Jérémie's
+  decision of 15 December 2026, G3R5-6, b: the export interpolates the others
+  for the file, as it does for the glyph); a glyph with a source between the
+  masters has its bracket at all of them, with the drawing Hive interpolates
+  there, else a copy of the glyph's source;
+- the target of a pair to a glyph of the font gives its advance at each of
+  those masters, the same way;
 - what does not calculate (a glyph with no drawing at all) is refused, with a
   sentence.
 
@@ -83,22 +85,26 @@ def made_by_derive(glyphs, rules, interpolate=None):
 # --- A with one source ---------------------------------------------------------------
 
 
-def test_a_glyph_with_one_source_gets_a_layer_at_every_master():
-    one = glyph("C", {"L": 500})
-    font = font_of({"C": one})
-    filled = run(bs.filled_layers(font, "C", one))
-    assert list(filled) == ["B"]  # the master it lacks
-    assert filled["B"][0]["xAdvance"] == 500  # a copy of its only source
-    made = bs.bracket_glyph("C.BRACKET.varAlt01", "C", one, MASTERS, BOX, AXES, filled=filled)
-    assert [s["locationBase"] for s in made["sources"]] == ["L", "B"]
-    assert [made["layers"][s["layerName"]]["glyph"]["xAdvance"] for s in made["sources"]] == [500, 500]
-    assert all(s["customData"] == {bs.STATUS: 2} for s in made["sources"])  # the parent's color
-    # Without the fill (before g3-s5c) it was one layer: GlyphsApp wants one per master.
-    assert [s["locationBase"] for s in bs.bracket_glyph("x", "C", one, MASTERS, BOX, AXES)["sources"]] == ["L"]
+def test_a_glyph_with_one_source_has_a_bracket_with_one_source():
+    for master in MASTERS:
+        one = glyph("C", {master: 500})
+        filled = run(bs.filled_layers(font_of({"C": one}), "C", one))
+        assert filled == {}
+        made = bs.bracket_glyph("C.BRACKET.varAlt01", "C", one, MASTERS, BOX, AXES, filled=filled)
+        assert [s["locationBase"] for s in made["sources"]] == [master]
+        assert [made["layers"][s["layerName"]]["glyph"]["xAdvance"] for s in made["sources"]] == [500]
+        assert all(s["customData"] == {bs.STATUS: 2} for s in made["sources"])  # the parent's color
+
+
+def with_one_between(one):
+    """The glyph with a source more, between the masters."""
+    one["sources"].append({"name": "between", "layerName": "between", "location": {"weight": 600}, "locationBase": None, "inactive": False, "customData": {}})
+    one["layers"]["between"] = {"glyph": drawn(555), "customData": {}}
+    return one
 
 
 def test_the_drawing_hive_interpolates_is_used_when_there_is_one():
-    one = glyph("C", {"L": 500})
+    one = with_one_between(glyph("C", {"L": 500}))
 
     async def interpolate(name, sourceId, fontSource):
         assert (name, sourceId) == ("C", "B") and fontSource["location"] == {"weight": 900}
@@ -138,27 +144,28 @@ def test_a_source_at_the_position_of_a_master_is_the_layer_of_that_master():
 
 def test_a_born_glyph_with_one_source_placed_at_a_master():
     born = glyph("C", {"B": 650}, base=False)
-    filled = run(bs.filled_layers(font_of({"C": born}), "C", born))
-    assert list(filled) == ["L"] and filled["L"][0]["xAdvance"] == 650
+    assert run(bs.filled_layers(font_of({"C": born}), "C", born)) == {}
+    made = bs.bracket_glyph("C.BRACKET.varAlt01", "C", born, MASTERS, BOX, AXES)
+    assert [(s["locationBase"], made["layers"][s["layerName"]]["glyph"]["xAdvance"]) for s in made["sources"]] == [("B", 650)]
 
 
 # --- « Ces »: C → C.alt, both with one source --------------------------------------------
 
 
 def test_ces_makes_the_bracket_whatever_the_sources_of_c_and_c_alt():
-    for label, c, alt in (
-        ("one source each", glyph("C", {"L": 500}), glyph("C.alt", {"L": 520})),
-        ("born, placed", glyph("C", {"L": 500, "B": 600}, base=False), glyph("C.alt", {"L": 520}, base=False)),
-        ("different masters", glyph("C", {"L": 500}), glyph("C.alt", {"B": 540})),
+    for label, c, alt, masters in (
+        ("one source each", glyph("C", {"L": 500}), glyph("C.alt", {"L": 520}), ["L"]),
+        ("born, placed", glyph("C", {"L": 500, "B": 600}, base=False), glyph("C.alt", {"L": 520}, base=False), ["L", "B"]),
+        ("different masters", glyph("C", {"L": 500}), glyph("C.alt", {"B": 540}), ["L"]),
     ):
         glyphs = {"C": c, "C.alt": alt}
         font, derived, said = made_by_derive(glyphs, [rule("C.alt")])
         assert derived is not None and not said, (label, said)
         assert run(bs.rules_refusal(font, [rule("C.alt")], [(0, "C")])) is None, label
-        filled = run(bs.filled_layers(font, "C.alt", alt))
+        filled = run(bs.filled_layers(font, "C.alt", alt, at=bs.bracket_masters(c, MASTERS, AXES)))
         made = bs.component_glyph("C.BRACKET.varAlt01", "C", c, "C.alt", alt, MASTERS, BOX, AXES, filled=filled)
         assert made is not None, label
-        assert [s["locationBase"] for s in made["sources"]] == ["L", "B"], label
+        assert [s["locationBase"] for s in made["sources"]] == masters, label
         for source in made["sources"]:
             components = made["layers"][source["layerName"]]["glyph"]["components"]
             assert [c["name"] for c in components] == ["C.alt"], label
@@ -166,7 +173,7 @@ def test_ces_makes_the_bracket_whatever_the_sources_of_c_and_c_alt():
 
 def test_the_advance_of_the_component_is_the_targets_at_that_master():
     alt = glyph("C.alt", {"L": 520, "B": 560})
-    made = bs.component_glyph("C.BRACKET.varAlt01", "C", glyph("C", {"L": 500}), "C.alt", alt, MASTERS, BOX, AXES, filled={})
+    made = bs.component_glyph("C.BRACKET.varAlt01", "C", glyph("C", {"L": 500, "B": 600}), "C.alt", alt, MASTERS, BOX, AXES, filled={})
     assert [made["layers"][s["layerName"]]["glyph"]["xAdvance"] for s in made["sources"]] == [520, 560]
 
 

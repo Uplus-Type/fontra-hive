@@ -464,10 +464,10 @@ export function masterSourceOf(glyph, sourceId, fontSources = null, defaults = n
 // The bracket glyph, as plain data: ``{glyph}`` or ``{problem}``.
 // ``fontSources``: the font's sources by id, in the font's order (the
 // sparse ones are no masters); ``newId()``: a Glyphs layer id.
-// ``filled``: ``{sourceId: {glyph, source}}``, what a master the parent has no
-// source at takes (lot g3-s5c): the drawing Hive interpolates there, else a
-// copy of the parent's source (``filledLayersOf``), as the export fills the
-// layers a master lacks.
+// ``filled``: ``{sourceId: {glyph, source}}``, what the bracket has at a master
+// where the parent has no source (``filledLayersOf``, where
+// ``bracketMastersOf`` wants it); elsewhere, no source: the export
+// interpolates it for the file.
 export function bracketGlyph(name, parent, parentGlyph, fontSources, box, axes, newId, filled = null) {
   const sources = [];
   const layers = {};
@@ -524,35 +524,61 @@ function roundDrawing(drawn) {
   round(drawn, ["xAdvance", "yAdvance", "verticalOrigin"]);
 }
 
-// For each master the glyph has no source at (lot g3-s5c): ``{sourceId:
-// {glyph, source}}``, the drawing Hive interpolates at that master (the
-// glyph's own controller), else a copy of the glyph's source at its first
-// master or its only one. Empty when it has no drawing at all. ``axes``:
-// designAxes; without them, the controller's own (Fontra's, in design
-// coordinates).
+// The masters a bracket of the glyph has a source at, by id, as
+// bracketsync.bracket_masters says (Jérémie's decision of 15 December 2026,
+// G3R5-6, b): those where the glyph has one (the export interpolates the
+// others for the file). All of them when the glyph has several sources, one
+// of them between the masters, where a bracket cannot have one; the default
+// one for the copy of an only source that is between the masters.
+export function bracketMastersOf(glyph, fontSources, defaults) {
+  const masters = Object.keys(fontSources || {}).filter((id) => !fontSources[id]?.isSparse);
+  const have = masters.filter((id) => glyph?.layers?.[masterSourceOf(glyph, id, fontSources, defaults)?.layerName]);
+  const drawing = (glyph?.sources || []).filter((s) => !s.inactive && glyph.layers?.[s.layerName]);
+  const places = Object.fromEntries(masters.map((id) => [id, wholeLocation(fontSources[id].location, defaults)]));
+  const same = (a, b) => Object.keys(b).every((axis) => Math.abs(a[axis] - b[axis]) <= EPSILON);
+  if (drawing.length === 1 && !have.length) {
+    return [masters.find((id) => same(places[id], wholeLocation({}, defaults))) ?? masters[0]].filter(Boolean);
+  }
+  if (drawing.length < 2) return have;
+  const own = new Set((glyph.axes || []).map((axis) => axis.name));
+  const between = drawing.some((source) => {
+    const location = Object.fromEntries(Object.entries(source.location || {}).filter(([axis]) => !own.has(axis)));
+    const place = sourceLocation({}, { locationBase: source.locationBase, location }, fontSources, defaults);
+    return place && !masters.some((id) => same(place, places[id]));
+  });
+  return between ? masters : have;
+}
+
+// What the bracket has at those of its masters where the glyph has no source
+// (bracketsync.filled_layers): ``{sourceId: {glyph, source}}``, the drawing
+// Hive interpolates there (the glyph's own controller), else a copy of its
+// source (its only one is always copied). Empty when it has no drawing at
+// all. ``axes``: designAxes; without them, the controller's own (Fontra's, in
+// design coordinates).
 export async function filledLayersOf(controller, fontSources, axes = null) {
   const glyph = controller?.glyph;
   const defaults = axes
     ? axisDefaults(axes)
     : Object.fromEntries((controller?.fontAxesSourceSpace || []).map((a) => [a.name, a.defaultValue]));
-  const masters = Object.entries(fontSources || {}).filter(([, fontSource]) => !fontSource?.isSparse);
-  const layerOf = (source) => (source ? glyph.layers?.[source.layerName] : null);
-  const have = masters.filter(([id]) => layerOf(masterSourceOf(glyph, id, fontSources, defaults)));
-  const lacking = masters.filter((m) => !have.includes(m));
-  if (!glyph || !lacking.length) return {};
-  // The default master's source, else the first master's it has.
-  const atDefault = have.find(([, fontSource]) =>
-    Object.entries(wholeLocation(fontSource?.location, defaults)).every(([axis, v]) => Math.abs(v - defaults[axis]) <= EPSILON)
+  const drawnAt = (id) => {
+    const source = masterSourceOf(glyph, id, fontSources, defaults);
+    return source && glyph.layers?.[source.layerName] ? source : null;
+  };
+  const lacking = bracketMastersOf(glyph, fontSources, defaults).filter((id) => !drawnAt(id));
+  if (!lacking.length) return {};
+  // The default master's source, else the first master's it has, else its first.
+  const masters = Object.keys(fontSources).filter((id) => !fontSources[id]?.isSparse);
+  const atDefault = masters.find((id) =>
+    Object.entries(wholeLocation(fontSources[id].location, defaults)).every(([axis, v]) => Math.abs(v - defaults[axis]) <= EPSILON)
   );
-  const base = have.length
-    ? masterSourceOf(glyph, (atDefault ?? have[0])[0], fontSources, defaults)
-    : (glyph.sources || []).find((s) => glyph.layers?.[s.layerName]);
-  if (!base) return {};
+  const base =
+    (atDefault && drawnAt(atDefault)) || masters.map(drawnAt).find(Boolean) || glyph.sources.find((s) => glyph.layers?.[s.layerName]);
+  const only = glyph.sources.filter((s) => !s.inactive && glyph.layers?.[s.layerName]).length < 2;
   const filled = {};
-  for (const [id, fontSource] of lacking) {
+  for (const id of lacking) {
     let drawn = null;
     try {
-      const answer = await controller.instantiate?.({ ...(fontSource?.location || {}) });
+      const answer = only ? null : await controller.instantiate?.({ ...(fontSources[id]?.location || {}) });
       drawn = answer?.instance ? answer.instance.copy?.() ?? structuredClone(answer.instance) : null;
       if (drawn) {
         keepComponentData(drawn, glyph.layers[base.layerName].glyph);

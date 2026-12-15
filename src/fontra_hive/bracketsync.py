@@ -870,35 +870,78 @@ def _rounded_glyph(drawn: dict) -> dict:
     return out
 
 
-async def filled_layers(font: "Font", name: str, glyph: dict | None) -> dict:
-    """``{sourceId: (drawing, source)}`` for each master where ``glyph`` has no
-    source: what a bracket holds there (lot g3-s5c, as the export's
-    ``fill_masters`` does for the layers a master lacks): the drawing Hive
-    interpolates at that master, else a copy of the glyph's source (the one
-    at the default master, or its first, or its only one). ``source``: the one the status
-    comes from. Empty when the glyph has no drawing at all: that does not
-    calculate."""
+def drawn_sources(glyph: dict | None) -> list:
+    """The sources of ``glyph`` (JSON) that draw it: with a layer, active."""
     layers = (glyph or {}).get("layers") or {}
-    masters = all_masters(font.sources)
-    have = {}
-    for sourceId, fontSource in masters:
-        found = master_source(glyph, sourceId, font.sources, axis_defaults(font.axes))
-        if found is not None and found.get("layerName") in layers:
-            have[sourceId] = found
+    return [s for s in (glyph or {}).get("sources") or [] if s.get("layerName") in layers and not s.get("inactive")]
+
+
+def masters_drawn(glyph: dict | None, sources: dict, axes) -> dict:
+    """``{sourceId: source}``: the masters (not sparse) where ``glyph`` has a
+    source with a layer, in the font's order."""
+    layers = (glyph or {}).get("layers") or {}
+    found = {}
+    for sourceId, _ in all_masters(sources):
+        source = master_source(glyph, sourceId, sources, axis_defaults(axes))
+        if source is not None and source.get("layerName") in layers:
+            found[sourceId] = source
+    return found
+
+
+def bracket_masters(parentGlyph: dict | None, sources: dict, axes) -> list:
+    """The masters a bracket of ``parentGlyph`` has a source at (Jérémie's
+    decision of 15 December 2026, G3R5-6, b): those where the parent has one.
+    The export interpolates the others for the file (``fill_masters``), and a
+    file not touched comes back as the font it was. Two cases need more:
+
+    - the parent has several sources, one of them between the masters, which a
+      bracket cannot have (GlyphsApp has bracket layers at masters only): all
+      the masters, so that what that source draws at a master is in the
+      bracket (:func:`filled_layers`);
+    - its only source is between the masters: the default master, for its copy."""
+    have = list(masters_drawn(parentGlyph, sources, axes))
+    drawing = drawn_sources(parentGlyph)
+    masters = [sourceId for sourceId, _ in all_masters(sources)]
+    if len(drawing) == 1 and not have:
+        default = default_master(sources, axes)
+        return [default] if default is not None else masters[:1]
+    defaults = axis_defaults(axes)
+    places = [_whole_location(_get(sources[m], "location"), defaults) for m in masters]
+    own = {axis.get("name") for axis in (parentGlyph or {}).get("axes") or []}
+    for source in drawing if len(drawing) > 1 else []:
+        # Its place in the font: a pole of the glyph's own axis is no other place.
+        location = {k: v for k, v in (source.get("location") or {}).items() if k not in own}
+        place = source_location(None, {**source, "location": location}, sources, defaults)
+        if place is not None and not any(_same_location(place, p) for p in places):
+            return masters
+    return have
+
+
+async def filled_layers(font: "Font", name: str, glyph: dict | None, at=None) -> dict:
+    """``{sourceId: (drawing, source)}`` for each of the masters ``at`` where
+    ``glyph`` has no source (default: :func:`bracket_masters`, those its own
+    bracket has): the drawing Hive interpolates there, as the export's
+    ``fill_masters`` does for the layers a master lacks, else a copy of its
+    source (the default master's, else its first; its only one is always
+    copied). ``source``: the one the status comes from. Empty when the glyph
+    has no drawing at all: that does not calculate."""
+    layers = (glyph or {}).get("layers") or {}
+    have = masters_drawn(glyph, font.sources, font.axes)
     if have:
         base = have.get(default_master(font.sources, font.axes)) or next(iter(have.values()))
     else:
         base = next((s for s in (glyph or {}).get("sources") or [] if s.get("layerName") in layers), None)
         if base is None:
             return {}
+    only = len(drawn_sources(glyph)) <= 1
     filled = {}
-    for sourceId, fontSource in masters:
+    for sourceId in bracket_masters(glyph, font.sources, font.axes) if at is None else at:
         if sourceId in have:
             continue
         drawn = None
-        if font.interpolate is not None:
+        if font.interpolate is not None and not only:
             try:
-                drawn = await font.interpolate(name, sourceId, fontSource)
+                drawn = await font.interpolate(name, sourceId, font.sources[sourceId])
             except Exception:
                 drawn = None
         baseDrawing = layers[base["layerName"]].get("glyph") or {}
@@ -915,10 +958,10 @@ def has_drawing(glyph: dict | None) -> bool:
 
 def bracket_glyph(name: str, parent: str, parentGlyph: dict, sources: dict, box: dict, axes, newId=new_layer_id, filled=None):
     """The bracket glyph *Add bracket layer* makes (``bracketGlyph`` of the
-    panel): a copy of the parent's layer at each master, explicit, named by
-    a new Glyphs layer id; a master the parent has no source at takes
-    ``filled`` (:func:`filled_layers`); None when the parent has no layer
-    to copy."""
+    panel): a copy of the parent's layer at each master where it has a
+    source, explicit, named by a new Glyphs layer id; at another master,
+    ``filled`` (:func:`filled_layers`, where :func:`bracket_masters` wants
+    it); None when the parent has no layer to copy."""
     newSources, layers = [], {}
     parentLayers = parentGlyph.get("layers") or {}
     for sourceId, fontSource in all_masters(sources):
@@ -1005,21 +1048,6 @@ def master_source(glyph, sourceId: str, sources, defaults):
     return None
 
 
-def parent_masters(parentGlyph: dict | None, sources: dict, defaults=None) -> list:
-    """``[(sourceId, parent's source)]``: the masters (not sparse) where the
-    parent has a source with a layer, in the font's order: those a bracket
-    copies."""
-    found = []
-    layers = (parentGlyph or {}).get("layers") or {}
-    for sourceId, fontSource in sources.items():
-        if _get(fontSource, "isSparse", False):
-            continue
-        master = master_source(parentGlyph, sourceId, sources, defaults)
-        if master is not None and master.get("layerName") in layers:
-            found.append((sourceId, master))
-    return found
-
-
 def missing_masters(parentGlyph: dict | None, targetGlyph: dict | None, sources: dict) -> list:
     """The masters' names the bracket of ``parent → target`` cannot be drawn at:
     none while ``targetGlyph`` has a drawing (lot g3-s5c: a master it has no
@@ -1035,19 +1063,18 @@ def component_glyph(name, parent, parentGlyph, target, targetGlyph, sources, box
     """The bracket made for a pair ``parent → target`` whose target is a
     glyph of the font (Jérémie's decision of 9 December 2026): the target is
     left as it is (its name, its uses); the bracket ``name`` has, at each
-    master, a source whose layer holds only a component of the target (the
-    target's advance at that master: its source's, else ``filled``, the
-    drawing Hive interpolates there or a copy of its source, lot g3-s5c).
-    None when the target has no drawing at all."""
+    master of :func:`bracket_masters` (the parent's), a source whose layer
+    holds only a component of the target (the target's advance at that
+    master: its source's, else ``filled``, :func:`filled_layers` of the
+    target at those masters, lot g3-s5c). None when the parent or the target
+    has no drawing at all."""
     from fontra.core.classes import Component, StaticGlyph, unstructure
 
     newSources, layers = [], {}
     targetLayers = (targetGlyph or {}).get("layers") or {}
-    parentStatus = {}
-    for sourceId, master in parent_masters(parentGlyph, sources, axis_defaults(axes)):
-        parentStatus[sourceId] = master
+    parentStatus = masters_drawn(parentGlyph, sources, axes)
     default = next(iter(parentStatus.values()), None) or next(iter((parentGlyph or {}).get("sources") or []), None)
-    for sourceId, fontSource in all_masters(sources):
+    for sourceId in bracket_masters(parentGlyph, sources, axes):
         found = master_source(targetGlyph, sourceId, sources, axis_defaults(axes))
         layer = targetLayers.get(found.get("layerName")) if found else None
         if layer is not None:
@@ -1364,12 +1391,14 @@ async def derive(
             # A glyph of the font (A.alt): left as it is; the bracket holds
             # a component of it, at each master of the parent.
             name = first_free_name(parent, names)
-            filledTarget = await filled_layers(font, target, glyph)
+            parentGlyph = await font.glyph(parent)
+            filledTarget = await filled_layers(font, target, glyph, at=bracket_masters(parentGlyph, font.sources, axes))
             made = component_glyph(
-                name, parent, await font.glyph(parent), target, glyph, font.sources, box, axes, filled=filledTarget
+                name, parent, parentGlyph, target, glyph, font.sources, box, axes, filled=filledTarget
             )
             if made is None:
-                plan.said.append(f"{target} has no drawing (no source with a layer): no bracket made")
+                empty = target if has_drawing(parentGlyph) else parent
+                plan.said.append(f"{empty} has no drawing (no source with a layer): no bracket made")
                 return None
         else:
             name = target if parent_of(target) == parent and target not in names else first_free_name(parent, names)

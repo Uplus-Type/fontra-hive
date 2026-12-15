@@ -1,8 +1,9 @@
 """Lot g3-s5c, point 5, in a headless browser (skipped without Playwright or
 Chromium): the panel's ``bracketGlyph`` (*Add bracket layer*) as the server's
 ``bracketsync.bracket_glyph``: a source placed at the position of a master is
-the layer of that master, and a master the glyph has no source at takes the
-drawing given for it (the interpolated one, else a copy of its source)."""
+the layer of that master, and the bracket has a source where the glyph has
+one; where it must have more (a glyph with a source between the masters), it
+takes the drawing given (the interpolated one, else a copy of its source)."""
 
 import pathlib
 import sys
@@ -71,18 +72,22 @@ def test_a_master_without_a_source_takes_what_is_given_for_it(page):
     assert [s["locationBase"] for s in made["glyph"]["sources"]] == ["light", "bold"] and advances(made) == [500, 777]
 
 
-def test_filled_layers_copy_the_only_source_when_nothing_interpolates(page):
-    one = glyph({"light": 500})
-    filled = page.evaluate(
-        """async ([g, m]) => { const f = await window.G.filledLayersOf({glyph: g}, m); return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.glyph.xAdvance])); }""",
-        [one, MASTERS],
-    )
-    assert filled == {"bold": 500}
-    interpolated = page.evaluate(
-        """async ([g, m]) => { const c = {glyph: g, instantiate: async () => ({instance: {xAdvance: 612}})};
-             const f = await window.G.filledLayersOf(c, m); return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.glyph.xAdvance])); }""",
-        [one, MASTERS],
-    )
-    assert interpolated == {"bold": 612}
+FILLED = """async ([g, m, advance]) => {
+  const axes = [{name: "Weight", default: 300}];
+  const c = {glyph: g, ...(advance ? {instantiate: async () => ({instance: {xAdvance: advance}})} : {})};
+  const f = await window.G.filledLayersOf(c, m, axes);
+  return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.glyph.xAdvance]));
+}"""
+
+
+def test_filled_layers_only_where_the_bracket_must_have_one(page):
+    # One source: none more (G3R5-6, b), whatever interpolates.
+    assert page.evaluate(FILLED, [glyph({"light": 500}), MASTERS, 612]) == {}
+    # Several, one between the masters: the master it lacks, rounded.
+    between = glyph({"light": 500})
+    between["sources"].append({"name": "x", "layerName": "x", "location": {"Weight": 600}, "locationBase": None, "inactive": False, "customData": {}})
+    between["layers"]["x"] = {"glyph": drawn(555), "customData": {}}
+    assert page.evaluate(FILLED, [between, MASTERS, 612.5]) == {"bold": 613}
+    assert page.evaluate(FILLED, [between, MASTERS, None]) == {"bold": 500}  # nothing interpolates: a copy
     # A glyph with no drawing: nothing to give.
-    assert page.evaluate("async ([m]) => await window.G.filledLayersOf({glyph: {sources: [], layers: {}}}, m)", [MASTERS]) == {}
+    assert page.evaluate(FILLED, [{"sources": [], "layers": {}}, MASTERS, 612]) == {}
