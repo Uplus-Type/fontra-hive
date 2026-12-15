@@ -213,13 +213,13 @@ def test_the_bracket_glyph_is_what_the_import_makes(page):
     assert glyph["customData"] == {
         BRACKET: {"parent": "n", "axisRules": [{"min": 600}], "axes": ["Weight"], "layers": [], "implicit": []}
     }
-    # A parent with no layer at a master: nothing to copy.
+    # A parent with no drawing at all: nothing to copy (g3-s5c: a master it has no source at is filled).
     nothing = page.evaluate(
         """(parent) => window.G.bracketGlyph("x.BRACKET.varAlt01", "x", {...parent, layers: {}}, {light: {}}, {Weight: [600, 900]},
              [{name: "Weight", tag: "wght", min: 300, default: 300, max: 900}], () => "ID")""",
         parent,
     )
-    assert nothing == {"problem": "x has no layer at a master to copy."}
+    assert nothing == {"problem": "x has no drawing (no source with a layer) to copy."}
     layerId = js(page, "G.newLayerId()")
     assert layerId == layerId.upper() and len(layerId) == 36 and layerId.count("-") == 4
     assert js(page, "G.newLayerId() !== G.newLayerId()") is True

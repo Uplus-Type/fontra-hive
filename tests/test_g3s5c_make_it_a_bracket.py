@@ -43,13 +43,14 @@ def glyph(name, ids):
     }
 
 
-def derive_said(glyphs, sources=None):
+def derive_said(glyphs, sources=None, target="C.alt"):
     sources = sources or {"L": {"name": "Light", "location": {"weight": 400}}, "B": {"name": "Bold", "location": {"weight": 900}}}
 
     async def read(name):
         return glyphs.get(name)
 
     rules = [copy.deepcopy(RULE)]
+    rules[0]["substitutions"] = {"C": target}
     font = bs.Font(glyphMap={n: [] for n in glyphs}, rules=rules, featureTags=["rvrn"], customData={}, sources=sources, axes=[("weight", 400, 900)], glyph=read)
     said = []
     derived = asyncio.run(bs.derive(font, set(), rules, rules, touchedRules=[(0, "C")], said=said))
@@ -58,7 +59,8 @@ def derive_said(glyphs, sources=None):
 
 def test_derive_says_why_it_made_nothing():
     # The cases of the click with no effect: nothing derived, and the reason.
-    derived, said = derive_said({"C": glyph("C", []), "C.alt": glyph("C.alt", ["L", "B"])})
+    # (since the fill of g3-s5c, a parent with no source at a master is no cause: only no drawing at all is)
+    derived, said = derive_said({"C": glyph("C", [])}, target="C.new")
     assert derived is None and said and "no bracket made" in said[0], said
     sparse = {"L": {"name": "Light", "location": {"weight": 400}, "isSparse": True}, "B": {"name": "Bold", "location": {"weight": 900}, "isSparse": True}}
     derived, said = derive_said({"C": glyph("C", ["L", "B"]), "C.alt": glyph("C.alt", ["L", "B"])}, sparse)

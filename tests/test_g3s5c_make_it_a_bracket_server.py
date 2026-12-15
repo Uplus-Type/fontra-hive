@@ -30,7 +30,7 @@ def test_the_server_makes_the_bracket_or_says_why(tmp_path, sequence):
                 await b.edit(change, back)
                 rules, glyphMap = await b.rules(), await b.glyphMap()
                 index = [r["name"] for r in rules["rules"]].index("testrule")
-                with pytest.raises(ReadOnlyError, match="no bracket made") as raised:
+                with pytest.raises(ReadOnlyError, match="no drawing") as raised:
                     await b.handler.hiveMakeItABracket(index, "A", "A.alt", connection=b.designer)
                 assert "Nothing changed." in str(raised.value)
                 assert await b.rules() == rules and await b.glyphMap() == glyphMap

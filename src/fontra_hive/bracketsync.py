@@ -559,7 +559,10 @@ class Font:
     order), ``axes`` (:func:`design_axes`) and ``glyph(name)`` (async, the
     glyph as JSON or None)."""
 
-    def __init__(self, *, glyphMap, rules, featureTags, customData, sources, axes, glyph):
+    def __init__(self, *, glyphMap, rules, featureTags, customData, sources, axes, glyph, interpolate=None):
+        # ``interpolate(name, sourceId, fontSource)``: async, the glyph's drawing
+        # (JSON) as Hive interpolates it at a master, or None (lot g3-s5c).
+        self.interpolate = interpolate
         self.glyphMap = dict(glyphMap)
         self.rules = copy.deepcopy(list(rules or []))
         self.featureTags = list(featureTags or [])
@@ -771,23 +774,101 @@ def new_layer_id() -> str:
     return str(uuid.uuid4()).upper()
 
 
-def bracket_glyph(name: str, parent: str, parentGlyph: dict, sources: dict, box: dict, axes, newId=new_layer_id):
+def all_masters(sources: dict) -> list:
+    """``[(sourceId, font source)]``: the masters (the sparse ones are none),
+    in the font's order."""
+    return [
+        (sourceId, fontSource)
+        for sourceId, fontSource in (sources or {}).items()
+        if not (fontSource.get("isSparse") if isinstance(fontSource, dict) else getattr(fontSource, "isSparse", False))
+    ]
+
+
+def _rounded_glyph(drawn: dict) -> dict:
+    """A drawing interpolated by Hive, to whole units (as the export does for
+    the layers it fills: GlyphsApp's *Re-interpolate* works on its grid)."""
+    out = copy.deepcopy(drawn)
+
+    def whole(value):
+        return int(round(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
+
+    path = out.get("path")
+    if isinstance(path, dict) and isinstance(path.get("coordinates"), list):
+        path["coordinates"] = [whole(c) for c in path["coordinates"]]
+    for component in out.get("components") or []:
+        transformation = component.get("transformation")
+        if isinstance(transformation, dict):
+            for key in ("translateX", "translateY"):
+                if key in transformation:
+                    transformation[key] = whole(transformation[key])
+    for anchor in out.get("anchors") or []:
+        for key in ("x", "y"):
+            if key in anchor:
+                anchor[key] = whole(anchor[key])
+    for key in ("xAdvance", "yAdvance"):
+        if key in out:
+            out[key] = whole(out[key])
+    return out
+
+
+async def filled_layers(font: "Font", name: str, glyph: dict | None) -> dict:
+    """``{sourceId: (drawing, source)}`` for each master where ``glyph`` has no
+    source: what a bracket holds there (lot g3-s5c, as the export's
+    ``fill_masters`` does for the layers a master lacks): the drawing Hive
+    interpolates at that master, else a copy of the glyph's source (the one
+    at its first master, or its only one). ``source``: the one the status
+    comes from. Empty when the glyph has no drawing at all: that does not
+    calculate."""
+    layers = (glyph or {}).get("layers") or {}
+    masters = all_masters(font.sources)
+    have = {}
+    for sourceId, fontSource in masters:
+        found = master_source(glyph, sourceId, fontSource)
+        if found is not None and found.get("layerName") in layers:
+            have[sourceId] = found
+    if have:
+        base = next(iter(have.values()))
+    else:
+        base = next((s for s in (glyph or {}).get("sources") or [] if s.get("layerName") in layers), None)
+        if base is None:
+            return {}
+    filled = {}
+    for sourceId, fontSource in masters:
+        if sourceId in have:
+            continue
+        drawn = None
+        if font.interpolate is not None:
+            try:
+                drawn = await font.interpolate(name, sourceId, fontSource)
+            except Exception:
+                drawn = None
+        drawn = _rounded_glyph(drawn) if drawn else copy.deepcopy(layers[base["layerName"]].get("glyph") or {})
+        filled[sourceId] = (drawn, base)
+    return filled
+
+
+def has_drawing(glyph: dict | None) -> bool:
+    """The glyph has a source with a layer: something to copy or interpolate."""
+    layers = (glyph or {}).get("layers") or {}
+    return any(s.get("layerName") in layers for s in (glyph or {}).get("sources") or [])
+
+
+def bracket_glyph(name: str, parent: str, parentGlyph: dict, sources: dict, box: dict, axes, newId=new_layer_id, filled=None):
     """The bracket glyph *Add bracket layer* makes (``bracketGlyph`` of the
     panel): a copy of the parent's layer at each master, explicit, named by
-    a new Glyphs layer id; None when the parent has no layer at a master."""
+    a new Glyphs layer id; a master the parent has no source at takes
+    ``filled`` (:func:`filled_layers`); None when the parent has no layer
+    to copy."""
     newSources, layers = [], {}
-    parentSources = parentGlyph.get("sources") or []
     parentLayers = parentGlyph.get("layers") or {}
-    for sourceId, fontSource in sources.items():
-        sparse = fontSource.get("isSparse") if isinstance(fontSource, dict) else getattr(fontSource, "isSparse", False)
-        if sparse:
-            continue
-        master = next(
-            (s for s in parentSources if s.get("locationBase") == sourceId and not s.get("location")),
-            None,
-        )
+    for sourceId, fontSource in all_masters(sources):
+        master = master_source(parentGlyph, sourceId, fontSource)
         layer = parentLayers.get(master.get("layerName")) if master else None
-        if layer is None:
+        if layer is not None:
+            drawn = layer.get("glyph") or {}
+        elif filled and sourceId in filled:
+            drawn, master = filled[sourceId]
+        else:
             continue
         layerId = newId()
         customData = {}
@@ -797,7 +878,7 @@ def bracket_glyph(name: str, parent: str, parentGlyph: dict, sources: dict, box:
         newSources.append(
             {"name": "", "layerName": layerId, "location": {}, "locationBase": sourceId, "inactive": False, "customData": customData}
         )
-        layers[layerId] = {"glyph": copy.deepcopy(layer.get("glyph") or {}), "customData": {GLYPHS_LAYER_ID: layerId}}
+        layers[layerId] = {"glyph": copy.deepcopy(drawn), "customData": {GLYPHS_LAYER_ID: layerId}}
     if not newSources:
         return None
     info = info_with_box({"parent": parent, "layers": [], "implicit": []}, box, axes)
@@ -848,35 +929,42 @@ def parent_masters(parentGlyph: dict | None, sources: dict) -> list:
 
 
 def missing_masters(parentGlyph: dict | None, targetGlyph: dict | None, sources: dict) -> list:
-    """The masters' names where the parent has a source and ``targetGlyph``
-    has none (with a layer): a bracket of components of the target needs one
-    at each."""
-    missing = []
-    layers = (targetGlyph or {}).get("layers") or {}
-    for sourceId, _ in parent_masters(parentGlyph, sources):
-        found = master_source(targetGlyph, sourceId, sources[sourceId])
-        if found is None or found.get("layerName") not in layers:
-            missing.append(_get(sources[sourceId], "name") or sourceId)
-    return missing
+    """The masters' names the bracket of ``parent → target`` cannot be drawn at:
+    none while ``targetGlyph`` has a drawing (lot g3-s5c: a master it has no
+    source at takes the drawing Hive interpolates there, or a copy of its
+    source, as the export fills the layers a master lacks); all of them when
+    it has none, which does not calculate."""
+    if has_drawing(targetGlyph):
+        return []
+    return [_get(fontSource, "name") or sourceId for sourceId, fontSource in all_masters(sources)]
 
 
-def component_glyph(name, parent, parentGlyph, target, targetGlyph, sources, box, axes, newId=new_layer_id):
+def component_glyph(name, parent, parentGlyph, target, targetGlyph, sources, box, axes, newId=new_layer_id, filled=None):
     """The bracket made for a pair ``parent → target`` whose target is a
     glyph of the font (Jérémie's decision of 9 December 2026): the target is
     left as it is (its name, its uses); the bracket ``name`` has, at each
-    master of the parent, a source whose layer holds only a component of the
-    target (the target's advance at that master). None when the target has
-    no source at one of the parent's masters (:func:`missing_masters`)."""
+    master, a source whose layer holds only a component of the target (the
+    target's advance at that master: its source's, else ``filled``, the
+    drawing Hive interpolates there or a copy of its source, lot g3-s5c).
+    None when the target has no drawing at all."""
     from fontra.core.classes import Component, StaticGlyph, unstructure
 
     newSources, layers = [], {}
     targetLayers = (targetGlyph or {}).get("layers") or {}
+    parentStatus = {}
     for sourceId, master in parent_masters(parentGlyph, sources):
-        found = master_source(targetGlyph, sourceId, sources[sourceId])
+        parentStatus[sourceId] = master
+    default = next(iter(parentStatus.values()), None) or next(iter((parentGlyph or {}).get("sources") or []), None)
+    for sourceId, fontSource in all_masters(sources):
+        found = master_source(targetGlyph, sourceId, fontSource)
         layer = targetLayers.get(found.get("layerName")) if found else None
-        if layer is None:
+        if layer is not None:
+            drawn = layer.get("glyph") or {}
+        elif filled and sourceId in filled:
+            drawn = filled[sourceId][0]
+        else:
             return None
-        drawn = layer.get("glyph") or {}
+        master = parentStatus.get(sourceId) or default or {}
         static = StaticGlyph(xAdvance=drawn.get("xAdvance"), components=[Component(name=target)])
         if drawn.get("yAdvance") is not None:
             static.yAdvance = drawn["yAdvance"]
@@ -1029,17 +1117,17 @@ async def rules_refusal(font: "Font", rules, touched) -> str | None:
                             f"{label}: {target} uses {used} as a component: a bracket of {parent} made "
                             f"of {target} would hold {parent} itself (a cycle of components)."
                         )
-                    missing = missing_masters(parentGlyph, targetGlyph, font.sources)
-                    if missing:
-                        where = ", ".join(missing)
+                    if missing_masters(parentGlyph, targetGlyph, font.sources):
                         return (
-                            f"{label}: {target} has no source at {where}, where {parent} has one. "
-                            f"Add a source to {target} at {where} (Fontra's Sources panel), then the pair; "
-                            f"or write the pair to a new name ({parent} → {parent}.alt): Hive then makes the "
-                            f"bracket from {parent}'s masters."
+                            f"{label}: {target} has no drawing (no source with a layer): the bracket of {parent} "
+                            f"would hold nothing. Draw {target} first, or write the pair to a new name "
+                            f"({parent} → {parent}.alt): Hive then makes the bracket from {parent}'s drawing."
                         )
-            elif not parent_masters(parentGlyph, font.sources):
-                return f"{label}: {parent} has no layer at a master to copy: no bracket can be made."
+            elif not has_drawing(parentGlyph):
+                return (
+                    f"{label}: {parent} has no drawing (no source with a layer) to copy: no bracket can be made. "
+                    f"Draw {parent} first."
+                )
             else:
                 # A copy of the parent's masters: one that uses a bracket of
                 # its own to be made would hold itself.
@@ -1181,15 +1269,20 @@ async def derive(
             # A glyph of the font (A.alt): left as it is; the bracket holds
             # a component of it, at each master of the parent.
             name = first_free_name(parent, names)
-            made = component_glyph(name, parent, await font.glyph(parent), target, glyph, font.sources, box, axes)
+            filledTarget = await filled_layers(font, target, glyph)
+            made = component_glyph(
+                name, parent, await font.glyph(parent), target, glyph, font.sources, box, axes, filled=filledTarget
+            )
             if made is None:
-                plan.said.append(f"{target} has no source at a master of {parent}: no bracket made")
+                plan.said.append(f"{target} has no drawing (no source with a layer): no bracket made")
                 return None
         else:
             name = target if parent_of(target) == parent and target not in names else first_free_name(parent, names)
-            made = bracket_glyph(name, parent, await font.glyph(parent) or {}, font.sources, box, axes)
+            parentGlyph = await font.glyph(parent) or {}
+            filledParent = await filled_layers(font, parent, parentGlyph)
+            made = bracket_glyph(name, parent, parentGlyph, font.sources, box, axes, filled=filledParent)
             if made is None:
-                plan.said.append(f"{parent} has no layer at a master to copy: no bracket made")
+                plan.said.append(f"{parent} has no drawing (no source with a layer) to copy: no bracket made")
                 return None
         plan.created[name] = made
         return name
@@ -1318,15 +1411,50 @@ async def font_of_handler(handler) -> Font:
         found = await handler.getGlyph(name)
         return unstructure(found) if found is not None else None
 
+    sources = await handler.getData("sources")
+    instancer = None
+
+    async def interpolate(name, sourceId, fontSource):
+        """The glyph's drawing as Hive interpolates it at a master (lot
+        g3-s5c), JSON; None when it cannot be (the caller copies a source)."""
+        nonlocal instancer
+        from fontra.core.instancer import FontInstancer
+
+        if instancer is None:
+            instancer = FontInstancer(_HandlerBackend(handler, axes, sources))
+        glyphInstancer = await instancer.getGlyphInstancer(name)
+        where = getattr(fontSource, "location", None) or (fontSource or {}).get("location") or {}
+        instance = glyphInstancer.instantiate(dict(where))
+        return unstructure(instance.glyph)
+
     return Font(
         glyphMap=await handler.getData("glyphMap"),
         rules=substitutions.get("rules") or [],
         featureTags=substitutions.get("featureTags") or [],
         customData=dict(await handler.getData("customData") or {}),
-        sources={k: unstructure(v) for k, v in (await handler.getData("sources")).items()},
+        sources={k: unstructure(v) for k, v in sources.items()},
         axes=design_axes(getattr(axes, "axes", axes)),
         glyph=glyph,
+        interpolate=interpolate,
     )
+
+
+class _HandlerBackend:
+    """What Fontra's ``FontInstancer`` reads from a font: its axes, sources and
+    glyphs, from the handler (the server's own data, edits not yet written
+    comprised)."""
+
+    def __init__(self, handler, axes, sources):
+        self.handler, self.axes, self.sources = handler, axes, sources
+
+    async def getAxes(self):
+        return self.axes
+
+    async def getSources(self):
+        return self.sources
+
+    async def getGlyph(self, name):
+        return await self.handler.getGlyph(name)
 
 
 async def font_of_backend(backend) -> Font:

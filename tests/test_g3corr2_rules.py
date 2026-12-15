@@ -368,7 +368,8 @@ GUARDED = [
     ("whole axis", rule("whole", {"A": "A.x"}, ("Weight", None, None)), "has no range"),
     ("no such axis", rule("width", {"A": "A.x"}, ("Width", 50, 75)), "Width is not an axis of the font"),
     ("empty", rule("empty", {"A": "A.x"}, ("Weight", 800, 700)), "is empty"),
-    ("a master missing", rule("light only", {"A": "A.lightonly"}, ("Weight", 650, None)), "has no source at Bold"),
+    # (g3-s5c: a target with no source at a master is no refusal any more: the master takes the
+    # drawing Hive interpolates there, or a copy of its source; see test_g3s5c_brackets_few_sources.py)
     ("overlap", rule("over", {"dollar": "dollar.x"}, ("Weight", 700, 800)), "has a bracket over that range already"),
     ("from a bracket", rule("bracket", {DOLLAR: "x"}, ("Weight", 300, 400)), "is a bracket glyph"),
     ("no such glyph", rule("ghost", {"ghost": "ghost.x"}, ("Weight", 300, 400)), "has no glyph ghost"),
@@ -483,21 +484,25 @@ def test_d4_make_it_a_bracket_has_the_same_guards(tmp_path):
 
     async def go():
         async with Bench(package) as b:
-            # H.alt loses its Bold source: Make it a bracket says so.
+            rules, glyphMap = await b.rules(), await b.glyphMap()
+            index = [r["name"] for r in rules["rules"]].index("testrule")
+            with pytest.raises(ReadOnlyError, match="changed since"):
+                await b.handler.hiveMakeItABracket(index, "H", "H.other", connection=b.designer)
+            assert await b.rules() == rules and await b.glyphMap() == glyphMap
+            # H.alt loses its Bold source (g3-s5c): the master takes a copy of its Light source,
+            # the bracket is made, a layer at each master.
             glyph = await glyph_json(b, "H.alt")
             kept = [s for s in glyph["sources"] if s.get("locationBase") != BOLD]
             change = {"p": ["glyphs", "H.alt"], "f": "=", "a": ["sources", kept]}
             back = {"p": ["glyphs", "H.alt"], "f": "=", "a": ["sources", glyph["sources"]]}
             await b.edit(change, back)
-            rules, glyphMap = await b.rules(), await b.glyphMap()
-            index = [r["name"] for r in rules["rules"]].index("testrule")
-            with pytest.raises(ReadOnlyError, match="H.alt has no source at Bold"):
-                await b.handler.hiveMakeItABracket(index, "H", "H.alt", connection=b.designer)
-            with pytest.raises(ReadOnlyError, match="changed since"):
-                await b.handler.hiveMakeItABracket(index, "H", "H.other", connection=b.designer)
-            assert await b.rules() == rules and await b.glyphMap() == glyphMap
+            done = await b.handler.hiveMakeItABracket(index, "H", "H.alt", connection=b.designer)
+            await b.handler.finishWriting()
+            made = await glyph_json(b, H1)
+            return done, {k: c for k, (c, _, _) in components_of(made).items()}
 
-    run(go())
+    done, held = run(go())
+    assert done is True and held == {LIGHT: ["H.alt"], BOLD: ["H.alt"]}
 
 
 def test_d4_the_export_says_a_rule_made_by_hand_is_not_written(tmp_path):

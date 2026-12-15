@@ -411,23 +411,47 @@ function isEmptyLocation(location) {
   return !location || Object.keys(location).length === 0;
 }
 
-// The parent's source at a master: at that font source, nowhere else (the
-// export looks for it there, glyphsexport.to_glyphs_glyph).
-export function masterSourceOf(glyph, sourceId) {
-  return (glyph?.sources || []).find((s) => s.locationBase === sourceId && isEmptyLocation(s.location)) || null;
+// The glyph's source at a master: the one based on that font source with no
+// location of its own (as Fontra and the import make them), or, in a glyph
+// whose sources carry their own location (a font born in Hive), the one placed
+// at the master's position (lot g3-s5c; as bracketsync.master_source).
+export function masterSourceOf(glyph, sourceId, fontSource = null) {
+  const sources = glyph?.sources || [];
+  const based = sources.find((s) => s.locationBase === sourceId && isEmptyLocation(s.location));
+  if (based) return based;
+  const where = fontSource?.location;
+  if (where && Object.keys(where).length) {
+    return (
+      sources.find(
+        (s) =>
+          !s.locationBase &&
+          !isEmptyLocation(s.location) &&
+          Object.entries(where).every(([axis, value]) => Math.abs((s.location[axis] ?? value) - value) <= 1e-6)
+      ) || null
+    );
+  }
+  return null;
 }
 
 // The bracket glyph, as plain data: ``{glyph}`` or ``{problem}``.
 // ``fontSources``: the font's sources by id, in the font's order (the
 // sparse ones are no masters); ``newId()``: a Glyphs layer id.
-export function bracketGlyph(name, parent, parentGlyph, fontSources, box, axes, newId) {
+// ``filled``: ``{sourceId: {glyph, source}}``, what a master the parent has no
+// source at takes (lot g3-s5c): the drawing Hive interpolates there, else a
+// copy of the parent's source (``filledLayersOf``), as the export fills the
+// layers a master lacks.
+export function bracketGlyph(name, parent, parentGlyph, fontSources, box, axes, newId, filled = null) {
   const sources = [];
   const layers = {};
   for (const [sourceId, fontSource] of Object.entries(fontSources || {})) {
     if (fontSource?.isSparse) continue;
-    const parentSource = masterSourceOf(parentGlyph, sourceId);
-    const parentLayer = parentSource ? parentGlyph.layers?.[parentSource.layerName] : null;
-    if (!parentLayer) continue; // no layer of the parent there: none here (as the import)
+    let parentSource = masterSourceOf(parentGlyph, sourceId, fontSource);
+    let parentLayer = parentSource ? parentGlyph.layers?.[parentSource.layerName] : null;
+    if (!parentLayer && filled?.[sourceId]) {
+      parentSource = filled[sourceId].source;
+      parentLayer = { glyph: filled[sourceId].glyph };
+    }
+    if (!parentLayer) continue; // nothing to copy or to interpolate there
     const layerId = newId();
     const customData = {};
     // The parent's color, as the import gives a bracket layer without its own.
@@ -435,7 +459,7 @@ export function bracketGlyph(name, parent, parentGlyph, fontSources, box, axes, 
     sources.push({ name: "", layerName: layerId, location: {}, locationBase: sourceId, inactive: false, customData });
     layers[layerId] = { glyph: parentLayer.glyph, customData: { [GLYPHS_LAYER_ID]: layerId } };
   }
-  if (!sources.length) return { problem: `${parent} has no layer at a master to copy.` };
+  if (!sources.length) return { problem: `${parent} has no drawing (no source with a layer) to copy.` };
   return {
     glyph: {
       name,
@@ -445,6 +469,35 @@ export function bracketGlyph(name, parent, parentGlyph, fontSources, box, axes, 
       customData: { [BRACKET]: infoWithBox({ parent, layers: [], implicit: [] }, box, axes) },
     },
   };
+}
+
+// For each master the glyph has no source at (lot g3-s5c): ``{sourceId:
+// {glyph, source}}``, the drawing Hive interpolates at that master (the
+// glyph's own controller), else a copy of the glyph's source at its first
+// master or its only one. Empty when it has no drawing at all.
+export async function filledLayersOf(controller, fontSources) {
+  const glyph = controller?.glyph;
+  const masters = Object.entries(fontSources || {}).filter(([, fontSource]) => !fontSource?.isSparse);
+  const layerOf = (source) => (source ? glyph.layers?.[source.layerName] : null);
+  const have = masters.filter(([id, fontSource]) => layerOf(masterSourceOf(glyph, id, fontSource)));
+  const lacking = masters.filter((m) => !have.includes(m));
+  if (!glyph || !lacking.length) return {};
+  const base = have.length
+    ? masterSourceOf(glyph, have[0][0], have[0][1])
+    : (glyph.sources || []).find((s) => glyph.layers?.[s.layerName]);
+  if (!base) return {};
+  const filled = {};
+  for (const [id, fontSource] of lacking) {
+    let drawn = null;
+    try {
+      const answer = await controller.instantiate?.({ ...(fontSource?.location || {}) });
+      drawn = answer?.instance || null;
+    } catch (error) {
+      drawn = null;
+    }
+    filled[id] = { glyph: drawn || glyph.layers[base.layerName].glyph, source: base };
+  }
+  return filled;
 }
 
 // The rules once the pair of ``parent`` → ``replacement`` is taken out (a
@@ -2940,7 +2993,8 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     if (!parentGlyph) return this.showProblem(`Not made: ${parent} is not loaded.`);
     if (isLocked(parentGlyph)) return this.showProblem(`Not made: ${parent} is locked.`);
     const name = nextReplacementName(parent, this.glyphNames());
-    const made = bracketGlyph(name, parent, parentGlyph, fc.sources, box, axes, newLayerId);
+    const filled = await filledLayersOf(controller, fc.sources);
+    const made = bracketGlyph(name, parent, parentGlyph, fc.sources, box, axes, newLayerId, filled);
     if (made.problem) return this.showProblem(`Not made: ${made.problem}`);
     // A Fontra glyph (its class copies the layers), or plain data.
     const Glyph = parentGlyph.constructor;
