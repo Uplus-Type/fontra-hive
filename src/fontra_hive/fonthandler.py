@@ -775,7 +775,8 @@ class HiveFontHandler(FontHandler):
         refusal = await bracketsync.rules_refusal(font, rules, touched)
         if refusal:
             raise ReadOnlyError(refusal)
-        derived = await bracketsync.derive(font, set(), rules, rules, touchedRules=touched)
+        said: list[str] = []
+        derived = await bracketsync.derive(font, set(), rules, rules, touchedRules=touched, said=said)
         # What is placed, read on what derive does (G3R2-2).
         appeared = bracketsync.appeared_brackets(derived, rules, rules)
         ruleProcessing = await self._bracketsRuleProcessing(
@@ -786,7 +787,12 @@ class HiveFontHandler(FontHandler):
                 font, set(), rules, rules, touchedRules=touched, ruleProcessing=ruleProcessing
             )
         if derived is None:
-            return False
+            # Never a click with no effect (lot g3-s5c): the gesture is made,
+            # or the person is told why it is not, with nothing changed.
+            raise ReadOnlyError(
+                (" ".join(said) if said else f"{parent} → {target} could not become a bracket of {parent}")
+                + " Nothing changed."
+            )
         self._checkShape(derived)
         await self._writeDerived(derived, connection, ruleProcessing, font.featureTags)
         return True

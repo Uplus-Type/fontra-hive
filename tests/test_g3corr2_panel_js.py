@@ -77,3 +77,22 @@ def test_make_it_a_bracket_says_the_servers_refusal(page):
 def test_make_it_a_bracket_is_greyed_for_an_observer(page):
     open_panel(page, font=with_hand_rule(), capabilities=["read", "comment"], selected="A")
     assert page.locator(f"{PANEL} .hand-rule-row button.make-bracket").is_disabled()
+
+
+def test_make_it_a_bracket_is_never_a_click_with_no_effect(page):
+    """Lot g3-s5c: the server's answer that it made nothing (``false``, what it
+    gave when the bracket could not be made) is said, with nothing changed; a
+    refusal is said too, and the gesture, when made, says nothing."""
+    open_panel(page, font=with_hand_rule(), capabilities=DESIGNER, selected="A")
+    page.evaluate("() => { window.state.makeAnswer = false; }")
+    page.locator(f"{PANEL} .hand-rule-row button.make-bracket").click()
+    settle(page)
+    text = page.locator(f"{PANEL} .error").inner_text()
+    assert text.startswith("Not made: ") and "nothing changed" in text, text
+    assert page.evaluate("() => window.state.madeBrackets") == [[1, "A", "A.alt"]]
+    # The gesture made: no sentence.
+    page.evaluate("() => { window.state.makeAnswer = true; }")
+    page.locator(f"{PANEL} .hand-rule-row button.make-bracket").click()
+    settle(page)
+    assert page.locator(f"{PANEL} .error").inner_text() == ""
+

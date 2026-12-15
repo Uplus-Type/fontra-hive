@@ -2715,6 +2715,7 @@ export class HiveGlyphsAppPanel extends HTMLElement {
   showProblem(text) {
     this.problem = text;
     this.problemElement.textContent = text;
+    if (text) this.problemElement.scrollIntoView?.({ block: "nearest" });
   }
 
   // --- edits --------------------------------------------------------------------
@@ -2812,7 +2813,11 @@ export class HiveGlyphsAppPanel extends HTMLElement {
     this.showProblem("");
     if (this.compatible() === false) return this.showProblem(`Not made: ${NOT_COMPATIBLE}`);
     try {
-      await this.fontController.font.hiveMakeItABracket(index, parent, target);
+      const made = await this.fontController.font.hiveMakeItABracket(index, parent, target);
+      // Never a click with no effect (lot g3-s5c): an answer that made nothing is said.
+      if (made === false || made === null) {
+        this.showProblem(`Not made: the server made no bracket of ${parent} from ${parent} → ${target}; nothing changed.`);
+      }
     } catch (error) {
       const text = String(error?.message ?? error ?? "");
       const match = text.match(/ReadOnlyError\((['"])([\s\S]*)\1\)/);

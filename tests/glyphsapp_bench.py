@@ -190,7 +190,7 @@ async ({ font: given, capabilities, file, selected, metrics, update, layer, line
       hiveMakeItABracket: async (...args) => {
         if (state.refuseMake) throw new Error(state.refuseMake);
         (state.madeBrackets ??= []).push(args);
-        return true;
+        return state.makeAnswer === undefined ? true : state.makeAnswer;  // g3-s5c: false = the server made nothing
       },
     },
     pushUndoRecordForGlyph: (glyphName, change, rollback, info) => state.undo.push({ glyphName, change, rollback, label: info.label }),

@@ -1137,7 +1137,7 @@ class Plan:
 
 
 async def derive(
-    font: Font, touched, rulesBefore=None, rulesAfter=None, touchedRules=None, ruleProcessing=None
+    font: Font, touched, rulesBefore=None, rulesAfter=None, touchedRules=None, ruleProcessing=None, said=None
 ) -> dict | None:
     """The change that brings the other side of the brackets in line, after
     a change accepted: ``touched`` (:func:`touched_brackets`, the glyphs
@@ -1299,6 +1299,8 @@ async def derive(
             plan.remove_pair(parent, name)
         else:
             plan.place_pair(parent, name, box)
+    if said is not None:
+        said.extend(plan.said)
     return plan.change()
 
 
