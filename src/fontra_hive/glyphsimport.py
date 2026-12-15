@@ -960,15 +960,29 @@ async def apply(
             byLayerId = {layer_id(n, L): n for n, L in glyph.layers.items() if "^" in n}
             boxes: dict[tuple, list] = {}
             rulesOf: dict[tuple, list] = {}
-            for rawLayer in raw.get("layers", []) or []:
-                if not is_bracket_layer(rawLayer, version):
-                    continue
+            rawBrackets = [
+                (rawLayer, box_of(axis_rules(rawLayer, version), axes))
+                for rawLayer in raw.get("layers", []) or []
+                if is_bracket_layer(rawLayer, version)
+            ]
+            # The ranges with a bracket layer that is not marked. A marked one
+            # alone in its range is no longer what Hive wrote (its range
+            # changed, or the bracket's own layers deleted): kept, else its
+            # bracket would be lost.
+            drawnBoxes = {box for rawLayer, box in rawBrackets if not _marked(rawLayer)}
+            takenOut: dict[tuple, set] = {}  # box -> the masters whose layer is taken out
+            for rawLayer, box in rawBrackets:
                 # A bracket layer Hive interpolated for a master (as its
                 # master layer above): taken out when unchanged.
                 mark = (rawLayer.get("userData") or {}).get(INTERPOLATED)
                 if isinstance(mark, str):
                     where = f"{name}/{masterNames.get(rawLayer.get('associatedMasterId'), '')} {rawLayer.get('name', '')}".rstrip()
-                    if drawing_print(rawLayer) == mark and not interpolated_added(raw, rawLayer, version):
+                    if (
+                        box in drawnBoxes
+                        and drawing_print(rawLayer) == mark
+                        and not interpolated_added(raw, rawLayer, version)
+                    ):
+                        takenOut.setdefault(box, set()).add(rawLayer.get("associatedMasterId"))
                         parentLayerName = byLayerId.get(rawLayer.get("layerId"))
                         if parentLayerName is not None:
                             layers.pop(parentLayerName, None)
@@ -976,8 +990,6 @@ async def apply(
                         report.interpolatedOut.append(where)
                         continue
                     report.interpolatedKept.append(where)
-                rawRules = axis_rules(rawLayer, version)
-                box = box_of(rawRules, axes)
                 if not box:
                     report.problems.append(f"{name}: a bracket layer without a range")
                     continue
@@ -1030,9 +1042,11 @@ async def apply(
                 if not entries:
                     continue
                 # A master without a bracket layer: its own layer (glyphsLib's
-                # implicit bracket), copied, not exported back.
+                # implicit bracket), copied, not exported back. Not where the
+                # file had one Hive interpolated, taken out above: the bracket
+                # is interpolated there, as it was (lot g3-corr9).
                 for master in masterIds:
-                    if master in masters:
+                    if master in masters or master in takenOut.get(box, ()):
                         continue
                     parentSource = next(
                         (
