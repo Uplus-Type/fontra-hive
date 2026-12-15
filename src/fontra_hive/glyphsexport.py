@@ -833,6 +833,10 @@ class GlyphsModel:
     tags: dict = field(default_factory=dict)  # axis name -> tag (a bracket layer's name)
     version: int = 3  # of the template
     defaultMaster: str | None = None
+    # The file's masters, {id: {"location": …}}, and the defaults of its
+    # axes, for bracketsync.master_source
+    masters: dict = field(default_factory=dict)
+    defaults: dict = field(default_factory=dict)
     # parent -> [(replacement name, replacement glyph)]
     replacements: dict = field(default_factory=dict)
     replacementNames: set = field(default_factory=set)
@@ -1067,16 +1071,23 @@ def to_glyphs_glyph(glyph, replacements, model: GlyphsModel, problems: list):
                 layerId = entry.get("layerId") or source.layerName
                 new = False
             else:
-                master = next(
+                # The master the bracket's source is at, and the parent's source
+                # there, based on it or placed there (audit G3R5-1), as the
+                # bracket was made (bracketsync.master_source).
+                masterId = next(
                     (
-                        s
-                        for s in glyph.sources
-                        if source.locationBase is not None
-                        and s.locationBase == source.locationBase
-                        and not s.location
-                        and not source.location
+                        m
+                        for m in model.masters
+                        if bracketsync.master_source(
+                            replace(replacement, sources=[source]), m, model.masters, model.defaults
+                        )
                     ),
                     None,
+                )
+                master = (
+                    bracketsync.master_source(glyph, masterId, model.masters, model.defaults)
+                    if masterId is not None
+                    else None
                 )
                 if master is None:
                     problems.append(
@@ -2446,6 +2457,8 @@ async def export(
             defaultMaster=target.masterIDByLocationTuple.get(
                 locationToTuple(target.defaultLocation)
             ),
+            masters={m: {"location": location} for m, location in target.locationByMasterID.items()},
+            defaults=dict(target.defaultLocation),
         )
         problems += glyphssettings.made_by_the_export(fontCustom, sourceSources)
         # The project's option GlyphsApp-compatible (lot g3-s5): as the font

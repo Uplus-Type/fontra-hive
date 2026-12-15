@@ -95,12 +95,13 @@ def move_source(package, name, sourceId, location, edit=None):
     edit_glyph(package, name, change)
 
 
-def make_pair(package, parent, target, axis="Weight", lo=600, hi=None, name="Ces"):
-    """The pair written in Font info's Rules by a designer."""
+def make_pair(package, parent, target, axis="Weight", lo=600, hi=None, name="Ces", manager=False):
+    """The pair written in Font info's Rules by a designer (``manager``: by a
+    manager, who may set the rule processing with it)."""
 
     async def go():
         async with Bench(package) as b:
-            await add_rules(b, rule(name, {parent: target}, (axis, lo, hi)))
+            await add_rules(b, rule(name, {parent: target}, (axis, lo, hi)), who=b.manager if manager else None)
 
     run(go())
 

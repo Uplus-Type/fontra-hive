@@ -14,16 +14,37 @@ pytest.importorskip("fontra")
 pytest.importorskip("fontra_glyphs")
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
+import glyphsdiff  # noqa: E402
 from g3corr8_bench import (  # noqa: E402
     advances,
+    font_sources,
+    make_pair,
     panel_bracket,
     place_sources,
     put_font_source,
     server_bracket,
 )
-from test_glyphs_skeleton import hiveborn  # noqa: E402
+from test_g3corr2_rules import read  # noqa: E402
+from test_glyphs_export import compile_with_fontc, export_to, find_fontc, imported  # noqa: E402
+from test_glyphs_skeleton import hiveborn, skeleton_export  # noqa: E402
 
 from fontra_hive import bracketsync as bs  # noqa: E402
+
+A1 = "A.BRACKET.varAlt01"
+
+
+def raw_glyph(path, name):
+    return next(g for g in glyphsdiff.load(path)["glyphs"] if g["glyphname"] == name)
+
+
+def bracket_layers(path, name) -> dict:
+    """``{master id: raw bracket layer}`` of a glyph of a .glyphs file."""
+    return {
+        L["associatedMasterId"]: L
+        for L in raw_glyph(path, name)["layers"]
+        if (L.get("attr") or {}).get("axisRules")
+    }
+
 
 # --- G3R5-2: a location names only the axes off their default ----------------------------
 
@@ -91,3 +112,75 @@ def test_the_server_and_the_panel_take_each_placed_source_at_its_own_master(tmp_
     }
     assert found == {"server": based, "panel": based}
     assert based.get("boldwide", 700) == 700  # never Bold's 500
+
+
+# --- G3R5-1: the bracket of a glyph with placed sources goes to the .glyphs ---------------
+
+
+def test_the_bracket_of_placed_sources_is_in_the_glyphs_file_and_comes_back(tmp_path):
+    """The same bracket layers, at the same masters, as the same glyph with
+    based sources; imported again, the same bracket."""
+    written, back = {}, {}
+    for label in ("based", "placed"):
+        package = imported(tmp_path / label)
+        if label == "placed":
+            place_sources(package, "A")
+        make_pair(package, "A", "A.new")
+        out = tmp_path / f"{label}.glyphs"
+        report = export_to(package, out)
+        assert not report.problems, report.problems
+        written[label] = {m: (L["name"], L["width"], L["shapes"], L["attr"]) for m, L in bracket_layers(out, "A").items()}
+        assert set(written[label]) == set(font_sources(package))
+        glyphs, _, _ = read(imported(tmp_path / f"{label}-again", source=out), [A1])
+        back[label] = advances(glyphs[A1])
+    assert written["placed"] == written["based"] and back["placed"] == back["based"]
+
+
+def test_two_axes_each_bracket_layer_goes_to_its_own_master(tmp_path, four_corners):
+    """No template, locations written without the axes at their default: the
+    bracket layer of Bold is Bold's, the one of Bold Wide is Bold Wide's."""
+    place_sources(four_corners, "A", defaults=HIVEBORN_DEFAULTS)
+    from fontra_hive import glyphscompat as gc
+
+    gc.stamp_package(four_corners, True)
+    make_pair(four_corners, "A", "A.new", lo=500, manager=True)
+    out = tmp_path / "o.glyphs"
+    skeleton_export(four_corners, out)
+    names = {m["id"]: m["name"] for m in glyphsdiff.load(out)["fontMaster"]}
+    parent = {L["layerId"]: L["width"] for L in raw_glyph(out, "A")["layers"] if not L.get("associatedMasterId")}
+    found = {m: L["width"] for m, L in bracket_layers(out, "A").items()}
+    assert len(found) == 4 and found == parent, (names, found, parent)
+
+
+def test_a_bracket_source_placed_at_a_master_is_written_too(tmp_path):
+    """A source of the bracket itself, added in Hive by position."""
+    package = imported(tmp_path / "p")
+    make_pair(package, "A", "A.new")
+    place_sources(package, A1)
+    report = export_to(package, tmp_path / "o.glyphs")
+    assert set(bracket_layers(tmp_path / "o.glyphs", "A")) == set(font_sources(package)), report.problems
+
+
+def substitutions(path) -> dict:
+    """``{glyph: replacement}`` of the GSUB's feature variations."""
+    from fontTools.ttLib import TTFont
+
+    gsub, found = TTFont(path)["GSUB"].table, {}
+    for record in gsub.FeatureVariations.FeatureVariationRecord:
+        for substitution in record.FeatureTableSubstitution.SubstitutionRecord:
+            for index in substitution.Feature.LookupListIndex:
+                for subtable in gsub.LookupList.Lookup[index].SubTable:
+                    found.update(getattr(getattr(subtable, "ExtSubTable", subtable), "mapping", {}))
+    return found
+
+
+def test_the_ttf_has_the_bracket_of_placed_sources(tmp_path):
+    fontc = find_fontc()
+    if fontc is None:
+        pytest.skip("fontc is not installed")
+    package = imported(tmp_path / "p")
+    place_sources(package, "A")
+    make_pair(package, "A", "A.new")
+    export_to(package, tmp_path / "o.glyphs")
+    compile_with_fontc(fontc, tmp_path / "o.glyphs", tmp_path / "o.ttf")
+    assert substitutions(tmp_path / "o.ttf").get("A") == A1
