@@ -1536,6 +1536,11 @@ export class HiveGlyphsAppPanel extends HTMLElement {
       this.preview = null;
       this.metricsNote = "";
       this.fontResult = "";
+      // The message of a gesture is the glyph's it was made on (Jérémie's
+      // decision of 15 December 2026, G3R5-7): gone with it. An answer that
+      // comes later finds no button of its own here: under the header.
+      this.showProblem("");
+      this.problemAnchor = null;
       this.scheduleRender();
       this.scheduleMetrics();
     });
